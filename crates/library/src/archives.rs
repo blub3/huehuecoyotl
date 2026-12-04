@@ -164,6 +164,16 @@ pub fn replace(c: &Connection, source: i64, rows: &[ArchiveRow]) -> Result<()> {
     Ok(())
 }
 
+/// Issue #207: open this archive again at the folder's next scan, also when it is skipped as
+/// damaged or unchanged.
+pub fn check_again(c: &Connection, source: i64, path: &str) -> Result<()> {
+    c.execute(
+        "UPDATE archive SET fingerprint = x'' WHERE source_id = ?1 AND path = ?2",
+        params![source, path],
+    )?;
+    Ok(())
+}
+
 /// The archives of a folder that need attention (not `ok`), by path.
 pub fn attention(c: &Connection, source: i64) -> Result<Vec<ArchiveRow>> {
     let mut rows: Vec<ArchiveRow> = of_source(c, source)?

@@ -80,6 +80,7 @@ qt_add_qml_module(coyotl
     qml/OnlineChoiceDialog.qml
     qml/LibrarySettings.qml
     qml/ArchiveSettings.qml
+    qml/ArchiveBadge.qml
     qml/LibraryOnlyNote.qml
     qml/AddToLibrarySheet.qml
     qml/ImportsPanel.qml
