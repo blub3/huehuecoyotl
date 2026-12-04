@@ -21,6 +21,8 @@ fn cfg() -> RemoteConfig {
         client_key: None,
         client_passphrase: String::new(),
         token: false,
+        region: None,
+        path_style: false,
         implicit_tls: false,
         cert_fingerprint: None,
         ca_file: None,

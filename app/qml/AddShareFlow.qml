@@ -13,7 +13,9 @@ import "SharePorts.js" as SharePorts
 //    WebDAV over HTTPS show a certificate the system does not trust, to trust for this share
 //    (issue #197). Their Security section takes an optional CA certificate file and a client
 //    certificate with its key's passphrase (issue #198, which shows who it was issued to and
-//    until when); WebDAV signs in with a password or an access token.
+//    until when); WebDAV signs in with a password or an access token. S3 (issue #199) takes an
+//    access key ID and secret key, the bucket, an optional base folder in it (the share is
+//    "bucket/prefix"), the region and path-style addressing; HTTPS is on unless turned off.
 //  3 Folders: ShareFolderBrowser; the share is created with the first folders added, so
 //    leaving earlier keeps nothing, no password either.
 // A server and share already in the library leads to that share's "Add folders" instead
@@ -45,6 +47,7 @@ FocusScope {
     property var smbShares: []      // step 2 on an SMB server: [{name, existing}]
     property bool typeShare: false  // the server did not list its shares: type one
     property string share: ""       // SMB share, NFS export, base folder of the others
+    property string bucket: ""      // issue #199: S3, the bucket (`share` is the base folder in it)
     property string hostKey: ""
     property bool busy: false
     property string status: ""
@@ -52,13 +55,22 @@ FocusScope {
 
     readonly property var protocols: [
         { key: "smb", label: "SMB" }, { key: "nfs", label: "NFS" }, { key: "webdav", label: "WebDAV" },
-        { key: "ftp", label: "FTP" }, { key: "ftps", label: "FTPS" }, { key: "sftp", label: "SFTP" }
+        { key: "ftp", label: "FTP" }, { key: "ftps", label: "FTPS" }, { key: "sftp", label: "SFTP" },
+        { key: "s3", label: "S3" }
     ]
     // FTPS is FTP with TLS for the core. (A function too: in onProtocolChanged the property may
     // not have been updated yet.)
     function coreOf(p) { return p === "ftps" ? "ftp" : p }
     readonly property string coreProtocol: coreOf(protocol)
-    readonly property bool secure: protocol === "ftps" || (protocol === "webdav" && tls)
+    // WebDAV and S3 run over HTTP, with HTTPS a choice.
+    function overHttp(p) { return p === "webdav" || p === "s3" }
+    readonly property bool secure: protocol === "ftps" || (overHttp(protocol) && tls)
+    // Issue #199: S3's share is the bucket, then the base folder in it.
+    function shareOf() {
+        if (protocol !== "s3") return share.trim()
+        const prefix = share.trim().replace(/^\/+|\/+$/g, "")
+        return bucket.trim() + (prefix !== "" ? "/" + prefix : "")
+    }
     readonly property string protocolLabel: (protocols.find(p => p.key === protocol) || { label: "" }).label
 
     function spec() {
@@ -66,9 +78,9 @@ FocusScope {
             protocol: coreOf(protocol),
             host: host.trim(),
             port: port,
-            share: share.trim(),
+            share: shareOf(),
             user: protocol === "nfs" || usesToken() ? "" : userField.text.trim(),
-            tls: (protocol === "webdav" && tls) || protocol === "ftps",
+            tls: (overHttp(protocol) && tls) || protocol === "ftps",
             implicit_tls: protocol === "ftps" && implicitTls,
             cert_fingerprint: secure && certFingerprint !== "" ? certFingerprint : null,
             ca_file: secure && caField.text.trim() !== "" ? caField.text.trim() : null,
@@ -77,12 +89,17 @@ FocusScope {
             client_key: secure && clientKeyField.visible && clientKeyField.text.trim() !== "" ? clientKeyField.text.trim() : null,
             client_passphrase: secure && clientCertField.text.trim() !== "" ? clientPassField.text : "",
             token: usesToken(),
+            region: protocol === "s3" && regionField.text.trim() !== "" ? regionField.text.trim() : null,
+            path_style: protocol === "s3" && pathStyleBox.checked,
             path: "",
             name: "",
             content: "video"
         }
     }
     function password() { return protocol === "nfs" ? "" : passwordField.text }
+    readonly property string passwordLabel: usesToken() ? qsTr("Access token")
+        : protocol === "s3" ? qsTr("Secret key")
+        : protocol === "sftp" && keyField.text.trim() !== "" ? qsTr("Key passphrase") : qsTr("Password")
     function usesToken() { return protocol === "webdav" && token }
     // Issue #198: a PKCS#12 file holds its key; a PEM certificate may keep it in a file of its own.
     function isPkcs12(path) { return /\.(p12|pfx)$/i.test(path.trim()) }
@@ -97,7 +114,7 @@ FocusScope {
     }
     // Up and down through the visible fields of step 2.
     function step2Move(item, delta, e) {
-        const list = [authPassword, userField, passwordField, keyField, shareField, caField,
+        const list = [authPassword, userField, passwordField, keyField, bucketField, shareField, regionField, pathStyleBox, caField,
                       clientCertField, clientKeyField, clientPassField, connectButton].filter(i => i.visible)
         const i = list.indexOf(item === authToken ? authPassword : item)
         if (i + delta < 0) { upFromTop(e); return }
@@ -110,8 +127,9 @@ FocusScope {
         if (!portTyped) portField.text = SharePorts.text(0, coreOf(protocol), stepTls(), implicitTls)
     }
     // The TLS choice of step 1 (HTTPS for WebDAV; FTPS always).
-    function stepTls() { return protocol === "ftps" || (protocol === "webdav" && tlsBox.checked) }
-    onProtocolChanged: showStandardPort()
+    function stepTls() { return protocol === "ftps" || (overHttp(protocol) && tlsBox.checked) }
+    // S3 is on HTTPS unless turned off (WebDAV leaves it off, as servers at home mostly are).
+    onProtocolChanged: { tlsBox.checked = protocol === "s3"; showStandardPort() }
     onImplicitTlsChanged: showStandardPort()
     function knownName(id) {
         const s = known.find(k => k.id === id)
@@ -127,7 +145,7 @@ FocusScope {
         status = ""
         busy = false
         if (n <= 2) { hostKey = ""; certificate = null }
-        if (n === 1) { smbShares = []; typeShare = false; share = ""; certFingerprint = "" }
+        if (n === 1) { smbShares = []; typeShare = false; share = ""; bucket = ""; certFingerprint = "" }
         if (n === 3) { folders.chosen = []; folders.browse("/") }
         Qt.callLater(focusStep)
     }
@@ -151,7 +169,7 @@ FocusScope {
         protocol = s.protocol
         host = s.host
         implicitTls = false
-        const def = { smb: 445, nfs: 2049, webdav: s.tls ? 443 : 80, ftp: 21, sftp: 22 }[s.protocol]
+        const def = SharePorts.standard(s.protocol, !!s.tls, false)
         port = s.port && s.port !== def ? s.port : 0
         tls = !!s.tls
         goTo(2)
@@ -162,7 +180,9 @@ FocusScope {
         if (!p.valid) { portError = qsTr("Please enter a port from 1 to 65535."); portField.forceActiveFocus(); return }
         host = hostField.text.trim()
         port = p.port
-        tls = protocol === "webdav" && tlsBox.checked
+        tls = overHttp(protocol) && tlsBox.checked
+        // Issue #199: AWS takes the bucket in the host name; most other servers in the path.
+        if (protocol === "s3") pathStyleBox.checked = !/(^|\.)amazonaws\.com$/i.test(host)
         goTo(2)
     }
 
@@ -170,6 +190,8 @@ FocusScope {
     function signIn() {
         if (protocol === "nfs" && share.trim() === "") { status = qsTr("Please enter the export path."); return }
         if (protocol === "smb" && typeShare && share.trim() === "") { status = qsTr("Please enter the name of the share."); return }
+        if (protocol === "s3" && userField.text.trim() === "") { status = qsTr("Please enter the access key ID."); userField.forceActiveFocus(); return }
+        if (protocol === "s3" && bucket.trim() === "") { status = qsTr("Please enter the bucket."); bucketField.forceActiveFocus(); return }
         busy = true
         status = qsTr("Connecting…")
         pending.signIn = backend.shareSignIn(spec(), password())
@@ -304,7 +326,7 @@ FocusScope {
             Item { Layout.fillWidth: true }
             Label {
                 visible: flow.step > 1
-                text: flow.protocolLabel + "  ·  " + flow.host + (flow.step === 3 && flow.share !== "" ? "  ·  " + flow.share : "")
+                text: flow.protocolLabel + "  ·  " + flow.host + (flow.step === 3 && flow.shareOf() !== "" ? "  ·  " + flow.shareOf() : "")
                 color: Theme.textDim
                 font.pixelSize: Theme.fontSmall
                 elide: Text.ElideMiddle
@@ -394,7 +416,7 @@ FocusScope {
                     inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhUrlCharactersOnly
                     KeyNavigation.up: protoRow
                     KeyNavigation.right: portField
-                    KeyNavigation.down: flow.protocol === "webdav" ? tlsBox : flow.protocol === "ftps" ? explicitButton : nextButton
+                    KeyNavigation.down: flow.overHttp(flow.protocol) ? tlsBox : flow.protocol === "ftps" ? explicitButton : nextButton
                     onAccepted: flow.next()
                 }
                 TextField {
@@ -408,7 +430,7 @@ FocusScope {
                     validator: RegularExpressionValidator { regularExpression: /[0-9]{0,5}/ }
                     KeyNavigation.left: hostField
                     KeyNavigation.up: protoRow
-                    KeyNavigation.down: flow.protocol === "webdav" ? tlsBox : flow.protocol === "ftps" ? explicitButton : nextButton
+                    KeyNavigation.down: flow.overHttp(flow.protocol) ? tlsBox : flow.protocol === "ftps" ? explicitButton : nextButton
                     // Typing keeps the port; clearing the field brings back the standard one.
                     onTextEdited: { flow.portTyped = text.trim() !== ""; flow.portError = "" }
                     onEditingFinished: if (text.trim() === "") flow.showStandardPort()
@@ -426,7 +448,7 @@ FocusScope {
             CheckBox {
                 id: tlsBox
                 objectName: "tlsBox"
-                visible: flow.protocol === "webdav"
+                visible: flow.overHttp(flow.protocol)
                 text: qsTr("Use HTTPS")
                 KeyNavigation.up: hostField
                 KeyNavigation.down: nextButton
@@ -471,7 +493,7 @@ FocusScope {
                     objectName: "next"
                     primary: true
                     text: qsTr("Next")
-                    KeyNavigation.up: flow.protocol === "webdav" ? tlsBox : flow.protocol === "ftps" ? explicitButton : hostField
+                    KeyNavigation.up: flow.overHttp(flow.protocol) ? tlsBox : flow.protocol === "ftps" ? explicitButton : hostField
                     onClicked: flow.next()
                 }
                 Label { text: flow.step === 1 ? flow.status : ""; color: Theme.textDim; Layout.fillWidth: true; wrapMode: Text.Wrap }
@@ -518,14 +540,14 @@ FocusScope {
                         onClicked: flow.token = true
                     }
                 }
-                Label { visible: userField.visible; text: qsTr("User name"); color: Theme.text }
+                Label { visible: userField.visible; text: flow.protocol === "s3" ? qsTr("Access key ID") : qsTr("User name"); color: Theme.text }
                 TextField {
                     id: userField
                     objectName: "userField"
                     visible: flow.protocol !== "nfs" && !flow.usesToken()
                     Layout.fillWidth: true
                     placeholderText: flow.protocol === "smb" ? qsTr("Empty for guest access") : flow.coreProtocol === "ftp" ? qsTr("Empty for anonymous") : ""
-                    Accessible.name: qsTr("User name")
+                    Accessible.name: flow.protocol === "s3" ? qsTr("Access key ID") : qsTr("User name")
                     inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                     Keys.onUpPressed: (e) => flow.step2Move(userField, -1, e)
                     Keys.onDownPressed: (e) => flow.step2Move(userField, 1, e)
@@ -534,7 +556,7 @@ FocusScope {
                 }
                 Label {
                     visible: flow.protocol !== "nfs"
-                    text: flow.usesToken() ? qsTr("Access token") : flow.protocol === "sftp" && keyField.text.trim() !== "" ? qsTr("Key passphrase") : qsTr("Password")
+                    text: flow.passwordLabel
                     color: Theme.text
                 }
                 TextField {
@@ -544,7 +566,7 @@ FocusScope {
                     Layout.fillWidth: true
                     echoMode: TextInput.Password
                     placeholderText: flow.protocol === "sftp" && keyField.text.trim() !== "" ? qsTr("Empty if the key has none") : ""
-                    Accessible.name: flow.usesToken() ? qsTr("Access token") : flow.protocol === "sftp" && keyField.text.trim() !== "" ? qsTr("Key passphrase") : qsTr("Password")
+                    Accessible.name: flow.passwordLabel
                     inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
                     Keys.onUpPressed: (e) => flow.step2Move(passwordField, -1, e)
                     Keys.onDownPressed: (e) => flow.step2Move(passwordField, 1, e)
@@ -563,6 +585,22 @@ FocusScope {
                     Keys.onDownPressed: (e) => flow.step2Move(keyField, 1, e)
                     onAccepted: flow.signIn()
                 }
+                // Issue #199: S3, the bucket.
+                Label { visible: bucketField.visible; text: qsTr("Bucket"); color: Theme.text }
+                TextField {
+                    id: bucketField
+                    objectName: "bucketField"
+                    visible: flow.protocol === "s3"
+                    Layout.fillWidth: true
+                    text: flow.bucket
+                    placeholderText: qsTr("e.g. media")
+                    Accessible.name: qsTr("Bucket")
+                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                    Keys.onUpPressed: (e) => flow.step2Move(bucketField, -1, e)
+                    Keys.onDownPressed: (e) => flow.step2Move(bucketField, 1, e)
+                    onTextEdited: flow.bucket = text
+                    onAccepted: flow.signIn()
+                }
                 Label {
                     visible: shareField.visible
                     text: flow.protocol === "smb" ? qsTr("Share") : flow.protocol === "nfs" ? qsTr("Export path") : qsTr("Base folder (optional)")
@@ -575,13 +613,38 @@ FocusScope {
                     Layout.fillWidth: true
                     text: flow.share
                     placeholderText: flow.protocol === "smb" ? qsTr("e.g. media") : flow.protocol === "nfs" ? qsTr("e.g. /volume1/media")
-                                   : flow.protocol === "sftp" ? qsTr("e.g. /srv/media") : qsTr("e.g. /dav")
+                                   : flow.protocol === "sftp" ? qsTr("e.g. /srv/media") : flow.protocol === "s3" ? qsTr("A folder in the bucket, e.g. Movies") : qsTr("e.g. /dav")
                     Accessible.name: flow.protocol === "smb" ? qsTr("Share") : flow.protocol === "nfs" ? qsTr("Export path") : qsTr("Base folder")
                     inputMethodHints: Qt.ImhNoAutoUppercase
                     Keys.onUpPressed: (e) => flow.step2Move(shareField, -1, e)
                     Keys.onDownPressed: (e) => flow.step2Move(shareField, 1, e)
                     onTextEdited: flow.share = text
                     onAccepted: flow.signIn()
+                }
+                Label { visible: regionField.visible; text: qsTr("Region (optional)"); color: Theme.text }
+                TextField {
+                    id: regionField
+                    objectName: "regionField"
+                    visible: flow.protocol === "s3"
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("us-east-1 when empty; most servers of your own take any")
+                    Accessible.name: qsTr("Region")
+                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                    Keys.onUpPressed: (e) => flow.step2Move(regionField, -1, e)
+                    Keys.onDownPressed: (e) => flow.step2Move(regionField, 1, e)
+                    onAccepted: flow.signIn()
+                }
+                Item { visible: pathStyleBox.visible; Layout.preferredWidth: 1; Layout.preferredHeight: 1 }
+                CheckBox {
+                    id: pathStyleBox
+                    objectName: "pathStyleBox"
+                    visible: flow.protocol === "s3"
+                    checked: true
+                    text: qsTr("Path-style addressing (most servers; not AWS)")
+                    Accessible.description: qsTr("The bucket goes in the path (server/bucket) instead of the server name (bucket.server).")
+                    Keys.onUpPressed: (e) => flow.step2Move(pathStyleBox, -1, e)
+                    Keys.onDownPressed: (e) => flow.step2Move(pathStyleBox, 1, e)
+                    contentItem: Label { text: pathStyleBox.text; color: Theme.text; leftPadding: pathStyleBox.indicator.width + 8; verticalAlignment: Text.AlignVCenter }
                 }
                 // Issues #197, #198: how the server and this computer show who they are.
                 Label {
@@ -757,6 +820,7 @@ FocusScope {
                 text: flow.secure && clientCertField.text.trim() !== ""
                       ? qsTr("The password and the certificate's passphrase are kept in your system's keyring once the first folders are added, never in the library. The certificate stays where it is; the share remembers its place.")
                       : flow.usesToken() ? qsTr("The access token is kept in your system's keyring once the first folders are added, never in the library.")
+                      : flow.protocol === "s3" ? qsTr("The secret key is kept in your system's keyring once the first folders are added, never in the library. The access key ID is kept with the share.")
                       : qsTr("The password is kept in your system's keyring once the first folders are added, never in the library.")
             }
         }
@@ -772,7 +836,7 @@ FocusScope {
             backend: flow.backend
             target: flow.step === 3 ? flow.spec() : ({})
             password: flow.step === 3 ? flow.password() : ""
-            shareName: flow.share
+            shareName: flow.shareOf()
             onAdded: flow.finished()
             onCancelled: flow.goTo(2)
         }

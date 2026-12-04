@@ -9,7 +9,9 @@ import "SharePorts.js" as SharePorts
 // key file (SFTP), HTTPS (WebDAV) and FTPS (FTP: none, explicit or implicit, issue #197) with the
 // trusted certificate (Forget) and a CA certificate file, under Security with the client certificate
 // (issue #198: its file, key file and passphrase, and who it was issued to and until when);
-// WebDAV signs in with a password or an access token. Test connection checks that every folder is found at the
+// WebDAV signs in with a password or an access token. S3 (issue #199): the bucket and the base
+// folder in it, the access key ID and secret key, HTTPS, the region and path-style addressing.
+// Test connection checks that every folder is found at the
 // new place, Save connection stores it (a new password only when it works; a share that turns
 // out to be the same server is joined). Folders: what each holds (changing it rescans the folder
 // as the new type, after a confirmation), Remove… with a confirmation in the row, + Add folders.
@@ -47,8 +49,19 @@ FocusScope {
     readonly property var folders: info ? info.folders : []
     readonly property string protocol: info ? info.protocol : ""
     readonly property int totalFiles: folders.reduce((n, f) => n + (f.files || 0), 0)
-    readonly property bool secure: (protocol === "webdav" && tlsBox.checked) || (protocol === "ftp" && ftpsMode !== "none")
-    function useTls() { return protocol === "webdav" ? tlsBox.checked : protocol === "ftp" && ftpsMode !== "none" }
+    // WebDAV and S3 run over HTTP, with HTTPS a choice.
+    readonly property bool overHttp: protocol === "webdav" || protocol === "s3"
+    readonly property bool secure: (overHttp && tlsBox.checked) || (protocol === "ftp" && ftpsMode !== "none")
+    function useTls() { return overHttp ? tlsBox.checked : protocol === "ftp" && ftpsMode !== "none" }
+    // Issue #199: S3's share is the bucket, then the base folder in it.
+    function shareOf() {
+        if (protocol !== "s3") return shareField.text.trim()
+        const prefix = shareField.text.trim().replace(/^\/+|\/+$/g, "")
+        return bucketField.text.trim() + (prefix !== "" ? "/" + prefix : "")
+    }
+    readonly property string passwordLabel: usesToken() ? qsTr("Access token")
+        : protocol === "s3" ? qsTr("Secret key")
+        : protocol === "sftp" && keyField.text.trim() !== "" ? qsTr("Key passphrase") : qsTr("Password")
     function usesToken() { return protocol === "webdav" && token }
     function isPkcs12(path) { return /\.(p12|pfx)$/i.test(path.trim()) }
     function describeCertificate() {
@@ -85,7 +98,12 @@ FocusScope {
         caField.text = info.caFile || ""
         portTyped = !!info.port
         portField.text = SharePorts.text(info.port, info.protocol, !!info.tls, !!info.implicitTls)
-        shareField.text = info.share || ""
+        const share = info.share || ""
+        const slash = share.indexOf("/")
+        bucketField.text = info.protocol === "s3" ? (slash < 0 ? share : share.slice(0, slash)) : ""
+        shareField.text = info.protocol === "s3" ? (slash < 0 ? "" : share.slice(slash + 1)) : share
+        regionField.text = info.region || ""
+        pathStyleBox.checked = !!info.pathStyle
         userField.text = info.user || ""
         keyField.text = info.keyFile || ""
         passwordField.text = ""
@@ -102,7 +120,7 @@ FocusScope {
             protocol: protocol,
             host: hostField.text.trim(),
             port: SharePorts.parse(portField.text, protocol, useTls(), ftpsMode === "implicit").port,
-            share: shareField.text.trim(),
+            share: shareOf(),
             user: protocol === "nfs" || usesToken() ? "" : userField.text.trim(),
             tls: useTls(),
             implicit_tls: protocol === "ftp" && ftpsMode === "implicit",
@@ -113,7 +131,9 @@ FocusScope {
             client_key: secure && clientKeyField.visible && clientKeyField.text.trim() !== "" ? clientKeyField.text.trim() : null,
             // Empty keeps the stored passphrase.
             client_passphrase: secure ? clientPassField.text : "",
-            token: usesToken()
+            token: usesToken(),
+            region: protocol === "s3" && regionField.text.trim() !== "" ? regionField.text.trim() : null,
+            path_style: protocol === "s3" && pathStyleBox.checked
         }
     }
     function run(save) {
@@ -121,6 +141,8 @@ FocusScope {
         if (!SharePorts.parse(portField.text, protocol, useTls(), ftpsMode === "implicit").valid) {
             status = qsTr("Please enter a port from 1 to 65535."); statusBad = true; portField.forceActiveFocus(); return
         }
+        if (protocol === "s3" && bucketField.text.trim() === "") { status = qsTr("Please enter the bucket."); statusBad = true; bucketField.forceActiveFocus(); return }
+        if (protocol === "s3" && userField.text.trim() === "") { status = qsTr("Please enter the access key ID."); statusBad = true; userField.forceActiveFocus(); return }
         busy = true
         statusBad = false
         lastSave = save
@@ -164,18 +186,22 @@ FocusScope {
     // Down from the password row, the TLS choice and up to them: the rows that are there.
     function focusBelowPassword() {
         if (protocol === "sftp") keyField.forceActiveFocus()
-        else if (protocol === "webdav") tlsBox.forceActiveFocus()
+        else if (overHttp) tlsBox.forceActiveFocus()
         else if (protocol === "ftp") ftpsButtons.itemAt(["none", "explicit", "implicit"].indexOf(ftpsMode)).forceActiveFocus()
         else testButton.forceActiveFocus()
     }
+    // Down from HTTPS: S3's region and addressing, then the rest.
+    function focusBelowHttps() { if (protocol === "s3") regionField.forceActiveFocus(); else focusBelowTls() }
     function focusBelowTls() { (secure ? (forgetButton.visible ? forgetButton : caField) : testButton).forceActiveFocus() }
     function focusAboveCertificate() {
-        if (protocol === "webdav") tlsBox.forceActiveFocus()
+        if (protocol === "s3") pathStyleBox.forceActiveFocus()
+        else if (protocol === "webdav") tlsBox.forceActiveFocus()
         else ftpsButtons.itemAt(["none", "explicit", "implicit"].indexOf(ftpsMode)).forceActiveFocus()
     }
     function focusAboveTest() {
         if (protocol === "nfs") shareField.forceActiveFocus()
         else if (secure) lastSecurityField().forceActiveFocus()
+        else if (protocol === "s3") pathStyleBox.forceActiveFocus()
         else if (protocol === "webdav") tlsBox.forceActiveFocus()
         else if (protocol === "ftp") focusAboveCertificate()
         else if (protocol === "sftp") keyField.forceActiveFocus()
@@ -240,7 +266,8 @@ FocusScope {
             editor.busy = false
             editor.statusBad = true
             editor.status = requestId === editor.pending.edit && kind === 1
-                ? qsTr("The password or user name was not accepted. The stored password stays.") : message
+                ? (editor.protocol === "s3" ? qsTr("The access key ID or secret key was not accepted. The stored secret key stays.")
+                                            : qsTr("The password or user name was not accepted. The stored password stays.")) : message
         }
     }
 
@@ -302,7 +329,7 @@ FocusScope {
                         Accessible.name: qsTr("Server")
                         inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhUrlCharactersOnly
                         KeyNavigation.right: portField
-                        KeyNavigation.down: shareField
+                        KeyNavigation.down: editor.protocol === "s3" ? bucketField : shareField
                     }
                     TextField {
                         id: portField
@@ -316,8 +343,20 @@ FocusScope {
                         onTextEdited: editor.portTyped = text.trim() !== ""
                         onEditingFinished: if (text.trim() === "") text = editor.standardPortText()
                         KeyNavigation.left: hostField
-                        KeyNavigation.down: shareField
+                        KeyNavigation.down: editor.protocol === "s3" ? bucketField : shareField
                     }
+                }
+                // Issue #199: S3, the bucket.
+                Label { visible: bucketField.visible; text: qsTr("Bucket"); color: Theme.text }
+                TextField {
+                    id: bucketField
+                    objectName: "bucketField"
+                    visible: editor.protocol === "s3"
+                    Layout.fillWidth: true
+                    Accessible.name: qsTr("Bucket")
+                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                    KeyNavigation.up: hostField
+                    KeyNavigation.down: shareField
                 }
                 Label {
                     text: editor.protocol === "smb" ? qsTr("Share") : editor.protocol === "nfs" ? qsTr("Export path") : qsTr("Base folder (optional)")
@@ -328,8 +367,9 @@ FocusScope {
                     objectName: "shareField"
                     Layout.fillWidth: true
                     Accessible.name: editor.protocol === "smb" ? qsTr("Share") : editor.protocol === "nfs" ? qsTr("Export path") : qsTr("Base folder")
+                    placeholderText: editor.protocol === "s3" ? qsTr("A folder in the bucket, e.g. Movies") : ""
                     inputMethodHints: Qt.ImhNoAutoUppercase
-                    KeyNavigation.up: hostField
+                    KeyNavigation.up: editor.protocol === "s3" ? bucketField : hostField
                     Keys.onDownPressed: editor.focusBelowShare()
                 }
                 // Issue #198: WebDAV signs in with a password or an access token.
@@ -360,20 +400,20 @@ FocusScope {
                         onClicked: editor.setToken(true)
                     }
                 }
-                Label { visible: userField.visible; text: qsTr("User name"); color: Theme.text }
+                Label { visible: userField.visible; text: editor.protocol === "s3" ? qsTr("Access key ID") : qsTr("User name"); color: Theme.text }
                 TextField {
                     id: userField
                     objectName: "userField"
                     visible: editor.protocol !== "nfs" && !editor.usesToken()
                     Layout.fillWidth: true
-                    Accessible.name: qsTr("User name")
+                    Accessible.name: editor.protocol === "s3" ? qsTr("Access key ID") : qsTr("User name")
                     inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                     Keys.onUpPressed: editor.protocol === "webdav" ? authPassword.forceActiveFocus() : shareField.forceActiveFocus()
                     Keys.onDownPressed: editor.focusPassword()
                 }
                 Label {
                     visible: editor.protocol !== "nfs"
-                    text: editor.usesToken() ? qsTr("Access token") : editor.protocol === "sftp" && keyField.text.trim() !== "" ? qsTr("Key passphrase") : qsTr("Password")
+                    text: editor.passwordLabel
                     color: Theme.text
                 }
                 RowLayout {
@@ -400,8 +440,9 @@ FocusScope {
                         visible: editor.changePassword
                         Layout.fillWidth: true
                         echoMode: TextInput.Password
-                        placeholderText: editor.usesToken() ? qsTr("New access token; kept only when it works") : qsTr("New password; kept only when it works")
-                        Accessible.name: editor.usesToken() ? qsTr("New access token") : qsTr("New password")
+                        placeholderText: editor.usesToken() ? qsTr("New access token; kept only when it works")
+                                       : editor.protocol === "s3" ? qsTr("New secret key; kept only when it works") : qsTr("New password; kept only when it works")
+                        Accessible.name: editor.usesToken() ? qsTr("New access token") : editor.protocol === "s3" ? qsTr("New secret key") : qsTr("New password")
                         inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
                         Keys.onUpPressed: editor.focusAbovePassword()
                         Keys.onDownPressed: editor.focusBelowPassword()
@@ -418,16 +459,40 @@ FocusScope {
                     KeyNavigation.up: editor.changePassword ? passwordField : changeButton
                     KeyNavigation.down: testButton
                 }
-                Item { visible: editor.protocol === "webdav"; Layout.preferredWidth: 1 }
+                Item { visible: editor.overHttp; Layout.preferredWidth: 1 }
                 CheckBox {
                     id: tlsBox
-                    visible: editor.protocol === "webdav"
+                    visible: editor.overHttp
                     text: qsTr("Use HTTPS")
                     KeyNavigation.up: editor.changePassword ? passwordField : changeButton
-                    Keys.onDownPressed: editor.focusBelowTls()
+                    Keys.onDownPressed: editor.focusBelowHttps()
                     objectName: "tlsBox"
                     onCheckedChanged: if (!editor.portTyped) portField.text = editor.standardPortText()
                     contentItem: Label { text: tlsBox.text; color: Theme.text; leftPadding: tlsBox.indicator.width + 8; verticalAlignment: Text.AlignVCenter }
+                }
+                // Issue #199: S3's region and addressing.
+                Label { visible: regionField.visible; text: qsTr("Region (optional)"); color: Theme.text }
+                TextField {
+                    id: regionField
+                    objectName: "regionField"
+                    visible: editor.protocol === "s3"
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("us-east-1 when empty; most servers of your own take any")
+                    Accessible.name: qsTr("Region")
+                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                    KeyNavigation.up: tlsBox
+                    KeyNavigation.down: pathStyleBox
+                }
+                Item { visible: pathStyleBox.visible; Layout.preferredWidth: 1 }
+                CheckBox {
+                    id: pathStyleBox
+                    objectName: "pathStyleBox"
+                    visible: editor.protocol === "s3"
+                    text: qsTr("Path-style addressing (most servers; not AWS)")
+                    Accessible.description: qsTr("The bucket goes in the path (server/bucket) instead of the server name (bucket.server).")
+                    KeyNavigation.up: regionField
+                    Keys.onDownPressed: editor.focusBelowTls()
+                    contentItem: Label { text: pathStyleBox.text; color: Theme.text; leftPadding: pathStyleBox.indicator.width + 8; verticalAlignment: Text.AlignVCenter }
                 }
                 // Issue #197: FTP without encryption, or FTPS explicit or implicit.
                 Label { visible: editor.protocol === "ftp"; text: qsTr("Encryption"); color: Theme.text }

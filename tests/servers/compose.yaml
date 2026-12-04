@@ -21,3 +21,17 @@ services:
     build: { context: ., dockerfile: Dockerfile.rclone }
     volumes: ["./fixtures:/media:ro", "./writable:/write", "./keys:/keys:ro", "./certs:/certs:ro"]
     networks: { test: { ipv4_address: 172.29.0.12 } }
+  # Issue #199: S3 from rclone's own image (Ubuntu's rclone predates `serve s3`), pinned. Buckets
+  # are the folders of the served root: "media" read-only on :9000 (also HTTPS on :9443), "write"
+  # on :9001.
+  s3:
+    image: rclone/rclone:1.68.2
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        rclone serve s3 /s3ro --addr :9000 --auth-key coyotl,coyotl-secret --read-only &
+        rclone serve s3 /s3ro --addr :9443 --auth-key coyotl,coyotl-secret --read-only --cert /certs/self.pem --key /certs/self.key &
+        rclone serve s3 /s3rw --addr :9001 --auth-key coyotl,coyotl-secret &
+        wait
+    volumes: ["./fixtures:/s3ro/media:ro", "./writable:/s3rw/write", "./certs:/certs:ro"]
+    networks: { test: { ipv4_address: 172.29.0.13 } }

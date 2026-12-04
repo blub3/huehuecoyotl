@@ -682,3 +682,63 @@ fn client_certificate_and_token_shares() {
         assert!(!text.contains(secret), "{secret} in the diagnostics");
     }
 }
+
+/// Issue #199: an S3 share through the core. A wrong secret key is an error that says so; the
+/// right one signs in, the share keeps its bucket, region and addressing, and the secret key is
+/// in neither the settings nor the diagnostics export.
+#[test]
+fn s3_share() {
+    let _serial = serial();
+    if std::env::var_os("COYOTL_TEST_SERVERS").is_none() {
+        eprintln!("skipped: set COYOTL_TEST_SERVERS=1 with tests/servers running");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let data = d.path().join("data");
+    let (core, rx) = open(&data);
+    let detail = |e: Event| match e {
+        Event::MusicDetail { json, .. } => serde_json::from_str::<Value>(&json).unwrap(),
+        e => panic!("{e:?}"),
+    };
+    let spec = serde_json::json!({
+        "protocol": "s3", "host": "172.29.0.13", "port": 9000, "share": "media",
+        "user": "coyotl", "region": " eu-test-1 ", "path_style": true,
+    });
+    core.share_sign_in(1, &spec.to_string(), "not-the-secret");
+    match answer(&rx, 1) {
+        Event::Error { message, .. } => assert!(message.contains("secret key"), "{message}"),
+        e => panic!("{e:?}"),
+    }
+    let mut no_bucket = spec.clone();
+    no_bucket["share"] = "".into();
+    core.share_sign_in(2, &no_bucket.to_string(), "coyotl-secret");
+    assert!(matches!(answer(&rx, 2), Event::Error { .. }));
+    core.share_sign_in(3, &spec.to_string(), "coyotl-secret");
+    let v = detail(answer(&rx, 3));
+    assert_eq!(v["connected"], true, "{v}");
+    assert_eq!(v["folders"], 2, "{v}");
+    core.share_create(
+        4,
+        &spec.to_string(),
+        "coyotl-secret",
+        r#"[{"path":"/Movies","content":"video"}]"#,
+    );
+    let v = detail(answer(&rx, 4));
+    let s3 = v["shares"][0].clone();
+    assert_eq!(s3["protocol"], "s3", "{v}");
+    assert_eq!(s3["region"], "eu-test-1");
+    assert_eq!(s3["pathStyle"], true);
+    assert_eq!(s3["url"], "s3://172.29.0.13:9000/media");
+    drop(core);
+
+    let db = Connection::open(data.join("library.db")).unwrap();
+    let config: String = db
+        .query_row("SELECT config_json FROM share", [], |r| r.get(0))
+        .unwrap();
+    assert!(!config.contains("coyotl-secret"), "{config}");
+    let (core, _rx) = open(&data);
+    let out = d.path().join("diagnostics.txt");
+    core.export_diagnostics(&out, "test").unwrap();
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(!text.contains("coyotl-secret"));
+}

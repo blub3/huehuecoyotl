@@ -83,6 +83,30 @@ impl NetworkSpec {
                 "Please enter a server name or address.",
             ));
         }
+        // Issue #199: a bucket and an access key ID; the region as given, none when empty.
+        if s.cfg.protocol == Protocol::S3 {
+            s.cfg.region = s
+                .cfg
+                .region
+                .take()
+                .map(|r| r.trim().to_string())
+                .filter(|r| !r.is_empty());
+            if s.cfg.share.is_empty() {
+                return Err(CoreError::new(
+                    ErrorKind::Unsupported,
+                    "Please enter the bucket.",
+                ));
+            }
+            if s.cfg.user.is_empty() {
+                return Err(CoreError::new(
+                    ErrorKind::Unsupported,
+                    "Please enter the access key ID.",
+                ));
+            }
+        } else {
+            s.cfg.region = None;
+            s.cfg.path_style = false;
+        }
         if s.cfg.protocol == Protocol::Smb && s.cfg.share.is_empty() {
             return Err(CoreError::new(
                 ErrorKind::Unsupported,
@@ -639,6 +663,26 @@ mod tests {
         assert_eq!(n.cfg.share, "/srv/media");
         assert!(NetworkSpec::parse(r#"{"protocol":"smb","host":"h"}"#).is_err());
         assert!(NetworkSpec::parse(r#"{"protocol":"gopher","host":"h"}"#).is_err());
+        // Issue #199: S3 needs a bucket and an access key ID; the region is trimmed.
+        let s3 = NetworkSpec::parse(
+            r#"{"protocol":"s3","host":"h","share":"/b/media/","user":"k","region":" r ","path_style":true}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                s3.cfg.share.as_str(),
+                s3.cfg.region.as_deref(),
+                s3.cfg.path_style
+            ),
+            ("b/media", Some("r"), true)
+        );
+        assert!(NetworkSpec::parse(r#"{"protocol":"s3","host":"h","user":"k"}"#).is_err());
+        assert!(NetworkSpec::parse(r#"{"protocol":"s3","host":"h","share":"b"}"#).is_err());
+        let dav = NetworkSpec::parse(
+            r#"{"protocol":"webdav","host":"h","region":"r","path_style":true}"#,
+        )
+        .unwrap();
+        assert_eq!((dav.cfg.region, dav.cfg.path_style), (None, false));
         assert_eq!(
             display_url("smb", &s.config_json(), "/Movies"),
             "smb://nas/media/Movies"

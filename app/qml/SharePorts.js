@@ -1,7 +1,7 @@
 // Issue #196: the port field of Add network share and Edit share shows the protocol's standard
 // port as a value. A share keeps "standard" (0) when its port is the standard one, so shares
 // saved before keep working and follow the protocol (WebDAV with and without HTTPS, FTPS
-// implicit on 990, issue #197).
+// implicit on 990, issue #197; S3 like WebDAV, issue #199).
 .pragma library
 
 function standard(protocol, tls, implicitTls) {
@@ -11,6 +11,7 @@ function standard(protocol, tls, implicitTls) {
     case "sftp": return 22
     case "ftp": return tls && implicitTls ? 990 : 21
     case "webdav": return tls ? 443 : 80
+    case "s3": return tls ? 443 : 80
     }
     return 0
 }

@@ -315,6 +315,54 @@ Item {
             tryCompare(flow, "step", 3)
             compare(stub.signIns[1].password, "tok")
         }
+        // Issue #199: S3 on HTTPS by default, the bucket and base folder as its share, the access
+        // key ID and secret key, the region and path-style addressing (off for AWS).
+        function test_s3() {
+            part("protocol_s3").clicked()
+            verify(part("tlsBox").checked, "S3 is on HTTPS")
+            compare(part("portField").text, "443")
+            part("tlsBox").checked = false
+            compare(part("portField").text, "80")
+            part("tlsBox").checked = true
+            part("hostField").text = "storage.local"
+            part("next").clicked()
+            compare(flow.step, 2)
+            verify(part("bucketField").visible && part("regionField").visible)
+            verify(part("pathStyleBox").checked, "path-style for a server of one's own")
+            verify(!part("authPassword").visible, "no access token for S3")
+            part("connect").clicked()
+            verify(part("signInStatus").text.indexOf("access key ID") >= 0)
+            part("userField").text = "AKID"
+            part("passwordField").text = "secret"
+            part("connect").clicked()
+            verify(part("signInStatus").text.indexOf("bucket") >= 0)
+            compare(stub.signIns.length, 0, "nothing tried without a bucket")
+            flow.bucket = "media"
+            flow.share = "/Movies/"
+            part("regionField").text = " eu-1 "
+            part("connect").clicked()
+            tryVerify(() => part("certNote").visible)
+            findChild(part("certNote"), "trustCertificate").clicked()
+            tryCompare(flow, "step", 3)
+            const s = stub.signIns[stub.signIns.length - 1].spec
+            compare(s.protocol, "s3")
+            compare(s.share, "media/Movies")
+            compare(s.user, "AKID")
+            compare(s.region, "eu-1")
+            verify(s.tls && s.path_style)
+            compare(s.token, false)
+            compare(stub.signIns[0].password, "secret")
+
+            part("back").clicked()
+            part("back").clicked()
+            part("hostField").text = "s3.eu-central-1.amazonaws.com"
+            part("next").clicked()
+            verify(!part("pathStyleBox").checked, "AWS takes the bucket in the host name")
+            part("back").clicked()
+            part("protocol_webdav").clicked()
+            verify(!part("tlsBox").checked, "WebDAV starts on plain HTTP")
+            compare(flow.spec().region, null)
+        }
         function test_customAndInvalidPort() {
             part("protocol_sftp").clicked()
             part("hostField").text = "files.example.org"

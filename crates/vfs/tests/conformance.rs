@@ -33,6 +33,7 @@ fn cfg(protocol: Protocol) -> RemoteConfig {
         Protocol::Webdav => ("172.29.0.12", Some(8080), ""),
         Protocol::Ftp => ("172.29.0.12", None, ""),
         Protocol::Sftp => ("172.29.0.12", Some(2022), ""),
+        Protocol::S3 => ("172.29.0.13", Some(9000), "media"),
     };
     RemoteConfig {
         protocol,
@@ -44,7 +45,11 @@ fn cfg(protocol: Protocol) -> RemoteConfig {
         } else {
             "coyotl".into()
         },
-        password: "coyotl-test".into(),
+        password: if protocol == Protocol::S3 {
+            "coyotl-secret".into()
+        } else {
+            "coyotl-test".into()
+        },
         tls: false,
         host_key: None,
         key_file: None,
@@ -52,6 +57,8 @@ fn cfg(protocol: Protocol) -> RemoteConfig {
         client_key: None,
         client_passphrase: String::new(),
         token: false,
+        region: None,
+        path_style: protocol == Protocol::S3,
         implicit_tls: false,
         cert_fingerprint: None,
         ca_file: None,
@@ -165,6 +172,10 @@ fn writable(protocol: Protocol) -> RemoteConfig {
         Protocol::Webdav => c.port = Some(8081),
         Protocol::Ftp => c.port = Some(2121),
         Protocol::Sftp => c.port = Some(2023),
+        Protocol::S3 => {
+            c.port = Some(9001);
+            c.share = "write".into();
+        }
     }
     c
 }
@@ -189,7 +200,13 @@ async fn read_all(src: &dyn huehuecoyotl_vfs::Source, p: &VPath) -> Vec<u8> {
 }
 
 async fn check_writes(protocol: Protocol) {
-    check_writes_cfg(writable(protocol), cfg(protocol), protocol.as_str()).await;
+    let mut read_only = cfg(protocol);
+    if protocol == Protocol::S3 {
+        // A key without write rights (nginx in front of the read-only S3 server).
+        read_only.host = "172.29.0.12".into();
+        read_only.port = Some(9002);
+    }
+    check_writes_cfg(writable(protocol), read_only, protocol.as_str()).await;
 }
 
 /// `read_only`: the same server's read-only share.
@@ -309,7 +326,8 @@ async fn check_writes_cfg(config: RemoteConfig, read_only: RemoteConfig, name: &
     );
 }
 
-/// Hidden files in the writable folder on disk (listings skip them).
+/// Hidden files in the writable folder on disk (listings skip them). Not the marker that keeps
+/// an empty S3 folder on rclone (`.keep`).
 async fn hidden_entries(protocol: Protocol, dir: &VPath) -> usize {
     // The NFS server keeps its writable export in a volume of its own (one file system cannot
     // be exported read-only and writable at once).
@@ -322,11 +340,9 @@ async fn hidden_entries(protocol: Protocol, dir: &VPath) -> usize {
     std::fs::read_dir(local)
         .unwrap()
         .filter(|e| {
-            e.as_ref()
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with('.')
+            let name = e.as_ref().unwrap().file_name();
+            let name = name.to_string_lossy();
+            name.starts_with('.') && !(protocol == Protocol::S3 && name == ".keep")
         })
         .count()
 }
@@ -366,6 +382,109 @@ async fn nfs_conformance() {
 async fn webdav_conformance() {
     if enabled() {
         check(Protocol::Webdav).await;
+    }
+}
+
+// ---- S3 (issue #199) -----------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s3_conformance() {
+    if enabled() {
+        check(Protocol::S3).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s3_writes() {
+    if enabled() {
+        check_writes(Protocol::S3).await;
+    }
+}
+
+/// A base folder (a prefix in the bucket), a missing bucket, and a wrong secret said clearly.
+#[tokio::test(flavor = "multi_thread")]
+async fn s3_prefix_bucket_and_secret() {
+    if !enabled() {
+        return;
+    }
+    let mut c = cfg(Protocol::S3);
+    c.share = "media/Movies".into();
+    let src = remote::connect(c)
+        .await
+        .expect("a prefix as the base folder");
+    let names: Vec<String> = src
+        .list(&VPath::new("/"))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(names, vec!["Alien (1979)".to_string()]);
+    let st = src.stat(&VPath::new("/Alien (1979)")).await.unwrap();
+    assert!(st.is_dir);
+
+    let mut c = cfg(Protocol::S3);
+    c.share = "nope".into();
+    let e = remote::connect(c).await.err().expect("a missing bucket");
+    assert!(
+        matches!(&e, VfsError::NotFound(m) if m.contains("bucket nope")),
+        "{e:?}"
+    );
+
+    let mut c = cfg(Protocol::S3);
+    c.password = "wrong".into();
+    let e = remote::connect(c).await.err().expect("a wrong secret");
+    assert!(
+        matches!(&e, VfsError::Auth(m) if m.contains("secret key does not match")),
+        "{e:?}"
+    );
+    assert!(
+        !e.to_string().contains("wrong"),
+        "the secret is never in the message"
+    );
+}
+
+/// Above the part size a write is a multipart upload; a rename copies it.
+#[tokio::test(flavor = "multi_thread")]
+async fn s3_multipart_upload() {
+    if !enabled() {
+        return;
+    }
+    let src = remote::connect(writable(Protocol::S3)).await.unwrap();
+    let dir = VPath::new(format!("/t-s3-multipart-{}", std::process::id()));
+    src.create_dir(&dir).await.unwrap();
+    let file = dir.join("big.bin");
+    let size = huehuecoyotl_vfs::s3::PART_SIZE + 1_234_567;
+    let body: Vec<u8> = (0..size as u32).map(|i| (i % 253) as u8).collect();
+    let parts = body
+        .chunks(4 << 20)
+        .map(|c| Ok(Bytes::copy_from_slice(c)))
+        .collect();
+    let n = safe_write(&*src, &file, chunks(parts).await, None)
+        .await
+        .unwrap_or_else(|e| panic!("multipart: {e}"));
+    assert_eq!(n, size as u64);
+    assert_eq!(src.stat(&file).await.unwrap().size, size as u64);
+    for at in [
+        0u64,
+        huehuecoyotl_vfs::s3::PART_SIZE as u64 - 10,
+        size as u64 - 100,
+    ] {
+        let b = src.read_at(&file, at, 4096).await.unwrap();
+        assert!(b[..] == body[at as usize..at as usize + b.len()], "at {at}");
+    }
+    src.remove(&file).await.unwrap();
+    src.remove_dir(&dir).await.unwrap();
+    assert!(matches!(src.stat(&dir).await, Err(VfsError::NotFound(_))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s3_https_trust() {
+    if enabled() {
+        let mut c = cfg(Protocol::S3);
+        c.tls = true;
+        c.port = Some(9443);
+        trusted_after_refusal(c, "s3 https").await;
     }
 }
 

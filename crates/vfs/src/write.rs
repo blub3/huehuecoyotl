@@ -1,6 +1,12 @@
 //! Safe writes (issue #151, SPEC 6). A file is written to a temporary name in its folder, checked,
 //! and only then renamed over the old one, so a failure at any point leaves the old file as it
 //! was. A file that changed on the server since it was read is not overwritten.
+//!
+//! On S3 (issue #199) the rename is a server-side copy and a delete, so it is not atomic: the
+//! new file only appears once the copy is complete, and the old one stays readable until then,
+//! but a connection lost between copy and delete can leave the temporary file behind (hidden,
+//! and removed by the next write that fails or by hand). The check for a file changed on the
+//! server cannot close the gap between its last look and the copy either.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

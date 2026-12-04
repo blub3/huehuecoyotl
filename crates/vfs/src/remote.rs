@@ -19,6 +19,8 @@ pub enum Protocol {
     Webdav,
     Sftp,
     Ftp,
+    /// Issue #199: S3-compatible storage.
+    S3,
 }
 
 impl Protocol {
@@ -29,6 +31,7 @@ impl Protocol {
             "webdav" | "dav" | "davs" | "http" | "https" => Self::Webdav,
             "sftp" | "ssh" => Self::Sftp,
             "ftp" => Self::Ftp,
+            "s3" => Self::S3,
             _ => return None,
         })
     }
@@ -39,6 +42,7 @@ impl Protocol {
             Self::Webdav => "webdav",
             Self::Sftp => "sftp",
             Self::Ftp => "ftp",
+            Self::S3 => "s3",
         }
     }
     pub fn default_port(self, tls: bool) -> u16 {
@@ -49,6 +53,8 @@ impl Protocol {
             Self::Webdav => 80,
             Self::Sftp => 22,
             Self::Ftp => 21,
+            Self::S3 if tls => 443,
+            Self::S3 => 80,
         }
     }
 }
@@ -62,13 +68,14 @@ pub struct RemoteConfig {
     #[serde(default)]
     pub port: Option<u16>,
     /// SMB: the share name. NFS: the export path. WebDAV, SFTP, FTP: a base path ("" = root).
+    /// S3: the bucket, then the base folder's prefix (`media/Movies`).
     #[serde(default)]
     pub share: String,
     #[serde(default)]
     pub user: String,
     #[serde(skip)]
     pub password: String,
-    /// WebDAV over HTTPS; FTP: FTPS (issue #197), explicit unless `implicit_tls`.
+    /// WebDAV and S3 over HTTPS; FTP: FTPS (issue #197), explicit unless `implicit_tls`.
     #[serde(default)]
     pub tls: bool,
     /// FTPS: implicit (TLS from the first byte, port 990) instead of explicit (`AUTH TLS`).
@@ -102,6 +109,13 @@ pub struct RemoteConfig {
     /// Issue #198, WebDAV: `password` holds an access token, sent as `Authorization: Bearer`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub token: bool,
+    /// Issue #199, S3: the region requests are signed for (`us-east-1` when none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// S3: path-style addressing (`host/bucket/key`, most servers but AWS) instead of
+    /// virtual-hosted (`bucket.host/key`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub path_style: bool,
 }
 
 impl RemoteConfig {
@@ -141,6 +155,8 @@ pub async fn connect(cfg: RemoteConfig) -> Result<Arc<dyn RemoteSource>> {
         Protocol::Webdav => Arc::new(crate::webdav::WebdavSource::new(cfg)?),
         #[cfg(feature = "ftp")]
         Protocol::Ftp => Arc::new(crate::ftp::FtpSource::new(cfg)),
+        #[cfg(feature = "s3")]
+        Protocol::S3 => Arc::new(crate::s3::S3Source::new(cfg)?),
         #[allow(unreachable_patterns)]
         p => {
             return Err(VfsError::Unsupported(format!(
@@ -294,6 +310,8 @@ mod tests {
             client_key: None,
             client_passphrase: String::new(),
             token: false,
+            region: None,
+            path_style: false,
             implicit_tls: false,
             cert_fingerprint: None,
             ca_file: None,
