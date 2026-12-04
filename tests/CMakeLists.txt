@@ -55,7 +55,9 @@ set(_ui_files Theme.qml FocusButton.qml TrackMenu.qml PlayerControls.qml
   # Issue #207: the archive badge on the media page.
   ArchiveBadge.qml
   # Issue #197: a server certificate to trust.
-  CertificateNote.qml)
+  CertificateNote.qml
+  # Issue #198: a client certificate and why it is refused.
+  ClientCertificateInfo.qml)
 file(MAKE_DIRECTORY "${_ui_dir}")
 set(_qmldir "module CoyotlUi\nsingleton Theme 1.0 Theme.qml\n")
 foreach(f IN LISTS _ui_files)

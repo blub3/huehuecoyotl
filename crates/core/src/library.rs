@@ -127,7 +127,7 @@ impl Core {
                 .filter(|r| r.share_id.is_none())
                 .and_then(|r| r.credential_ref)
             {
-                let _ = tokio::task::spawn_blocking(move || secrets::delete_password(&r)).await;
+                let _ = tokio::task::spawn_blocking(move || secrets::delete_secrets(&r)).await;
             }
             inner.mark_changed();
             Ok(Event::Libraries {

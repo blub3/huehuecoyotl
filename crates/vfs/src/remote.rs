@@ -88,6 +88,20 @@ pub struct RemoteConfig {
     /// `password` field then holds the key's passphrase, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_file: Option<String>,
+    /// Issue #198, FTPS and WebDAV: a client certificate (mutual TLS), a PEM file with its key or
+    /// a PKCS#12 file (`.p12`, `.pfx`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_cert: Option<String>,
+    /// The client certificate's key, when a PEM certificate keeps it in a file of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_key: Option<String>,
+    /// The passphrase of the client certificate's key; in the keystore (`<credential>:cert`),
+    /// filled in at runtime like the password.
+    #[serde(skip)]
+    pub client_passphrase: String,
+    /// Issue #198, WebDAV: `password` holds an access token, sent as `Authorization: Bearer`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub token: bool,
 }
 
 impl RemoteConfig {
@@ -276,6 +290,10 @@ mod tests {
             tls: true,
             host_key: None,
             key_file: None,
+            client_cert: None,
+            client_key: None,
+            client_passphrase: String::new(),
+            token: false,
             implicit_tls: false,
             cert_fingerprint: None,
             ca_file: None,

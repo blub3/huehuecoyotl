@@ -141,6 +141,9 @@ fn every_file_under(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 
 #[test]
 fn optional_providers_with_and_without_keys() {
+    // Never the keys saved on this machine: "without keys" must mean none.
+    // SAFETY: the only test in this binary, set before any thread starts.
+    unsafe { std::env::set_var("COYOTL_DISABLE_KEYSTORE", "1") };
     if !ffmpeg() {
         eprintln!("skipped: ffmpeg is not installed");
         return;

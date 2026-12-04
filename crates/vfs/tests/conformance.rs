@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
+use huehuecoyotl_vfs::tls::{self, AuthRefusal};
 use huehuecoyotl_vfs::{Expected, safe_write};
 use huehuecoyotl_vfs::{Protocol, RemoteConfig, VPath, VfsError, remote};
 use tokio::io::copy_bidirectional;
@@ -47,6 +48,10 @@ fn cfg(protocol: Protocol) -> RemoteConfig {
         tls: false,
         host_key: None,
         key_file: None,
+        client_cert: None,
+        client_key: None,
+        client_passphrase: String::new(),
+        token: false,
         implicit_tls: false,
         cert_fingerprint: None,
         ca_file: None,
@@ -136,7 +141,8 @@ async fn check_cfg(config: RemoteConfig, name: &str) {
         matches!(missing, VfsError::NotFound(_)),
         "{name}: missing folder gave {missing:?}"
     );
-    if protocol != Protocol::Nfs {
+    // A share that logs in with its client certificate alone has no password to get wrong.
+    if protocol != Protocol::Nfs && (!config.user.is_empty() || config.token) {
         let mut bad = config.clone();
         bad.password = "wrong".into();
         let e = remote::connect(bad)
@@ -517,6 +523,197 @@ async fn ftps_private_ca() {
             .expect("CA file makes the server trusted");
         assert!(!src.list(&VPath::new("/")).await.unwrap().is_empty());
     }
+}
+
+// ---- client certificates and access tokens (issue #198) ----------------------------------------
+
+fn cert_path(name: &str) -> Option<String> {
+    Some(certs().join(name).to_string_lossy().into_owned())
+}
+
+/// A share with a client certificate (and its key file and passphrase, if any).
+fn with_cert(mut c: RemoteConfig, cert: &str, key: Option<&str>, pass: &str) -> RemoteConfig {
+    c.client_cert = cert_path(cert);
+    c.client_key = key.and_then(cert_path);
+    c.client_passphrase = pass.into();
+    c
+}
+
+/// Connecting fails at login, for this reason.
+async fn refused(c: RemoteConfig, why: AuthRefusal, name: &str) {
+    tls::forget_refused(&c.host, c.port());
+    let e = remote::connect(c.clone())
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("{name}: connected"));
+    assert!(matches!(e, VfsError::Auth(_)), "{name}: gave {e:?}");
+    let got = tls::take_auth_refusal(&c.host, c.port()).map(|(w, _)| w);
+    assert_eq!(got, Some(why), "{name}: {e}");
+}
+
+/// Explicit FTPS that requires a client certificate signed by the client test CA.
+fn ftps_mtls() -> RemoteConfig {
+    let mut c = ftps(2193, false);
+    c.cert_fingerprint = Some(pem_fingerprint("self.pem"));
+    c
+}
+
+/// rclone's WebDAV over HTTPS that requires a client certificate, with no password.
+fn webdav_mtls() -> RemoteConfig {
+    let mut c = cfg(Protocol::Webdav);
+    c.tls = true;
+    c.port = Some(8444);
+    c.user = String::new();
+    c.password = String::new();
+    c.cert_fingerprint = Some(pem_fingerprint("self.pem"));
+    c
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ftps_client_certificate() {
+    if !enabled() {
+        return;
+    }
+    let c = ftps_mtls();
+    check_cfg(
+        with_cert(c.clone(), "client.pem", Some("client.key"), ""),
+        "ftps, client certificate",
+    )
+    .await;
+    let p12 = with_cert(c.clone(), "client.p12", None, "coyotl-cert");
+    let src = remote::connect(p12).await.expect("PKCS#12 certificate");
+    assert!(!src.list(&VPath::new("/")).await.unwrap().is_empty());
+    refused(
+        c.clone(),
+        AuthRefusal::ClientCertificateMissing,
+        "ftps, no certificate",
+    )
+    .await;
+    refused(
+        with_cert(c.clone(), "stranger.pem", Some("stranger.key"), ""),
+        AuthRefusal::ClientCertificate,
+        "ftps, a certificate the server does not know",
+    )
+    .await;
+    refused(
+        with_cert(c.clone(), "client.p12", None, ""),
+        AuthRefusal::PassphraseNeeded,
+        "ftps, PKCS#12 without its passphrase",
+    )
+    .await;
+    refused(
+        with_cert(c, "client.p12", None, "nope"),
+        AuthRefusal::PassphraseWrong,
+        "ftps, PKCS#12 with a wrong passphrase",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn webdav_client_certificate() {
+    if !enabled() {
+        return;
+    }
+    let c = webdav_mtls();
+    check_cfg(
+        with_cert(
+            c.clone(),
+            "client.pem",
+            Some("client-enc.key"),
+            "coyotl-cert",
+        ),
+        "webdav, client certificate with an encrypted key",
+    )
+    .await;
+    for (cert, pass) in [
+        ("client-both.pem", ""),
+        ("client-legacy.p12", "coyotl-cert"),
+    ] {
+        let src = remote::connect(with_cert(c.clone(), cert, None, pass))
+            .await
+            .unwrap_or_else(|e| panic!("{cert}: {e}"));
+        assert!(!src.list(&VPath::new("/")).await.unwrap().is_empty());
+    }
+    refused(
+        c.clone(),
+        AuthRefusal::ClientCertificateMissing,
+        "webdav, no certificate",
+    )
+    .await;
+    refused(
+        with_cert(c.clone(), "stranger.pem", Some("stranger.key"), ""),
+        AuthRefusal::ClientCertificate,
+        "webdav, a certificate the server does not know",
+    )
+    .await;
+    refused(
+        with_cert(c.clone(), "client.pem", Some("client-enc.key"), ""),
+        AuthRefusal::PassphraseNeeded,
+        "webdav, encrypted key without its passphrase",
+    )
+    .await;
+    refused(
+        with_cert(c, "client.pem", Some("client-enc.key"), "nope"),
+        AuthRefusal::PassphraseWrong,
+        "webdav, encrypted key with a wrong passphrase",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn webdav_access_token() {
+    if !enabled() {
+        return;
+    }
+    let mut c = cfg(Protocol::Webdav);
+    c.port = Some(8082);
+    c.user = String::new();
+    c.token = true;
+    c.password = "coyotl-token".into();
+    // Stored and read again: the token flag stays, the token itself is never in the settings.
+    let stored = serde_json::to_string(&c).unwrap();
+    assert!(!stored.contains("coyotl-token"), "{stored}");
+    let mut again: RemoteConfig = serde_json::from_str(&stored).unwrap();
+    assert!(again.token);
+    again.password = c.password.clone();
+    check_cfg(again, "webdav, access token").await;
+    c.password = "wrong".into();
+    refused(c, AuthRefusal::Token, "webdav, wrong token").await;
+}
+
+#[test]
+fn client_certificates_described() {
+    if !certs().join("client.pem").exists() {
+        return; // made by tests/servers/up.sh
+    }
+    let path = |n: &str| certs().join(n).to_string_lossy().into_owned();
+    let info = tls::describe_client_cert(&path("client.p12"), None, "coyotl-cert").unwrap();
+    assert!(
+        info.subject.contains("CN=coyotl-client"),
+        "{}",
+        info.subject
+    );
+    assert!(
+        info.issuer.contains("CN=Coyotl Client CA"),
+        "{}",
+        info.issuer
+    );
+    assert!(info.not_after > info.not_before && info.not_before > 1_700_000_000);
+    let pem = tls::describe_client_cert(&path("client-both.pem"), None, "").unwrap();
+    assert_eq!(pem.fingerprint, info.fingerprint);
+    let (why, detail) =
+        tls::describe_client_cert(&path("stranger.pem"), Some(&path("client.key")), "")
+            .unwrap_err();
+    assert_eq!(why, AuthRefusal::CertificateFile);
+    assert!(detail.contains("does not belong"), "{detail}");
+    let (why, _) = tls::describe_client_cert(&path("client.pem"), None, "").unwrap_err();
+    assert_eq!(
+        why,
+        AuthRefusal::CertificateFile,
+        "a certificate without its key"
+    );
+    let (why, _) = tls::describe_client_cert(&path("nope.pem"), None, "").unwrap_err();
+    assert_eq!(why, AuthRefusal::CertificateFile);
 }
 
 #[tokio::test(flavor = "multi_thread")]

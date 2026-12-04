@@ -167,6 +167,17 @@ pub fn load_password(reference: &str) -> String {
     p
 }
 
+/// Issue #198: the keystore entry of the passphrase of a share's client certificate.
+pub fn cert_ref(reference: &str) -> String {
+    format!("{reference}:cert")
+}
+
+/// Blocking: a source's or share's password and client certificate passphrase go.
+pub fn delete_secrets(reference: &str) {
+    delete_password(reference);
+    delete_password(&cert_ref(reference));
+}
+
 /// Blocking.
 pub fn delete_password(reference: &str) {
     memory().lock().unwrap().remove(reference);

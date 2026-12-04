@@ -21,8 +21,21 @@ Item {
         property var missing: []
         property bool ftps: false   // issue #197: an FTPS share with a trusted certificate
         property string serverCert: "AA:BB"
+        property bool dav: false    // issue #198: WebDAV over HTTPS with a client certificate
+        property var certCalls: []
         function later(f) { Qt.callLater(f) }
+        function libraryCall(action, args) {
+            const id = ++next
+            certCalls = certCalls.concat([args])
+            later(() => stub.musicDetailReady(id, "clientCertificate",
+                { subject: "CN=me", issuer: "CN=Home CA", notBefore: 1700000000, notAfter: 2000000000, fingerprint: "11:22" }))
+            return id
+        }
         function overview() {
+            if (dav) return { shares: [{ id: 3, name: "dav on nas.local", protocol: "webdav", host: "nas.local", port: null, share: "", user: "me", tls: true,
+                certFingerprint: "AA:BB", caFile: null, keyFile: null, clientCert: "/home/me/me.p12", clientKey: null, token: false,
+                folders: [{ sourceId: 7, name: "Movies", root: "/Movies", content: "video", files: 12, scanning: false },
+                          { sourceId: 8, name: "Music", root: "/Music", content: "music", files: 30, scanning: false }] }], local: [] }
             if (ftps) return { shares: [{ id: 3, name: "files on nas.local", protocol: "ftp", host: "nas.local", port: null, share: "", user: "me", tls: true,
                 implicitTls: false, certFingerprint: "AA:BB", caFile: null, keyFile: null, folders: [{ sourceId: 7, name: "Movies", root: "/Movies", content: "video", files: 12, scanning: false },
                           { sourceId: 8, name: "Music", root: "/Music", content: "music", files: 30, scanning: false }] }], local: [] }
@@ -35,7 +48,11 @@ Item {
             const id = ++next
             calls = calls.concat([{ what: "edit", share: share, spec: spec, password: password, save: save }])
             let d = { ok: missing.length === 0, missing: missing, joins: null, saved: save && missing.length === 0, hostKey: "" }
-            if (spec.tls && spec.cert_fingerprint !== serverCert)
+            if (spec.token && password !== "tok")
+                d = { ok: false, missing: [], joins: null, saved: false, refused: "token", detail: "HTTP 401" }
+            else if (/stranger/.test(spec.client_cert || ""))
+                d = { ok: false, missing: [], joins: null, saved: false, refused: "clientCertificate", detail: "UnknownCA" }
+            else if (spec.tls && spec.cert_fingerprint !== serverCert)
                 d = { ok: false, missing: [], joins: null, saved: false, certificate: { issue: spec.cert_fingerprint ? "changed" : "unknownIssuer",
                       fingerprint: serverCert, subject: "CN=nas", issuer: "CN=nas", notBefore: 1700000000, notAfter: 2000000000, detail: "" } }
             later(() => stub.musicDetailReady(id, "shareEdit", d))
@@ -86,6 +103,8 @@ Item {
             stub.missing = []
             stub.ftps = false
             stub.serverCert = "AA:BB"
+            stub.dav = false
+            stub.certCalls = []
             root.events = []
             loader.active = false
             loader.active = true
@@ -95,6 +114,49 @@ Item {
 
         // Issue #197: an FTPS share shows its trusted certificate; a changed one is shown and can
         // be trusted; Forget stops trusting it; the encryption can change.
+        // Issue #198: the client certificate of a share, described with its stored passphrase;
+        // one the server refuses; and a WebDAV access token instead of the password.
+        function test_clientCertificateAndToken() {
+            stub.dav = true
+            loader.active = false
+            loader.active = true
+            ed = loader.item
+            tryVerify(() => ed.info !== null && ed.info.protocol === "webdav")
+            compare(part("clientCertField").text, "/home/me/me.p12")
+            verify(!part("clientKeyField").visible)
+            compare(part("clientPassField").text, "", "the passphrase stays in the keystore")
+            tryVerify(() => part("clientCertInfo").text.indexOf("Issued to CN=me by CN=Home CA") >= 0)
+            compare(stub.certCalls[0].share, 3, "described with the stored passphrase")
+            part("test").clicked()
+            tryVerify(() => stub.calls.length === 1)
+            compare(stub.calls[0].spec.client_cert, "/home/me/me.p12")
+            compare(stub.calls[0].spec.client_passphrase, "", "empty keeps the stored one")
+
+            part("clientCertField").text = "/home/me/stranger.pem"
+            verify(part("clientKeyField").visible)
+            part("save").clicked()
+            tryVerify(() => part("status").text.indexOf("Client certificate refused") >= 0)
+            verify(part("status").text.indexOf("Nothing was saved") >= 0)
+            tryVerify(() => part("clientCertField").activeFocus)
+            part("cancel").clicked()
+            compare(part("clientCertField").text, "/home/me/me.p12")
+
+            // A token in place of the password: the new token is asked for.
+            verify(part("userField").visible)
+            part("authToken").clicked()
+            verify(!part("userField").visible)
+            verify(part("passwordField").visible)
+            part("passwordField").text = "bad"
+            part("test").clicked()
+            tryVerify(() => part("status").text.indexOf("Token refused") >= 0)
+            part("passwordField").text = "tok"
+            part("save").clicked()
+            tryVerify(() => stub.calls[stub.calls.length - 1].password === "tok" && !ed.busy)
+            const last = stub.calls[stub.calls.length - 1]
+            verify(last.spec.token && last.save)
+            compare(last.spec.user, "")
+            verify(part("status").text.indexOf("Saved") >= 0)
+        }
         function test_ftpsCertificate() {
             stub.ftps = true
             loader.active = false

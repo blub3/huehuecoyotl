@@ -701,8 +701,8 @@
 <context>
     <name>ShareEditor</name>
     <message numerus="yes">
-        <location filename="../qml/ShareEditor.qml" line="503"/>
-        <location filename="../qml/ShareEditor.qml" line="593"/>
+        <location filename="../qml/ShareEditor.qml" line="652"/>
+        <location filename="../qml/ShareEditor.qml" line="742"/>
         <source>%n file(s)</source>
         <translation>
             <numerusform>%n file</numerusform>
@@ -710,7 +710,7 @@
         </translation>
     </message>
     <message numerus="yes">
-        <location filename="../qml/ShareEditor.qml" line="592"/>
+        <location filename="../qml/ShareEditor.qml" line="741"/>
         <source>%n folder(s)</source>
         <translation>
             <numerusform>%n folder</numerusform>

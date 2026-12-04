@@ -531,6 +531,11 @@ impl Core {
                     src.create_dir(&path).await?;
                     ("libraryFolder", json!({ "path": path.to_string() }))
                 }
+                // Issue #198: what a client certificate chosen for a share says.
+                "clientCertificate" => (
+                    "clientCertificate",
+                    crate::shares::client_certificate(&args).await?,
+                ),
                 "removePreview" => {
                     let s = args["source"].as_i64().unwrap_or(0);
                     let (stay, leave) = inner

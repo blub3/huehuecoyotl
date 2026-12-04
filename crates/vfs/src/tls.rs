@@ -7,6 +7,11 @@
 //! may trust it for this share only: its SHA-256 fingerprint is stored on the share
 //! ([`RemoteConfig::cert_fingerprint`]) and accepted from then on. A different certificate
 //! later is refused with a clear message, unless the system trusts it.
+//!
+//! Issue #198: a share may also log in with a client certificate (mutual TLS), from a PEM file
+//! with its key or a PKCS#12 file; its passphrase lives in the keystore like the password. When
+//! the server refuses it, asks for one the share does not have, or the file cannot be read, the
+//! reason is kept the same way for Sign in and Edit share ([`take_auth_refusal`]).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -90,9 +95,136 @@ pub fn refused(host: &str, port: u16) -> Option<CertProblem> {
 
 /// Before connecting: what an earlier connection was refused does not count.
 pub fn forget_refused(host: &str, port: u16) {
+    let k = key(host, port);
     if let Some(m) = REFUSED.lock().unwrap().as_mut() {
-        m.remove(&key(host, port));
+        m.remove(&k);
     }
+    if let Some(m) = AUTH_REFUSED.lock().unwrap().as_mut() {
+        m.remove(&k);
+    }
+    if let Some(m) = ASKED.lock().unwrap().as_mut() {
+        m.remove(&k);
+    }
+}
+
+// ---- client certificates and tokens (issue #198) ------------------------------------------------
+
+/// Why a login with a client certificate or an access token did not work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AuthRefusal {
+    /// The server refused the share's client certificate.
+    ClientCertificate,
+    /// The server asks for a client certificate and the share has none.
+    ClientCertificateMissing,
+    /// The certificate's key needs a passphrase, and none was given.
+    PassphraseNeeded,
+    /// The passphrase does not open the certificate's key.
+    PassphraseWrong,
+    /// The certificate file cannot be read or used (the detail says why).
+    CertificateFile,
+    /// The server refused the WebDAV access token.
+    Token,
+}
+
+impl AuthRefusal {
+    /// The message of the error the connection answers.
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::ClientCertificate => "the server refused the client certificate",
+            Self::ClientCertificateMissing => "the server asks for a client certificate",
+            Self::PassphraseNeeded => "the client certificate's key needs its passphrase",
+            Self::PassphraseWrong => "the passphrase does not open the client certificate's key",
+            Self::CertificateFile => "the client certificate cannot be used",
+            Self::Token => "the server refused the access token",
+        }
+    }
+}
+
+/// The last login refusal per server (`host:port`), with a detail for the log.
+static AUTH_REFUSED: Mutex<Option<HashMap<String, (AuthRefusal, String)>>> = Mutex::new(None);
+/// Servers that asked for a client certificate in their last handshake.
+static ASKED: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+
+/// Record why a login was refused; answers the error to return.
+pub fn refuse_auth(host: &str, port: u16, why: AuthRefusal, detail: &str) -> crate::VfsError {
+    tracing::warn!(server = %host, "login refused: {}: {detail}", why.message());
+    AUTH_REFUSED
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .insert(key(host, port), (why, detail.to_string()));
+    let msg = if detail.is_empty() {
+        why.message().to_string()
+    } else {
+        format!("{}: {detail}", why.message())
+    };
+    crate::VfsError::Auth(msg)
+}
+
+/// Why the last connection to this server was refused at login, taken (once).
+pub fn take_auth_refusal(host: &str, port: u16) -> Option<(AuthRefusal, String)> {
+    AUTH_REFUSED
+        .lock()
+        .unwrap()
+        .as_mut()?
+        .remove(&key(host, port))
+}
+
+fn asked(host: &str, port: u16) -> bool {
+    ASKED
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|s| s.contains(&key(host, port)))
+}
+
+/// A TLS error that means the server did not accept the client's certificate (or that it has
+/// none): a certificate alert, or a failed handshake after the server asked for one. The error's
+/// text is all the protocol libraries pass on. Records the refusal and answers the error.
+pub(crate) fn client_cert_refusal(
+    host: &str,
+    port: u16,
+    has_cert: bool,
+    text: &str,
+) -> Option<crate::VfsError> {
+    let alert = text.split("received fatal alert: ").nth(1).map(|a| {
+        a.split(|c: char| !c.is_ascii_alphanumeric())
+            .next()
+            .unwrap_or("")
+    })?;
+    let about_cert = matches!(
+        alert,
+        "CertificateRequired"
+            | "BadCertificate"
+            | "UnsupportedCertificate"
+            | "CertificateRevoked"
+            | "CertificateExpired"
+            | "CertificateUnknown"
+            | "UnknownCA"
+            | "AccessDenied"
+            | "DecryptError"
+    ) || (alert == "HandshakeFailure" && asked(host, port));
+    if !about_cert {
+        return None;
+    }
+    let why = if has_cert {
+        AuthRefusal::ClientCertificate
+    } else {
+        AuthRefusal::ClientCertificateMissing
+    };
+    Some(refuse_auth(host, port, why, alert))
+}
+
+/// What a client certificate says, shown after choosing it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientCertInfo {
+    pub subject: String,
+    pub issuer: String,
+    pub not_before: i64,
+    pub not_after: i64,
+    pub fingerprint: String,
 }
 
 /// SHA-256 of a DER certificate as `AB:CD:…`.
@@ -218,18 +350,27 @@ pub fn describe(der: &[u8]) -> (String, String, i64, i64) {
 
 #[cfg(any(feature = "webdav", feature = "ftp"))]
 pub(crate) use verify::client_config;
+#[cfg(any(feature = "webdav", feature = "ftp"))]
+pub use verify::describe_client_cert;
 
 #[cfg(any(feature = "webdav", feature = "ftp"))]
 mod verify {
     use std::sync::{Arc, Once};
 
+    use rustls::client::ResolvesClientCert;
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
     use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
     use rustls::pki_types::pem::PemObject;
-    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+    use rustls::pki_types::{
+        CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime,
+    };
+    use rustls::sign::CertifiedKey;
     use rustls::{CertificateError, ClientConfig, DigitallySignedStruct, SignatureScheme};
 
-    use super::{CertIssue, CertProblem, describe, fingerprint, remember, same_fingerprint};
+    use super::{
+        AuthRefusal, CertIssue, CertProblem, ClientCertInfo, describe, fingerprint, remember,
+        same_fingerprint,
+    };
     use crate::remote::RemoteConfig;
     use crate::{Result, VfsError};
 
@@ -360,10 +501,199 @@ mod verify {
         }
     }
 
-    /// The TLS settings of a share: the system's certificates, the share's CA file, and the
-    /// certificate trusted for it.
+    /// A client certificate chain with its key (issue #198): a PKCS#12 file (`.p12`, `.pfx`), or
+    /// PEM with the key in the same file or in `key_file`. The key may be encrypted (PKCS#8, as
+    /// OpenSSL writes it today); `passphrase` opens it.
+    pub(crate) fn load_identity(
+        cert_file: &str,
+        key_file: Option<&str>,
+        passphrase: &str,
+    ) -> std::result::Result<
+        (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>),
+        (AuthRefusal, String),
+    > {
+        let file = |what: &str, path: &str| {
+            std::fs::read(path)
+                .map_err(|e| (AuthRefusal::CertificateFile, format!("{what} {path}: {e}")))
+        };
+        let data = file("certificate file", cert_file)?;
+        let pem = data.windows(11).any(|w| w == b"-----BEGIN ");
+        if !pem {
+            return pkcs12(&data, passphrase);
+        }
+        let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(&data)
+            .filter_map(|c| c.ok())
+            .collect();
+        if certs.is_empty() {
+            return Err((
+                AuthRefusal::CertificateFile,
+                "the file holds no certificate".into(),
+            ));
+        }
+        let key_data = match key_file.map(str::trim).filter(|k| !k.is_empty()) {
+            Some(k) => file("key file", k)?,
+            None => data,
+        };
+        Ok((certs, pem_key(&key_data, passphrase)?))
+    }
+
+    fn pkcs12(
+        data: &[u8],
+        passphrase: &str,
+    ) -> std::result::Result<
+        (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>),
+        (AuthRefusal, String),
+    > {
+        use p12_keystore::{KeyStore, Pkcs12ImportPolicy};
+        let store = KeyStore::from_pkcs12(data, passphrase, Pkcs12ImportPolicy::Strict).map_err(
+            |e| match e {
+                p12_keystore::error::Error::MacError(_)
+                | p12_keystore::error::Error::UnpadError
+                    if passphrase.is_empty() =>
+                {
+                    (AuthRefusal::PassphraseNeeded, String::new())
+                }
+                p12_keystore::error::Error::MacError(_)
+                | p12_keystore::error::Error::UnpadError => {
+                    (AuthRefusal::PassphraseWrong, String::new())
+                }
+                e => (AuthRefusal::CertificateFile, format!("PKCS#12: {e}")),
+            },
+        )?;
+        let (_, chain) = store.private_key_chain().ok_or((
+            AuthRefusal::CertificateFile,
+            "the PKCS#12 file holds no certificate with its key".to_string(),
+        ))?;
+        let certs = chain
+            .certs()
+            .iter()
+            .map(|c| CertificateDer::from(c.as_der().to_vec()))
+            .collect();
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(chain.key().as_der().to_vec()));
+        Ok((certs, key))
+    }
+
+    fn pem_key(
+        data: &[u8],
+        passphrase: &str,
+    ) -> std::result::Result<PrivateKeyDer<'static>, (AuthRefusal, String)> {
+        if let Ok(k) = PrivateKeyDer::from_pem_slice(data) {
+            return Ok(k);
+        }
+        let text = String::from_utf8_lossy(data);
+        if text.contains("Proc-Type: 4,ENCRYPTED") {
+            return Err((
+                AuthRefusal::CertificateFile,
+                "the key is encrypted in the old OpenSSL format; convert it with \
+                 `openssl pkcs8 -topk8` or use a PKCS#12 file"
+                    .into(),
+            ));
+        }
+        let begin = "-----BEGIN ENCRYPTED PRIVATE KEY-----";
+        let Some(at) = text.find(begin) else {
+            return Err((
+                AuthRefusal::CertificateFile,
+                "no private key found; choose its key file".into(),
+            ));
+        };
+        let end = "-----END ENCRYPTED PRIVATE KEY-----";
+        let block = &text[at..text[at..]
+            .find(end)
+            .map_or(text.len(), |e| at + e + end.len())];
+        if passphrase.is_empty() {
+            return Err((AuthRefusal::PassphraseNeeded, String::new()));
+        }
+        let (_, doc) = pkcs8::der::Document::from_pem(block)
+            .map_err(|e| (AuthRefusal::CertificateFile, format!("the key: {e}")))?;
+        let info = pkcs8::EncryptedPrivateKeyInfoRef::try_from(doc.as_bytes())
+            .map_err(|e| (AuthRefusal::CertificateFile, format!("the key: {e}")))?;
+        let plain = info
+            .decrypt(passphrase)
+            .map_err(|_| (AuthRefusal::PassphraseWrong, String::new()))?;
+        Ok(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            plain.as_bytes().to_vec(),
+        )))
+    }
+
+    /// The certificate and key of a client certificate, checked to belong together.
+    pub(crate) fn certified_key(
+        cert_file: &str,
+        key_file: Option<&str>,
+        passphrase: &str,
+    ) -> std::result::Result<Arc<CertifiedKey>, (AuthRefusal, String)> {
+        let (certs, key) = load_identity(cert_file, key_file, passphrase)?;
+        CertifiedKey::from_der(certs, key, &provider())
+            .map(Arc::new)
+            .map_err(|e| {
+                let why = match e {
+                    rustls::Error::InconsistentKeys(_) => {
+                        "the key does not belong to the certificate".to_string()
+                    }
+                    e => e.to_string(),
+                };
+                (AuthRefusal::CertificateFile, why)
+            })
+    }
+
+    /// What a client certificate says (subject, issuer, validity), or why it cannot be used.
+    pub fn describe_client_cert(
+        cert_file: &str,
+        key_file: Option<&str>,
+        passphrase: &str,
+    ) -> std::result::Result<ClientCertInfo, (AuthRefusal, String)> {
+        let key = certified_key(cert_file, key_file, passphrase)?;
+        let end = key.cert.first().ok_or((
+            AuthRefusal::CertificateFile,
+            "the file holds no certificate".to_string(),
+        ))?;
+        let (subject, issuer, not_before, not_after) = describe(end);
+        Ok(ClientCertInfo {
+            subject,
+            issuer,
+            not_before,
+            not_after,
+            fingerprint: fingerprint(end),
+        })
+    }
+
+    /// Hands the share's client certificate to a server that asks, and notes that it asked.
+    #[derive(Debug)]
+    struct ClientCert {
+        key: Option<Arc<CertifiedKey>>,
+        server: String,
+    }
+
+    impl ResolvesClientCert for ClientCert {
+        fn resolve(
+            &self,
+            _hints: &[&[u8]],
+            _schemes: &[SignatureScheme],
+        ) -> Option<Arc<CertifiedKey>> {
+            super::ASKED
+                .lock()
+                .unwrap()
+                .get_or_insert_with(Default::default)
+                .insert(self.server.clone());
+            self.key.clone()
+        }
+
+        fn has_certs(&self) -> bool {
+            self.key.is_some()
+        }
+    }
+
+    /// The TLS settings of a share: the system's certificates, the share's CA file, the
+    /// certificate trusted for it, and its client certificate.
     pub(crate) fn client_config(cfg: &RemoteConfig) -> Result<Arc<ClientConfig>> {
         let provider = provider();
+        let client = match cfg.client_cert.as_deref().map(str::trim) {
+            Some(f) if !f.is_empty() => Some(
+                certified_key(f, cfg.client_key.as_deref(), &cfg.client_passphrase).map_err(
+                    |(why, detail)| super::refuse_auth(&cfg.host, cfg.port(), why, &detail),
+                )?,
+            ),
+            _ => None,
+        };
         let extra: Vec<CertificateDer<'static>> = match cfg.ca_file.as_deref() {
             Some(f) if !f.trim().is_empty() => CertificateDer::pem_file_iter(f.trim())
                 .and_then(|it| it.collect::<std::result::Result<Vec<_>, _>>())
@@ -395,7 +725,10 @@ mod verify {
             .map_err(|e| VfsError::Internal(e.to_string()))?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(verifier))
-            .with_no_client_auth();
+            .with_client_cert_resolver(Arc::new(ClientCert {
+                key: client,
+                server: super::key(&cfg.host, cfg.port()),
+            }));
         Ok(Arc::new(config))
     }
 }

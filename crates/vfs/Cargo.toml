@@ -12,8 +12,8 @@ rust-version.workspace = true
 default = ["smb", "nfs", "webdav", "ftp"]
 smb = ["dep:smb"]
 nfs = ["dep:nfs-rs"]
-webdav = ["dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier", "dep:quick-xml", "dep:percent-encoding", "dep:httpdate"]
-ftp = ["dep:suppaftp", "dep:rustls", "dep:rustls-platform-verifier"]
+webdav = ["dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier", "dep:p12-keystore", "dep:pkcs8", "dep:quick-xml", "dep:percent-encoding", "dep:httpdate"]
+ftp = ["dep:suppaftp", "dep:rustls", "dep:rustls-platform-verifier", "dep:p12-keystore", "dep:pkcs8"]
 
 [dependencies]
 async-trait.workspace = true
@@ -45,6 +45,10 @@ httpdate = { version = "1", optional = true }
 suppaftp = { version = "12.2", optional = true, default-features = false, features = ["tokio", "tokio-rustls-ring", "deprecated"] }
 # Issue #197: server certificates checked by the system (as reqwest does), for FTPS and WebDAV.
 rustls-platform-verifier = { version = "0.7", optional = true }
+# Issue #198: client certificates from PKCS#12 files (also the older 3DES and RC2 ones many tools
+# still write) and encrypted PKCS#8 PEM keys (MIT OR Apache-2.0, RustCrypto).
+p12-keystore = { version = "0.4", optional = true }
+pkcs8 = { version = "0.11", optional = true, features = ["encryption", "pem", "std"] }
 
 [dev-dependencies]
 # Issue #204: the tests write 7z archives with the same crate.
