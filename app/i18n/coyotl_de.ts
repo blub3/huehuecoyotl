@@ -4,239 +4,244 @@
 <context>
     <name>AddShareFlow</name>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="104"/>
+        <location filename="../qml/AddShareFlow.qml" line="112"/>
         <source>Please enter a server name or address.</source>
         <translation>Bitte einen Servernamen oder eine Adresse eingeben.</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="113"/>
+        <location filename="../qml/AddShareFlow.qml" line="114"/>
+        <source>Please enter a port from 1 to 65535.</source>
+        <translation>Bitte einen Port von 1 bis 65535 eingeben.</translation>
+    </message>
+    <message>
+        <location filename="../qml/AddShareFlow.qml" line="123"/>
         <source>Please enter the export path.</source>
         <translation>Bitte gib den Exportpfad ein.</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="114"/>
+        <location filename="../qml/AddShareFlow.qml" line="124"/>
         <source>Please enter the name of the share.</source>
         <translation>Bitte den Namen der Freigabe eingeben.</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="116"/>
+        <location filename="../qml/AddShareFlow.qml" line="126"/>
         <source>Connecting…</source>
         <translation>Verbinde …</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="128"/>
+        <location filename="../qml/AddShareFlow.qml" line="138"/>
         <source>This server offers no shares to this user.</source>
         <translation>Dieser Server bietet diesem Benutzer keine Freigaben an.</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="168"/>
+        <location filename="../qml/AddShareFlow.qml" line="179"/>
         <source>The server did not list its shares. Enter the name of the share.</source>
         <translation>Der Server hat seine Freigaben nicht aufgelistet. Gib den Namen der Freigabe ein.</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="179"/>
+        <location filename="../qml/AddShareFlow.qml" line="190"/>
         <source>Add network share</source>
         <translation>Netzwerkfreigabe hinzufügen</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="189"/>
+        <location filename="../qml/AddShareFlow.qml" line="200"/>
         <source>Previous step</source>
         <translation>Vorheriger Schritt</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="194"/>
-        <location filename="../qml/AddShareFlow.qml" line="312"/>
+        <location filename="../qml/AddShareFlow.qml" line="205"/>
+        <location filename="../qml/AddShareFlow.qml" line="323"/>
         <source>Server</source>
         <translation>Server</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="194"/>
+        <location filename="../qml/AddShareFlow.qml" line="205"/>
         <source>Sign in</source>
         <translation>Anmelden</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="194"/>
+        <location filename="../qml/AddShareFlow.qml" line="205"/>
         <source>Folders</source>
         <translation>Ordner</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="240"/>
+        <location filename="../qml/AddShareFlow.qml" line="251"/>
         <source>Found on your network</source>
         <translation>In deinem Netzwerk gefunden</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="243"/>
+        <location filename="../qml/AddShareFlow.qml" line="254"/>
         <source>Searching…</source>
         <translation>Suche läuft…</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="250"/>
+        <location filename="../qml/AddShareFlow.qml" line="261"/>
         <source>Looking for file servers…</source>
         <translation>Suche nach Dateiservern …</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="250"/>
+        <location filename="../qml/AddShareFlow.qml" line="261"/>
         <source>No servers announced themselves. Enter the address below.</source>
         <translation>Kein Server hat sich gemeldet. Gib die Adresse unten ein.</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="274"/>
+        <location filename="../qml/AddShareFlow.qml" line="285"/>
         <source>already added</source>
         <translation>schon hinzugefügt</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="280"/>
+        <location filename="../qml/AddShareFlow.qml" line="291"/>
         <source>Or enter a server</source>
         <translation>Oder gib einen Server ein</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="311"/>
+        <location filename="../qml/AddShareFlow.qml" line="322"/>
         <source>Name or address, e.g. nas.local</source>
         <translation>Name oder Adresse, z. B. nas.local</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="322"/>
-        <location filename="../qml/AddShareFlow.qml" line="323"/>
+        <location filename="../qml/AddShareFlow.qml" line="334"/>
+        <location filename="../qml/AddShareFlow.qml" line="335"/>
         <source>Port</source>
         <translation>Port</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="335"/>
+        <location filename="../qml/AddShareFlow.qml" line="360"/>
         <source>Use HTTPS</source>
         <translation>HTTPS verwenden</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="346"/>
+        <location filename="../qml/AddShareFlow.qml" line="372"/>
         <source>Next</source>
         <translation>Weiter</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="366"/>
-        <location filename="../qml/AddShareFlow.qml" line="373"/>
+        <location filename="../qml/AddShareFlow.qml" line="392"/>
+        <location filename="../qml/AddShareFlow.qml" line="399"/>
         <source>User name</source>
         <translation>Benutzername</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="372"/>
+        <location filename="../qml/AddShareFlow.qml" line="398"/>
         <source>Empty for guest access</source>
         <translation>Leer für Gastzugriff</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="372"/>
+        <location filename="../qml/AddShareFlow.qml" line="398"/>
         <source>Empty for anonymous</source>
         <translation>Leer für anonym</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="382"/>
-        <location filename="../qml/AddShareFlow.qml" line="392"/>
+        <location filename="../qml/AddShareFlow.qml" line="408"/>
+        <location filename="../qml/AddShareFlow.qml" line="418"/>
         <source>Key passphrase</source>
         <translation>Passphrase des Schlüssels</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="382"/>
-        <location filename="../qml/AddShareFlow.qml" line="392"/>
+        <location filename="../qml/AddShareFlow.qml" line="408"/>
+        <location filename="../qml/AddShareFlow.qml" line="418"/>
         <source>Password</source>
         <translation>Passwort</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="391"/>
+        <location filename="../qml/AddShareFlow.qml" line="417"/>
         <source>Empty if the key has none</source>
         <translation>Leer, wenn der Schlüssel keine hat</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="399"/>
+        <location filename="../qml/AddShareFlow.qml" line="425"/>
         <source>Key file (optional)</source>
         <translation>Schlüsseldatei (optional)</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="404"/>
+        <location filename="../qml/AddShareFlow.qml" line="430"/>
         <source>Log in with a key instead of a password, e.g. ~/.ssh/id_ed25519</source>
         <translation>Mit einem Schlüssel statt Passwort anmelden, z. B. ~/.ssh/id_ed25519</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="405"/>
+        <location filename="../qml/AddShareFlow.qml" line="431"/>
         <source>Key file</source>
         <translation>Schlüsseldatei</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="413"/>
-        <location filename="../qml/AddShareFlow.qml" line="424"/>
+        <location filename="../qml/AddShareFlow.qml" line="439"/>
+        <location filename="../qml/AddShareFlow.qml" line="450"/>
         <source>Share</source>
         <translation>Freigabe</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="413"/>
-        <location filename="../qml/AddShareFlow.qml" line="424"/>
+        <location filename="../qml/AddShareFlow.qml" line="439"/>
+        <location filename="../qml/AddShareFlow.qml" line="450"/>
         <source>Export path</source>
         <translation>Exportpfad</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="413"/>
+        <location filename="../qml/AddShareFlow.qml" line="439"/>
         <source>Base folder (optional)</source>
         <translation>Basisordner (optional)</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="422"/>
+        <location filename="../qml/AddShareFlow.qml" line="448"/>
         <source>e.g. media</source>
         <translation>z. B. media</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="422"/>
+        <location filename="../qml/AddShareFlow.qml" line="448"/>
         <source>e.g. /volume1/media</source>
         <translation>z. B. /volume1/media</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="423"/>
+        <location filename="../qml/AddShareFlow.qml" line="449"/>
         <source>e.g. /srv/media</source>
         <translation>z. B. /srv/media</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="423"/>
+        <location filename="../qml/AddShareFlow.qml" line="449"/>
         <source>e.g. /dav</source>
         <translation>z. B. /dav</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="424"/>
+        <location filename="../qml/AddShareFlow.qml" line="450"/>
         <source>Base folder</source>
         <translation>Basisordner</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="439"/>
+        <location filename="../qml/AddShareFlow.qml" line="465"/>
         <source>Show shares</source>
         <translation>Freigaben anzeigen</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="439"/>
+        <location filename="../qml/AddShareFlow.qml" line="465"/>
         <source>Connect</source>
         <translation>Verbinden</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="458"/>
+        <location filename="../qml/AddShareFlow.qml" line="484"/>
         <source>Shares on %1</source>
         <translation>Freigaben auf %1</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="481"/>
+        <location filename="../qml/AddShareFlow.qml" line="507"/>
         <source>already added: add folders</source>
         <translation>schon hinzugefügt: Ordner hinzufügen</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="492"/>
+        <location filename="../qml/AddShareFlow.qml" line="518"/>
         <source>Server key fingerprint: %1</source>
         <translation>Fingerabdruck des Server-Schlüssels: %1</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="499"/>
+        <location filename="../qml/AddShareFlow.qml" line="525"/>
         <source>Compare it with the server&apos;s own fingerprint before adding (on the server: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub). Adding the library trusts this key; if the server later presents a different key, the connection is refused.</source>
         <translation>Vergleiche ihn vor dem Hinzufügen mit dem Fingerabdruck auf dem Server (dort: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub). Mit dem Hinzufügen wird diesem Schlüssel vertraut; zeigt der Server später einen anderen, wird die Verbindung abgelehnt.</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="506"/>
+        <location filename="../qml/AddShareFlow.qml" line="532"/>
         <source>Trust and continue</source>
         <translation>Vertrauen und weiter</translation>
     </message>
     <message>
-        <location filename="../qml/AddShareFlow.qml" line="516"/>
+        <location filename="../qml/AddShareFlow.qml" line="542"/>
         <source>The password is kept in your system&apos;s keyring once the first folders are added, never in the library.</source>
         <translation>Das Passwort wird im Schlüsselbund deines Systems gespeichert, sobald die ersten Ordner hinzugefügt sind, nie in der Bibliothek.</translation>
     </message>
@@ -6460,198 +6465,203 @@
 <context>
     <name>ShareEditor</name>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="37"/>
+        <location filename="../qml/ShareEditor.qml" line="39"/>
         <source>Music</source>
         <translation>Musik</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="37"/>
+        <location filename="../qml/ShareEditor.qml" line="39"/>
         <source>Audiobooks</source>
         <translation>Hörbücher</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="37"/>
+        <location filename="../qml/ShareEditor.qml" line="39"/>
         <source>Movies &amp; shows</source>
         <translation>Filme &amp; Serien</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="64"/>
+        <location filename="../qml/ShareEditor.qml" line="67"/>
         <source>Please enter a server name or address.</source>
         <translation>Bitte einen Servernamen oder eine Adresse eingeben.</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="67"/>
+        <location filename="../qml/ShareEditor.qml" line="69"/>
+        <source>Please enter a port from 1 to 65535.</source>
+        <translation>Bitte einen Port von 1 bis 65535 eingeben.</translation>
+    </message>
+    <message>
+        <location filename="../qml/ShareEditor.qml" line="73"/>
         <source>Saving…</source>
         <translation>Speichere…</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="67"/>
+        <location filename="../qml/ShareEditor.qml" line="73"/>
         <source>Testing the connection…</source>
         <translation>Teste die Verbindung…</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="74"/>
+        <location filename="../qml/ShareEditor.qml" line="80"/>
         <source>Not found at the new place: %1. Nothing was saved.</source>
         <translation>Am neuen Ort nicht gefunden: %1. Es wurde nichts gespeichert.</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="78"/>
+        <location filename="../qml/ShareEditor.qml" line="84"/>
         <source>“%1” is the same server: saving joins its folders into this share.</source>
         <translation>„%1“ ist derselbe Server: Beim Speichern kommen seine Ordner in diese Freigabe.</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="80"/>
+        <location filename="../qml/ShareEditor.qml" line="86"/>
         <source>Saved. The folders of “%1” are now in this share.</source>
         <translation>Gespeichert. Die Ordner von „%1“ sind jetzt in dieser Freigabe.</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="80"/>
+        <location filename="../qml/ShareEditor.qml" line="86"/>
         <source>Saved.</source>
         <translation>Gespeichert.</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="83"/>
+        <location filename="../qml/ShareEditor.qml" line="89"/>
         <source>The connection works and every folder is there.</source>
         <translation>Die Verbindung funktioniert, und alle Ordner sind da.</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="121"/>
+        <location filename="../qml/ShareEditor.qml" line="127"/>
         <source>The password or user name was not accepted. The stored password stays.</source>
         <translation>Passwort oder Benutzername wurden nicht akzeptiert. Das gespeicherte Passwort bleibt.</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="156"/>
+        <location filename="../qml/ShareEditor.qml" line="162"/>
         <source>Edit %1</source>
         <translation>%1 bearbeiten</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="156"/>
+        <location filename="../qml/ShareEditor.qml" line="162"/>
         <source>Edit share</source>
         <translation>Freigabe bearbeiten</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="165"/>
+        <location filename="../qml/ShareEditor.qml" line="171"/>
         <source>Connection</source>
         <translation>Verbindung</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="172"/>
-        <location filename="../qml/ShareEditor.qml" line="180"/>
+        <location filename="../qml/ShareEditor.qml" line="178"/>
+        <location filename="../qml/ShareEditor.qml" line="186"/>
         <source>Server</source>
         <translation>Server</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="188"/>
-        <location filename="../qml/ShareEditor.qml" line="189"/>
+        <location filename="../qml/ShareEditor.qml" line="195"/>
+        <location filename="../qml/ShareEditor.qml" line="196"/>
         <source>Port</source>
         <translation>Port</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="197"/>
-        <location filename="../qml/ShareEditor.qml" line="204"/>
+        <location filename="../qml/ShareEditor.qml" line="207"/>
+        <location filename="../qml/ShareEditor.qml" line="214"/>
         <source>Share</source>
         <translation>Freigabe</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="197"/>
-        <location filename="../qml/ShareEditor.qml" line="204"/>
+        <location filename="../qml/ShareEditor.qml" line="207"/>
+        <location filename="../qml/ShareEditor.qml" line="214"/>
         <source>Export path</source>
         <translation>Exportpfad</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="197"/>
+        <location filename="../qml/ShareEditor.qml" line="207"/>
         <source>Base folder (optional)</source>
         <translation>Basisordner (optional)</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="204"/>
+        <location filename="../qml/ShareEditor.qml" line="214"/>
         <source>Base folder</source>
         <translation>Basisordner</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="209"/>
-        <location filename="../qml/ShareEditor.qml" line="215"/>
+        <location filename="../qml/ShareEditor.qml" line="219"/>
+        <location filename="../qml/ShareEditor.qml" line="225"/>
         <source>User name</source>
         <translation>Benutzername</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="220"/>
+        <location filename="../qml/ShareEditor.qml" line="230"/>
         <source>Key passphrase</source>
         <translation>Passphrase des Schlüssels</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="220"/>
+        <location filename="../qml/ShareEditor.qml" line="230"/>
         <source>Password</source>
         <translation>Passwort</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="227"/>
+        <location filename="../qml/ShareEditor.qml" line="237"/>
         <source>Stored in the keystore</source>
         <translation>Im Schlüsselbund gespeichert</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="234"/>
+        <location filename="../qml/ShareEditor.qml" line="244"/>
         <source>Change…</source>
         <translation>Ändern…</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="245"/>
+        <location filename="../qml/ShareEditor.qml" line="255"/>
         <source>New password; kept only when it works</source>
         <translation>Neues Passwort; wird nur behalten, wenn es funktioniert</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="246"/>
+        <location filename="../qml/ShareEditor.qml" line="256"/>
         <source>New password</source>
         <translation>Neues Passwort</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="253"/>
+        <location filename="../qml/ShareEditor.qml" line="263"/>
         <source>Key file (optional)</source>
         <translation>Schlüsseldatei (optional)</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="258"/>
+        <location filename="../qml/ShareEditor.qml" line="268"/>
         <source>Key file</source>
         <translation>Schlüsseldatei</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="267"/>
+        <location filename="../qml/ShareEditor.qml" line="277"/>
         <source>Use HTTPS</source>
         <translation>HTTPS verwenden</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="278"/>
+        <location filename="../qml/ShareEditor.qml" line="290"/>
         <source>Test connection</source>
         <translation>Verbindung testen</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="289"/>
+        <location filename="../qml/ShareEditor.qml" line="301"/>
         <source>Save connection</source>
         <translation>Verbindung speichern</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="299"/>
+        <location filename="../qml/ShareEditor.qml" line="311"/>
         <source>Cancel</source>
         <translation>Abbrechen</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="320"/>
+        <location filename="../qml/ShareEditor.qml" line="332"/>
         <source>Folders</source>
         <translation>Ordner</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="325"/>
+        <location filename="../qml/ShareEditor.qml" line="337"/>
         <source>Add folders</source>
         <translation>Ordner hinzufügen</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="359"/>
+        <location filename="../qml/ShareEditor.qml" line="371"/>
         <source>scanning…</source>
         <translation>wird durchsucht …</translation>
     </message>
     <message numerus="yes">
-        <location filename="../qml/ShareEditor.qml" line="359"/>
-        <location filename="../qml/ShareEditor.qml" line="449"/>
+        <location filename="../qml/ShareEditor.qml" line="371"/>
+        <location filename="../qml/ShareEditor.qml" line="461"/>
         <source>%n file(s)</source>
         <translation>
             <numerusform>%n Datei</numerusform>
@@ -6659,58 +6669,58 @@
         </translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="372"/>
+        <location filename="../qml/ShareEditor.qml" line="384"/>
         <source>What %1 holds; press to change</source>
         <translation>Was %1 enthält; drücken zum Ändern</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="382"/>
+        <location filename="../qml/ShareEditor.qml" line="394"/>
         <source>Remove…</source>
         <translation>Entfernen …</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="399"/>
+        <location filename="../qml/ShareEditor.qml" line="411"/>
         <source>Remove “%1”? Its titles leave the library and saved copies of its files on this computer are deleted. The files on the server stay.</source>
         <translation>„%1“ entfernen? Seine Titel verlassen die Bibliothek, und gespeicherte Kopien seiner Dateien auf diesem Computer werden gelöscht. Die Dateien auf dem Server bleiben.</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="400"/>
+        <location filename="../qml/ShareEditor.qml" line="412"/>
         <source>Treat “%1” as %2? It is scanned again; its titles move there, and their play state and saved copies go.</source>
         <translation>„%1“ als %2 behandeln? Der Ordner wird neu durchsucht; seine Titel ziehen dorthin um, ihr Wiedergabestand und gespeicherte Kopien gehen verloren.</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="405"/>
-        <location filename="../qml/ShareEditor.qml" line="454"/>
+        <location filename="../qml/ShareEditor.qml" line="417"/>
+        <location filename="../qml/ShareEditor.qml" line="466"/>
         <source>Keep</source>
         <translation>Behalten</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="413"/>
+        <location filename="../qml/ShareEditor.qml" line="425"/>
         <source>Remove folder</source>
         <translation>Ordner entfernen</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="413"/>
+        <location filename="../qml/ShareEditor.qml" line="425"/>
         <source>Change to %1</source>
         <translation>Zu %1 ändern</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="424"/>
+        <location filename="../qml/ShareEditor.qml" line="436"/>
         <source>No folders yet.</source>
         <translation>Noch keine Ordner.</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="433"/>
+        <location filename="../qml/ShareEditor.qml" line="445"/>
         <source>Remove share…</source>
         <translation>Freigabe entfernen…</translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="446"/>
+        <location filename="../qml/ShareEditor.qml" line="458"/>
         <source>Remove “%1”? Its %2 and %3 leave the library, saved copies on this computer are deleted, and its password leaves the keystore. The files on the server stay.</source>
         <translation>„%1“ entfernen? Ihre %2 und %3 verlassen die Bibliothek, gespeicherte Kopien auf diesem Computer werden gelöscht, und ihr Passwort wird aus dem Schlüsselbund entfernt. Die Dateien auf dem Server bleiben.</translation>
     </message>
     <message numerus="yes">
-        <location filename="../qml/ShareEditor.qml" line="448"/>
+        <location filename="../qml/ShareEditor.qml" line="460"/>
         <source>%n folder(s)</source>
         <translation>
             <numerusform>%n Ordner</numerusform>
@@ -6718,7 +6728,7 @@
         </translation>
     </message>
     <message>
-        <location filename="../qml/ShareEditor.qml" line="462"/>
+        <location filename="../qml/ShareEditor.qml" line="474"/>
         <source>Remove share</source>
         <translation>Freigabe entfernen</translation>
     </message>

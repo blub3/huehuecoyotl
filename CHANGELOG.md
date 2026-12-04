@@ -4,6 +4,7 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 
 ## Unreleased
 
+- Network shares (#196): the port field shows the standard port of the chosen protocol (and of HTTPS for WebDAV). A port you type is kept when the protocol changes, clearing the field brings the standard port back, and ports outside 1 to 65535 are refused.
 - Governance: while CI is unavailable, packages may be built from the release tag on a maintainer's Linux machine or a dedicated Windows build VM, with passing tests, checksums and a note in the release.
 - Windows packages in releases (#23): a portable zip and an MSIX (Start menu, file associations for video files, uninstall in Settings), both unsigned for now (the unsigned MSIX needs Windows 11; Windows 10 uses the zip), plus winget manifests for later. The Visual C++ runtime now ships next to `coyotl.exe`, so the separate `vc_redist.x64.exe` is gone. CI and releases share one Windows workflow, and CI test-installs the MSIX. The release also carries the exact LGPL sources of the Windows libmpv bundle.
 

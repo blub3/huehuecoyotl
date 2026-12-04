@@ -54,6 +54,7 @@ qt_add_qml_module(coyotl
     qml/MusicKeyRow.qml
     qml/MediaInfo.js
     qml/PlaylistInfo.js
+    qml/SharePorts.js
     qml/PlaylistPage.qml
     qml/AddToPlaylist.qml
     qml/Nav.qml

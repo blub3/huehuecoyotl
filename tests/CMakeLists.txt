@@ -25,7 +25,7 @@ set(_ui_files Theme.qml FocusButton.qml TrackMenu.qml PlayerControls.qml
   # Issue #120: adding several folders of a share.
   ShareFolderBrowser.qml
   # Issue #121: adding a share in three steps.
-  AddShareFlow.qml
+  AddShareFlow.qml SharePorts.js
   # Issue #122: editing a share.
   ShareEditor.qml
   # Issues #133 and #137: drawn icons and the Back button.

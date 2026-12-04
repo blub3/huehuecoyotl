@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import "SharePorts.js" as SharePorts
 
 // Issue #122: edit a network share. Connection: server and port, share (or export path, or
 // base folder), user, the password ("Stored in the keystore", Change… to enter a new one), the
@@ -21,6 +22,7 @@ FocusScope {
 
     property var info: null
     property bool changePassword: false
+    property bool portTyped: false      // issue #196: a port of its own, kept when HTTPS changes
     property bool busy: false
     property string status: ""
     property bool statusBad: false
@@ -41,11 +43,12 @@ FocusScope {
     function fill() {
         if (!info) return
         hostField.text = info.host || ""
-        portField.text = info.port ? String(info.port) : ""
+        tlsBox.checked = !!info.tls
+        portTyped = !!info.port
+        portField.text = SharePorts.text(info.port, info.protocol, !!info.tls)
         shareField.text = info.share || ""
         userField.text = info.user || ""
         keyField.text = info.keyFile || ""
-        tlsBox.checked = !!info.tls
         passwordField.text = ""
         changePassword = false
     }
@@ -53,7 +56,7 @@ FocusScope {
         return {
             protocol: protocol,
             host: hostField.text.trim(),
-            port: parseInt(portField.text) || 0,
+            port: SharePorts.parse(portField.text, protocol, tlsBox.checked).port,
             share: shareField.text.trim(),
             user: protocol === "nfs" ? "" : userField.text.trim(),
             tls: protocol === "webdav" && tlsBox.checked,
@@ -62,6 +65,9 @@ FocusScope {
     }
     function run(save) {
         if (hostField.text.trim() === "") { status = qsTr("Please enter a server name or address."); statusBad = true; return }
+        if (!SharePorts.parse(portField.text, protocol, tlsBox.checked).valid) {
+            status = qsTr("Please enter a port from 1 to 65535."); statusBad = true; portField.forceActiveFocus(); return
+        }
         busy = true
         statusBad = false
         status = save ? qsTr("Saving…") : qsTr("Testing the connection…")
@@ -184,11 +190,15 @@ FocusScope {
                     }
                     TextField {
                         id: portField
+                        objectName: "portField"
                         Layout.preferredWidth: 110
                         placeholderText: qsTr("Port")
                         Accessible.name: qsTr("Port")
                         inputMethodHints: Qt.ImhDigitsOnly
-                        validator: IntValidator { bottom: 1; top: 65535 }
+                        validator: RegularExpressionValidator { regularExpression: /[0-9]{0,5}/ }
+                        // Typing keeps the port; clearing the field brings back the standard one.
+                        onTextEdited: editor.portTyped = text.trim() !== ""
+                        onEditingFinished: if (text.trim() === "") text = SharePorts.text(0, editor.protocol, tlsBox.checked)
                         KeyNavigation.left: hostField
                         KeyNavigation.down: shareField
                     }
@@ -267,6 +277,8 @@ FocusScope {
                     text: qsTr("Use HTTPS")
                     KeyNavigation.up: editor.changePassword ? passwordField : changeButton
                     KeyNavigation.down: testButton
+                    objectName: "tlsBox"
+                    onCheckedChanged: if (!editor.portTyped) portField.text = SharePorts.text(0, editor.protocol, checked)
                     contentItem: Label { text: tlsBox.text; color: Theme.text; leftPadding: tlsBox.indicator.width + 8; verticalAlignment: Text.AlignVCenter }
                 }
             }
