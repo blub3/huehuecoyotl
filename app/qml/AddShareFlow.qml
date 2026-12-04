@@ -9,7 +9,9 @@ import "SharePorts.js" as SharePorts
 //    and a server typed by hand.
 //  2 Sign in: user and password (SFTP: or a key; empty for a guest); an SMB server then lists
 //    its shares, NFS asks for the export path, the others take an optional base folder. The
-//    connection is tested here. SFTP shows the server's key fingerprint to trust.
+//    connection is tested here. SFTP shows the server's key fingerprint to trust; FTPS and
+//    WebDAV over HTTPS show a certificate the system does not trust, to trust for this share
+//    (issue #197), and take an optional CA certificate file.
 //  3 Folders: ShareFolderBrowser; the share is created with the first folders added, so
 //    leaving earlier keeps nothing, no password either.
 // A server and share already in the library leads to that share's "Add folders" instead
@@ -27,6 +29,9 @@ FocusScope {
     property string host: ""
     property int port: 0
     property bool tls: false
+    property bool implicitTls: false   // issue #197: FTPS implicit (990) instead of explicit
+    property string certFingerprint: "" // a certificate trusted in the Sign in step
+    property var certificate: null      // the certificate the server showed, not yet trusted
     property bool portTyped: false  // issue #196: a port the user typed survives protocol changes
     property string portError: ""
     property var servers: []
@@ -42,18 +47,26 @@ FocusScope {
 
     readonly property var protocols: [
         { key: "smb", label: "SMB" }, { key: "nfs", label: "NFS" }, { key: "webdav", label: "WebDAV" },
-        { key: "ftp", label: "FTP" }, { key: "sftp", label: "SFTP" }
+        { key: "ftp", label: "FTP" }, { key: "ftps", label: "FTPS" }, { key: "sftp", label: "SFTP" }
     ]
+    // FTPS is FTP with TLS for the core. (A function too: in onProtocolChanged the property may
+    // not have been updated yet.)
+    function coreOf(p) { return p === "ftps" ? "ftp" : p }
+    readonly property string coreProtocol: coreOf(protocol)
+    readonly property bool secure: protocol === "ftps" || (protocol === "webdav" && tls)
     readonly property string protocolLabel: (protocols.find(p => p.key === protocol) || { label: "" }).label
 
     function spec() {
         return {
-            protocol: protocol,
+            protocol: coreOf(protocol),
             host: host.trim(),
             port: port,
             share: share.trim(),
             user: protocol === "nfs" ? "" : userField.text.trim(),
-            tls: protocol === "webdav" && tls,
+            tls: (protocol === "webdav" && tls) || protocol === "ftps",
+            implicit_tls: protocol === "ftps" && implicitTls,
+            cert_fingerprint: secure && certFingerprint !== "" ? certFingerprint : null,
+            ca_file: secure && caField.text.trim() !== "" ? caField.text.trim() : null,
             key_file: protocol === "sftp" && keyField.text.trim() !== "" ? keyField.text.trim() : null,
             path: "",
             name: "",
@@ -63,9 +76,12 @@ FocusScope {
     function password() { return protocol === "nfs" ? "" : passwordField.text }
     // Issue #196: the port field shows the standard port of the protocol (and HTTPS for WebDAV).
     function showStandardPort() {
-        if (!portTyped) portField.text = SharePorts.text(0, protocol, tlsBox.checked)
+        if (!portTyped) portField.text = SharePorts.text(0, coreOf(protocol), stepTls(), implicitTls)
     }
+    // The TLS choice of step 1 (HTTPS for WebDAV; FTPS always).
+    function stepTls() { return protocol === "ftps" || (protocol === "webdav" && tlsBox.checked) }
     onProtocolChanged: showStandardPort()
+    onImplicitTlsChanged: showStandardPort()
     function knownName(id) {
         const s = known.find(k => k.id === id)
         return s ? s.name : ""
@@ -79,8 +95,8 @@ FocusScope {
         step = n
         status = ""
         busy = false
-        if (n <= 2) { hostKey = "" }
-        if (n === 1) { smbShares = []; typeShare = false; share = "" }
+        if (n <= 2) { hostKey = ""; certificate = null }
+        if (n === 1) { smbShares = []; typeShare = false; share = ""; certFingerprint = "" }
         if (n === 3) { folders.chosen = []; folders.browse("/") }
         Qt.callLater(focusStep)
     }
@@ -103,6 +119,7 @@ FocusScope {
     function useServer(s) {
         protocol = s.protocol
         host = s.host
+        implicitTls = false
         const def = { smb: 445, nfs: 2049, webdav: s.tls ? 443 : 80, ftp: 21, sftp: 22 }[s.protocol]
         port = s.port && s.port !== def ? s.port : 0
         tls = !!s.tls
@@ -110,11 +127,11 @@ FocusScope {
     }
     function next() {
         if (hostField.text.trim() === "") { status = qsTr("Please enter a server name or address."); return }
-        const p = SharePorts.parse(portField.text, protocol, tlsBox.checked)
+        const p = SharePorts.parse(portField.text, coreOf(protocol), stepTls(), implicitTls)
         if (!p.valid) { portError = qsTr("Please enter a port from 1 to 65535."); portField.forceActiveFocus(); return }
         host = hostField.text.trim()
         port = p.port
-        tls = tlsBox.checked
+        tls = protocol === "webdav" && tlsBox.checked
         goTo(2)
     }
 
@@ -125,6 +142,11 @@ FocusScope {
         busy = true
         status = qsTr("Connecting…")
         pending.signIn = backend.shareSignIn(spec(), password())
+    }
+    function trustCertificate() {
+        certFingerprint = certificate.fingerprint
+        certificate = null
+        signIn()
     }
     function chooseShare(s) {
         if (s.existing !== null && s.existing !== undefined) { flow.openExisting(s.existing, knownName(s.existing)); return }
@@ -137,6 +159,13 @@ FocusScope {
             smbShares = d.shares
             status = d.shares.length === 0 ? qsTr("This server offers no shares to this user.") : ""
             Qt.callLater(() => (d.shares.length > 0 ? shareList : userField).forceActiveFocus())
+            return
+        }
+        // Issue #197: a certificate the system does not trust, to trust or not.
+        if (d.certificate) {
+            certificate = d.certificate
+            status = ""
+            Qt.callLater(() => certNote.focusTrust())
             return
         }
         if (d.existing !== null && d.existing !== undefined) { flow.openExisting(d.existing, knownName(d.existing)); return }
@@ -324,7 +353,7 @@ FocusScope {
                     inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhUrlCharactersOnly
                     KeyNavigation.up: protoRow
                     KeyNavigation.right: portField
-                    KeyNavigation.down: flow.protocol === "webdav" ? tlsBox : nextButton
+                    KeyNavigation.down: flow.protocol === "webdav" ? tlsBox : flow.protocol === "ftps" ? explicitButton : nextButton
                     onAccepted: flow.next()
                 }
                 TextField {
@@ -338,7 +367,7 @@ FocusScope {
                     validator: RegularExpressionValidator { regularExpression: /[0-9]{0,5}/ }
                     KeyNavigation.left: hostField
                     KeyNavigation.up: protoRow
-                    KeyNavigation.down: flow.protocol === "webdav" ? tlsBox : nextButton
+                    KeyNavigation.down: flow.protocol === "webdav" ? tlsBox : flow.protocol === "ftps" ? explicitButton : nextButton
                     // Typing keeps the port; clearing the field brings back the standard one.
                     onTextEdited: { flow.portTyped = text.trim() !== ""; flow.portError = "" }
                     onEditingFinished: if (text.trim() === "") flow.showStandardPort()
@@ -363,6 +392,37 @@ FocusScope {
                 onCheckedChanged: flow.showStandardPort()
                 contentItem: Label { text: tlsBox.text; color: Theme.text; leftPadding: tlsBox.indicator.width + 8; verticalAlignment: Text.AlignVCenter }
             }
+            // Issue #197: explicit FTPS (AUTH TLS on the FTP port) or implicit (TLS from the start).
+            RowLayout {
+                visible: flow.protocol === "ftps"
+                spacing: 8
+                FocusButton {
+                    id: explicitButton
+                    objectName: "ftpsExplicit"
+                    text: qsTr("Explicit (port 21)")
+                    primary: !flow.implicitTls
+                    Accessible.role: Accessible.RadioButton
+                    Accessible.checked: primary
+                    Accessible.description: qsTr("The connection starts plain and switches to TLS (AUTH TLS). Most servers offer this.")
+                    KeyNavigation.up: hostField
+                    KeyNavigation.right: implicitButton
+                    KeyNavigation.down: nextButton
+                    onClicked: flow.implicitTls = false
+                }
+                FocusButton {
+                    id: implicitButton
+                    objectName: "ftpsImplicit"
+                    text: qsTr("Implicit (port 990)")
+                    primary: flow.implicitTls
+                    Accessible.role: Accessible.RadioButton
+                    Accessible.checked: primary
+                    Accessible.description: qsTr("TLS from the first byte, on its own port.")
+                    KeyNavigation.up: hostField
+                    KeyNavigation.left: explicitButton
+                    KeyNavigation.down: nextButton
+                    onClicked: flow.implicitTls = true
+                }
+            }
             RowLayout {
                 spacing: 12
                 FocusButton {
@@ -370,7 +430,7 @@ FocusScope {
                     objectName: "next"
                     primary: true
                     text: qsTr("Next")
-                    KeyNavigation.up: flow.protocol === "webdav" ? tlsBox : hostField
+                    KeyNavigation.up: flow.protocol === "webdav" ? tlsBox : flow.protocol === "ftps" ? explicitButton : hostField
                     onClicked: flow.next()
                 }
                 Label { text: flow.step === 1 ? flow.status : ""; color: Theme.textDim; Layout.fillWidth: true; wrapMode: Text.Wrap }
@@ -395,7 +455,7 @@ FocusScope {
                     objectName: "userField"
                     visible: flow.protocol !== "nfs"
                     Layout.fillWidth: true
-                    placeholderText: flow.protocol === "smb" ? qsTr("Empty for guest access") : flow.protocol === "ftp" ? qsTr("Empty for anonymous") : ""
+                    placeholderText: flow.protocol === "smb" ? qsTr("Empty for guest access") : flow.coreProtocol === "ftp" ? qsTr("Empty for anonymous") : ""
                     Accessible.name: qsTr("User name")
                     inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                     Keys.onUpPressed: (e) => flow.upFromTop(e)
@@ -450,8 +510,21 @@ FocusScope {
                     Accessible.name: flow.protocol === "smb" ? qsTr("Share") : flow.protocol === "nfs" ? qsTr("Export path") : qsTr("Base folder")
                     inputMethodHints: Qt.ImhNoAutoUppercase
                     Keys.onUpPressed: (e) => { if (flow.protocol === "nfs") flow.upFromTop(e); else (flow.protocol === "sftp" ? keyField : passwordField).forceActiveFocus() }
-                    KeyNavigation.down: connectButton
+                    KeyNavigation.down: flow.secure ? caField : connectButton
                     onTextEdited: flow.share = text
+                    onAccepted: flow.signIn()
+                }
+                Label { visible: flow.secure; text: qsTr("CA certificate (optional)"); color: Theme.text }
+                TextField {
+                    id: caField
+                    objectName: "caField"
+                    visible: flow.secure
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("For a server signed by your own authority: a PEM file, e.g. ~/nas-ca.pem")
+                    Accessible.name: qsTr("CA certificate file")
+                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                    KeyNavigation.up: shareField
+                    KeyNavigation.down: connectButton
                     onAccepted: flow.signIn()
                 }
             }
@@ -463,8 +536,12 @@ FocusScope {
                     primary: true
                     enabled: !flow.busy
                     text: flow.protocol === "smb" && !flow.typeShare ? qsTr("Show shares") : qsTr("Connect")
-                    KeyNavigation.up: shareField.visible ? shareField : passwordField
-                    KeyNavigation.down: flow.smbShares.length > 0 ? shareList : (trustButton.visible ? trustButton : null)
+                    KeyNavigation.up: caField.visible ? caField : shareField.visible ? shareField : passwordField
+                    Keys.onDownPressed: {
+                        if (flow.smbShares.length > 0) shareList.forceActiveFocus()
+                        else if (certNote.visible) certNote.focusTrust()
+                        else if (trustButton.visible) trustButton.forceActiveFocus()
+                    }
                     onClicked: { if (flow.protocol === "smb" && !flow.typeShare) flow.share = ""; flow.signIn() }
                 }
                 Label {
@@ -507,6 +584,16 @@ FocusScope {
                     text: modelData.name + (added ? "  ·  " + qsTr("already added: add folders") : "")
                     onClicked: flow.chooseShare(modelData)
                 }
+            }
+
+            // FTPS and WebDAV over HTTPS (issue #197): a certificate the system does not trust.
+            CertificateNote {
+                id: certNote
+                objectName: "certNote"
+                Layout.fillWidth: true
+                certificate: flow.certificate
+                onUpRequested: connectButton.forceActiveFocus()
+                onTrust: flow.trustCertificate()
             }
 
             // SFTP: the server's key, trusted on first use.

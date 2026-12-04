@@ -12,8 +12,8 @@ rust-version.workspace = true
 default = ["smb", "nfs", "webdav", "ftp"]
 smb = ["dep:smb"]
 nfs = ["dep:nfs-rs"]
-webdav = ["dep:reqwest", "dep:rustls", "dep:quick-xml", "dep:percent-encoding", "dep:httpdate"]
-ftp = ["dep:suppaftp"]
+webdav = ["dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier", "dep:quick-xml", "dep:percent-encoding", "dep:httpdate"]
+ftp = ["dep:suppaftp", "dep:rustls", "dep:rustls-platform-verifier"]
 
 [dependencies]
 async-trait.workspace = true
@@ -41,7 +41,10 @@ rustls = { version = "0.23", optional = true, default-features = false, features
 quick-xml = { version = "0.42", optional = true }
 percent-encoding = { version = "2", optional = true }
 httpdate = { version = "1", optional = true }
-suppaftp = { version = "12.2", optional = true, default-features = false, features = ["tokio"] }
+# Issue #197: FTPS through tokio-rustls on ring; "deprecated" is what suppaftp calls implicit FTPS.
+suppaftp = { version = "12.2", optional = true, default-features = false, features = ["tokio", "tokio-rustls-ring", "deprecated"] }
+# Issue #197: server certificates checked by the system (as reqwest does), for FTPS and WebDAV.
+rustls-platform-verifier = { version = "0.7", optional = true }
 
 [dev-dependencies]
 # Issue #204: the tests write 7z archives with the same crate.

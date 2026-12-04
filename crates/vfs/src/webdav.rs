@@ -1,5 +1,6 @@
 //! WebDAV over HTTP(S): PROPFIND for listings, ranged GET for reads (SPEC 6).
-//! Built on reqwest with rustls on the ring provider and the OS certificate store.
+//! Built on reqwest with rustls on the ring provider and the OS certificate store; over HTTPS a
+//! certificate the system does not trust can be trusted for the share (issue #197, [`crate::tls`]).
 
 use std::sync::Once;
 use std::time::{Duration, UNIX_EPOCH};
@@ -36,7 +37,12 @@ impl WebdavSource {
         let scheme = if cfg.tls { "https" } else { "http" };
         let base = Url::parse(&format!("{scheme}://{}:{}/", cfg.host, cfg.port()))
             .map_err(|e| VfsError::Unsupported(format!("invalid address: {e}")))?;
-        let http = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder();
+        if cfg.tls {
+            let config = crate::tls::client_config(&cfg)?;
+            builder = builder.tls_backend_preconfigured((*config).clone());
+        }
+        let http = builder
             .user_agent(concat!("Huehuecoyotl/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(60))
@@ -44,6 +50,17 @@ impl WebdavSource {
             .build()
             .map_err(|e| VfsError::Internal(e.to_string()))?;
         Ok(Self { cfg, http, base })
+    }
+
+    /// A certificate refused during the handshake (issue #197) says so.
+    fn err(&self, e: reqwest::Error) -> VfsError {
+        if self.cfg.tls
+            && e.is_connect()
+            && let Some(p) = crate::tls::refused(&self.cfg.host, self.cfg.port())
+        {
+            return VfsError::Auth(p.message());
+        }
+        err(e)
     }
 
     fn url(&self, path: &VPath, dir: bool) -> Url {
@@ -85,7 +102,7 @@ impl WebdavSource {
             .body(PROPFIND_BODY)
             .send()
             .await
-            .map_err(err)?;
+            .map_err(|e| self.err(e))?;
         match resp.status() {
             StatusCode::MULTI_STATUS | StatusCode::OK => {}
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
@@ -94,7 +111,7 @@ impl WebdavSource {
             StatusCode::NOT_FOUND => return Err(VfsError::NotFound(path.to_string())),
             s => return Err(VfsError::Internal(format!("PROPFIND answered HTTP {s}"))),
         }
-        let xml = resp.text().await.map_err(err)?;
+        let xml = resp.text().await.map_err(|e| self.err(e))?;
         parse_multistatus(&xml)
     }
 }
@@ -237,13 +254,13 @@ impl Source for WebdavSource {
             .header("Range", format!("bytes={offset}-{end}"))
             .send()
             .await
-            .map_err(err)?;
+            .map_err(|e| self.err(e))?;
         match resp.status() {
-            StatusCode::PARTIAL_CONTENT => resp.bytes().await.map_err(err),
+            StatusCode::PARTIAL_CONTENT => resp.bytes().await.map_err(|e| self.err(e)),
             StatusCode::RANGE_NOT_SATISFIABLE => Ok(Bytes::new()),
             StatusCode::OK if offset == 0 => {
                 // Server ignored the range: take what we asked for from the start.
-                let b = resp.bytes().await.map_err(err)?;
+                let b = resp.bytes().await.map_err(|e| self.err(e))?;
                 Ok(b.slice(..b.len().min(len as usize)))
             }
             StatusCode::OK => Err(VfsError::Unsupported(
@@ -274,7 +291,7 @@ impl Source for WebdavSource {
             .body(reqwest::Body::wrap_stream(body))
             .send()
             .await
-            .map_err(err)?;
+            .map_err(|e| self.err(e))?;
         write_status(resp.status(), "PUT", path)?;
         Ok(written.load(std::sync::atomic::Ordering::Relaxed))
     }
@@ -287,7 +304,7 @@ impl Source for WebdavSource {
             )
             .send()
             .await
-            .map_err(err)?;
+            .map_err(|e| self.err(e))?;
         write_status(resp.status(), "MKCOL", path)
     }
 
@@ -301,7 +318,7 @@ impl Source for WebdavSource {
             .header("Overwrite", "T")
             .send()
             .await
-            .map_err(err)?;
+            .map_err(|e| self.err(e))?;
         write_status(resp.status(), "MOVE", from)
     }
 
@@ -310,7 +327,7 @@ impl Source for WebdavSource {
             .request(Method::DELETE, self.url(path, false))
             .send()
             .await
-            .map_err(err)?;
+            .map_err(|e| self.err(e))?;
         write_status(resp.status(), "DELETE", path)
     }
 
@@ -319,7 +336,7 @@ impl Source for WebdavSource {
             .request(Method::DELETE, self.url(path, true))
             .send()
             .await
-            .map_err(err)?;
+            .map_err(|e| self.err(e))?;
         write_status(resp.status(), "DELETE", path)
     }
 

@@ -33,7 +33,11 @@ Item {
         function shareSignIn(spec, password) {
             const id = ++next
             signIns = signIns.concat([{ spec: spec, password: password }])
-            if (spec.protocol === "smb" && spec.share === "") {
+            // Issue #197: a self-signed certificate until it is trusted.
+            if (spec.tls && !spec.cert_fingerprint) {
+                later(() => stub.musicDetailReady(id, "shareSignIn", { certificate: { issue: "unknownIssuer", fingerprint: "AB:CD:EF",
+                    subject: "CN=nas", issuer: "CN=nas", notBefore: 1700000000, notAfter: 2000000000, detail: "UnknownIssuer" } }))
+            } else if (spec.protocol === "smb" && spec.share === "") {
                 if (refuseList) later(() => stub.requestFailed(id, 4, "refused"))
                 else later(() => stub.musicDetailReady(id, "shareSignIn", { shares: [{ name: "backup", existing: 5 }, { name: "media", existing: null }] }))
             } else {
@@ -194,6 +198,42 @@ Item {
             part("next").clicked()
             compare(flow.step, 2)
             compare(flow.port, 0, "the standard port is saved as standard")
+        }
+        // Issue #197: FTPS explicit or implicit, its standard port, and a certificate to trust.
+        function test_ftpsTrustsACertificate() {
+            part("protocol_ftps").clicked()
+            compare(part("portField").text, "21", "explicit FTPS on the FTP port")
+            verify(part("ftpsExplicit").primary)
+            part("ftpsImplicit").clicked()
+            compare(part("portField").text, "990", "implicit FTPS on its own port")
+            part("hostField").text = "nas.local"
+            part("next").clicked()
+            compare(flow.step, 2)
+            verify(part("caField").visible, "a CA file can be given")
+            part("userField").text = "me"
+            part("passwordField").text = "secret"
+            part("connect").clicked()
+            const note = part("certNote")
+            tryVerify(() => note.visible)
+            compare(flow.step, 2, "nothing goes on before the certificate is trusted")
+            const s0 = stub.signIns[0].spec
+            compare(s0.protocol, "ftp")
+            verify(s0.tls && s0.implicit_tls)
+            compare(s0.port, 0, "the standard port stays standard")
+            compare(s0.cert_fingerprint, null)
+            compare(findChild(note, "certFingerprint").text, "AB:CD:EF")
+            compare(findChild(note, "certSubject").text, "CN=nas")
+            verify(findChild(note, "certWhy").text.indexOf("self-signed") >= 0)
+            tryVerify(() => findChild(note, "trustCertificate").activeFocus, 1000, "the trust button has focus")
+            findChild(note, "trustCertificate").clicked()
+            tryCompare(flow, "step", 3)
+            compare(stub.signIns[1].spec.cert_fingerprint, "AB:CD:EF")
+            compare(flow.spec().cert_fingerprint, "AB:CD:EF", "the folders step connects with it")
+            // A new server forgets it.
+            part("back").clicked()
+            part("back").clicked()
+            compare(flow.step, 1)
+            compare(flow.spec().cert_fingerprint, null)
         }
         function test_customAndInvalidPort() {
             part("protocol_sftp").clicked()

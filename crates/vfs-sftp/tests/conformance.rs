@@ -17,6 +17,9 @@ fn cfg() -> RemoteConfig {
         tls: false,
         host_key: None,
         key_file: None,
+        implicit_tls: false,
+        cert_fingerprint: None,
+        ca_file: None,
     }
 }
 

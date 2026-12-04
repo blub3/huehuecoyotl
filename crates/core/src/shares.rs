@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use huehuecoyotl_library::{catalog, jobs, shares};
-use huehuecoyotl_vfs::{RemoteConfig, VPath};
+use huehuecoyotl_vfs::{RemoteConfig, VPath, tls};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -172,6 +172,9 @@ pub(crate) async fn overview(inner: &Arc<Inner>) -> CResult<Value> {
                     tls: false,
                     host_key: None,
                     key_file: None,
+                    implicit_tls: false,
+                    cert_fingerprint: None,
+                    ca_file: None,
                 });
             let folders: Vec<Value> = s
                 .folders
@@ -198,6 +201,9 @@ pub(crate) async fn overview(inner: &Arc<Inner>) -> CResult<Value> {
                 "user": cfg.user,
                 "port": cfg.port,
                 "tls": cfg.tls,
+                "implicitTls": cfg.implicit_tls,
+                "certFingerprint": cfg.cert_fingerprint,
+                "caFile": cfg.ca_file,
                 "keyFile": cfg.key_file,
                 "url": cfg.display_url(),
                 "online": !s.folders.iter().any(|f| offline.contains(&f.source_id)),
@@ -566,7 +572,10 @@ fn parse_folders(folders_json: &str) -> CResult<Vec<(String, String, String)>> {
 /// user, each with the share in the library it already is (`{shares: [{name, existing}]}`).
 /// Otherwise the connection is tested: `{connected: true, folders: n, existing, hostKey}`, with
 /// `folders` the number of folders at the top and `existing` the share in the library with
-/// these settings (then its "Add folders" opens instead of a second share).
+/// these settings (then its "Add folders" opens instead of a second share). A server certificate
+/// the system does not trust answers `{certificate: {issue, fingerprint, subject, issuer,
+/// notBefore, notAfter, detail}}` (issue #197); trusting it signs in again with its fingerprint
+/// as `cert_fingerprint`.
 pub(crate) async fn sign_in(inner: &Arc<Inner>, spec_json: &str, password: &str) -> CResult<Value> {
     let raw: Value = serde_json::from_str(spec_json).map_err(|e| {
         CoreError::new(
@@ -617,11 +626,24 @@ pub(crate) async fn sign_in(inner: &Arc<Inner>, spec_json: &str, password: &str)
         return Ok(json!({ "shares": list }));
     }
     let spec = crate::network::NetworkSpec::parse(spec_json)?;
-    let src = tokio::time::timeout(SIGN_IN_LIMIT, inner.probe(&spec, password))
-        .await
-        .map_err(|_| {
-            CoreError::new(ErrorKind::Unreachable, "The server did not answer in time.")
-        })??;
+    let (host, port) = (spec.cfg.host.clone(), spec.cfg.port());
+    tls::forget_refused(&host, port);
+    let src = match tokio::time::timeout(SIGN_IN_LIMIT, inner.probe(&spec, password)).await {
+        Err(_) => {
+            return Err(CoreError::new(
+                ErrorKind::Unreachable,
+                "The server did not answer in time.",
+            ));
+        }
+        // Issue #197: a certificate the system does not trust is shown, to trust or not.
+        Ok(Err(e)) => {
+            return match tls::take_refused(&host, port) {
+                Some(p) => Ok(json!({ "certificate": p })),
+                None => Err(e),
+            };
+        }
+        Ok(Ok(s)) => s,
+    };
     let top = match src.list(&VPath::new("/")).await {
         Ok(l) => l,
         Err(e) => {
@@ -706,7 +728,8 @@ pub(crate) async fn create(
 /// nothing is saved and `missing` names them. A new password is stored only when it works. When
 /// the new settings are those of another share (one server reached under two names), saving
 /// joins that share's folders into this one; a folder both have stays once. Answers `{ok,
-/// missing, joins: {id, name} | null, saved, hostKey}`.
+/// missing, joins: {id, name} | null, saved, hostKey}`, or with `certificate` as when signing in
+/// when the server's certificate is not trusted (issue #197).
 pub(crate) async fn edit(
     inner: &Arc<Inner>,
     share: i64,
@@ -737,11 +760,35 @@ pub(crate) async fn edit(
             .await
             .unwrap_or_default()
     };
-    let src = tokio::time::timeout(SIGN_IN_LIMIT, crate::network::connect_config(cfg.clone()))
+    // Issue #197: a certificate trusted at the old address is not trusted at a new one.
+    let same_place = old.as_ref().is_some_and(|o| {
+        o.protocol == cfg.protocol && o.host.eq_ignore_ascii_case(&cfg.host) && o.port == cfg.port
+    });
+    if !same_place && cfg.cert_fingerprint == old.as_ref().and_then(|o| o.cert_fingerprint.clone())
+    {
+        cfg.cert_fingerprint = None;
+    }
+    let (host, port) = (cfg.host.clone(), cfg.port());
+    tls::forget_refused(&host, port);
+    let src = match tokio::time::timeout(SIGN_IN_LIMIT, crate::network::connect_config(cfg.clone()))
         .await
-        .map_err(|_| {
-            CoreError::new(ErrorKind::Unreachable, "The server did not answer in time.")
-        })??;
+    {
+        Err(_) => {
+            return Err(CoreError::new(
+                ErrorKind::Unreachable,
+                "The server did not answer in time.",
+            ));
+        }
+        Ok(Err(e)) => {
+            return match tls::take_refused(&host, port) {
+                Some(p) => Ok(json!({
+                    "ok": false, "missing": [], "joins": null, "saved": false, "certificate": p,
+                })),
+                None => Err(e),
+            };
+        }
+        Ok(Ok(s)) => s,
+    };
     if cfg.host_key.is_none() {
         cfg.host_key = src.host_key();
     }

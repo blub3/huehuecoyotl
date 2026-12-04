@@ -1,4 +1,7 @@
-//! FTP through `suppaftp` on tokio (SPEC 6). FTPS is not offered yet.
+//! FTP through `suppaftp` on tokio (SPEC 6), and FTPS (issue #197): explicit (`AUTH TLS` on the
+//! FTP port) or implicit (TLS from the first byte, port 990), with data connections protected
+//! too (`PROT P`). Certificates are checked as in [`crate::tls`]; plain FTP uses the same
+//! stream type without TLS.
 //!
 //! FTP has no ranged reads: a read is REST + RETR on a data connection. To stream efficiently
 //! the backend keeps the last data connection open and continues on it while reads are
@@ -9,8 +12,9 @@ use std::time::UNIX_EPOCH;
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use suppaftp::Status;
 use suppaftp::list::File as ListFile;
-use suppaftp::tokio::{AsyncFtpStream, AsyncNoTlsStream};
+use suppaftp::tokio::{AsyncRustlsConnector, AsyncRustlsFtpStream, AsyncRustlsStream};
 use suppaftp::types::FileType;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Mutex;
@@ -18,7 +22,8 @@ use tokio::sync::Mutex;
 use crate::remote::{RemoteConfig, RemoteSource, err, join, retryable, write_err};
 use crate::{Caps, Chunks, Entry, Result, Source, VPath, VfsError};
 
-type Transfer = suppaftp::tokio::TransferStream<AsyncNoTlsStream>;
+type AsyncFtpStream = AsyncRustlsFtpStream;
+type Transfer = suppaftp::tokio::TransferStream<AsyncRustlsStream>;
 
 struct Reader {
     path: String,
@@ -42,10 +47,50 @@ impl FtpSource {
         }
     }
 
-    async fn login(&self) -> Result<AsyncFtpStream> {
-        let mut s = AsyncFtpStream::connect((self.cfg.host.as_str(), self.cfg.port()))
+    fn connector(&self) -> Result<AsyncRustlsConnector> {
+        let config = crate::tls::client_config(&self.cfg)?;
+        Ok(AsyncRustlsConnector::from(
+            suppaftp::tokio_rustls::TlsConnector::from(config),
+        ))
+    }
+
+    /// A refused certificate (issue #197) says so; other TLS failures are the connection's.
+    fn tls_err(&self, e: suppaftp::FtpError) -> VfsError {
+        match crate::tls::refused(&self.cfg.host, self.cfg.port()) {
+            Some(p) => VfsError::Auth(p.message()),
+            None => err(e),
+        }
+    }
+
+    async fn connect(&self) -> Result<AsyncFtpStream> {
+        let addr = (self.cfg.host.as_str(), self.cfg.port());
+        let host = self.cfg.host.as_str();
+        if !self.cfg.tls {
+            return AsyncFtpStream::connect(addr).await.map_err(err);
+        }
+        crate::tls::forget_refused(host, self.cfg.port());
+        if self.cfg.implicit_tls {
+            let mut s = AsyncFtpStream::connect_secure_implicit(addr, self.connector()?, host)
+                .await
+                .map_err(|e| self.tls_err(e))?;
+            // Implicit FTPS still asks for protected data connections.
+            s.custom_command("PBSZ 0", &[Status::CommandOk])
+                .await
+                .map_err(err)?;
+            s.custom_command("PROT P", &[Status::CommandOk])
+                .await
+                .map_err(err)?;
+            return Ok(s);
+        }
+        let s = AsyncFtpStream::connect(addr).await.map_err(err)?;
+        // `into_secure` sends AUTH TLS, then PBSZ 0 and PROT P.
+        s.into_secure(self.connector()?, host)
             .await
-            .map_err(err)?;
+            .map_err(|e| self.tls_err(e))
+    }
+
+    async fn login(&self) -> Result<AsyncFtpStream> {
+        let mut s = self.connect().await?;
         let user = if self.cfg.user.is_empty() {
             "anonymous"
         } else {

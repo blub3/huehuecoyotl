@@ -6,7 +6,8 @@ import "SharePorts.js" as SharePorts
 
 // Issue #122: edit a network share. Connection: server and port, share (or export path, or
 // base folder), user, the password ("Stored in the keystore", Change… to enter a new one), the
-// key file (SFTP) and HTTPS (WebDAV); Test connection checks that every folder is found at the
+// key file (SFTP), HTTPS (WebDAV) and FTPS (FTP: none, explicit or implicit, issue #197) with the
+// trusted certificate (Forget) and a CA certificate file; Test connection checks that every folder is found at the
 // new place, Save connection stores it (a new password only when it works; a share that turns
 // out to be the same server is joined). Folders: what each holds (changing it rescans the folder
 // as the new type, after a confirmation), Remove… with a confirmation in the row, + Add folders.
@@ -29,11 +30,20 @@ FocusScope {
     property int confirmRow: -1         // the folder row asking to confirm
     property string confirmWhat: ""     // "remove" or a new content type
     property bool confirmShare: false
+    // Issue #197: FTP encryption ("none", "explicit", "implicit"), the certificate trusted for the
+    // share, and one the server showed that the system does not trust.
+    property string ftpsMode: "none"
+    property string certFingerprint: ""
+    property var certificate: null
+    property bool lastSave: false
     property var pending: ({ load: 0, edit: 0, action: 0 })
 
     readonly property var folders: info ? info.folders : []
     readonly property string protocol: info ? info.protocol : ""
     readonly property int totalFiles: folders.reduce((n, f) => n + (f.files || 0), 0)
+    readonly property bool secure: (protocol === "webdav" && tlsBox.checked) || (protocol === "ftp" && ftpsMode !== "none")
+    function useTls() { return protocol === "webdav" ? tlsBox.checked : protocol === "ftp" && ftpsMode !== "none" }
+    function standardPortText() { return SharePorts.text(0, protocol, useTls(), ftpsMode === "implicit") }
 
     function contentLabel(c) {
         return c === "music" ? qsTr("Music") : c === "audiobooks" ? qsTr("Audiobooks") : qsTr("Movies & shows")
@@ -44,8 +54,12 @@ FocusScope {
         if (!info) return
         hostField.text = info.host || ""
         tlsBox.checked = !!info.tls
+        ftpsMode = info.protocol === "ftp" && info.tls ? (info.implicitTls ? "implicit" : "explicit") : "none"
+        certFingerprint = info.certFingerprint || ""
+        certificate = null
+        caField.text = info.caFile || ""
         portTyped = !!info.port
-        portField.text = SharePorts.text(info.port, info.protocol, !!info.tls)
+        portField.text = SharePorts.text(info.port, info.protocol, !!info.tls, !!info.implicitTls)
         shareField.text = info.share || ""
         userField.text = info.user || ""
         keyField.text = info.keyFile || ""
@@ -56,25 +70,38 @@ FocusScope {
         return {
             protocol: protocol,
             host: hostField.text.trim(),
-            port: SharePorts.parse(portField.text, protocol, tlsBox.checked).port,
+            port: SharePorts.parse(portField.text, protocol, useTls(), ftpsMode === "implicit").port,
             share: shareField.text.trim(),
             user: protocol === "nfs" ? "" : userField.text.trim(),
-            tls: protocol === "webdav" && tlsBox.checked,
+            tls: useTls(),
+            implicit_tls: protocol === "ftp" && ftpsMode === "implicit",
+            cert_fingerprint: secure && certFingerprint !== "" ? certFingerprint : null,
+            ca_file: secure && caField.text.trim() !== "" ? caField.text.trim() : null,
             key_file: protocol === "sftp" && keyField.text.trim() !== "" ? keyField.text.trim() : null
         }
     }
     function run(save) {
         if (hostField.text.trim() === "") { status = qsTr("Please enter a server name or address."); statusBad = true; return }
-        if (!SharePorts.parse(portField.text, protocol, tlsBox.checked).valid) {
+        if (!SharePorts.parse(portField.text, protocol, useTls(), ftpsMode === "implicit").valid) {
             status = qsTr("Please enter a port from 1 to 65535."); statusBad = true; portField.forceActiveFocus(); return
         }
         busy = true
         statusBad = false
+        lastSave = save
+        certificate = null
         status = save ? qsTr("Saving…") : qsTr("Testing the connection…")
         pending.edit = backend.shareEdit(shareId, spec(), changePassword ? passwordField.text : "", save)
     }
     function edited(d) {
         busy = false
+        // Issue #197: a certificate the system does not trust: shown, nothing saved.
+        if (d.certificate) {
+            certificate = d.certificate
+            statusBad = true
+            status = qsTr("Nothing was saved.")
+            Qt.callLater(() => certNote.focusTrust())
+            return
+        }
         if (d.missing && d.missing.length > 0) {
             statusBad = true
             status = qsTr("Not found at the new place: %1. Nothing was saved.").arg(d.missing.join(", "))
@@ -88,6 +115,35 @@ FocusScope {
         } else {
             status = [qsTr("The connection works and every folder is there."), join].filter(s => s !== "").join(" ")
         }
+    }
+    // Down from the password row, the TLS choice and up to them: the rows that are there.
+    function focusBelowPassword() {
+        if (protocol === "sftp") keyField.forceActiveFocus()
+        else if (protocol === "webdav") tlsBox.forceActiveFocus()
+        else if (protocol === "ftp") ftpsButtons.itemAt(["none", "explicit", "implicit"].indexOf(ftpsMode)).forceActiveFocus()
+        else testButton.forceActiveFocus()
+    }
+    function focusBelowTls() { (secure ? (forgetButton.visible ? forgetButton : caField) : testButton).forceActiveFocus() }
+    function focusAboveCertificate() {
+        if (protocol === "webdav") tlsBox.forceActiveFocus()
+        else ftpsButtons.itemAt(["none", "explicit", "implicit"].indexOf(ftpsMode)).forceActiveFocus()
+    }
+    function focusAboveTest() {
+        if (protocol === "nfs") shareField.forceActiveFocus()
+        else if (secure) caField.forceActiveFocus()
+        else if (protocol === "webdav") tlsBox.forceActiveFocus()
+        else if (protocol === "ftp") focusAboveCertificate()
+        else if (protocol === "sftp") keyField.forceActiveFocus()
+        else (changePassword ? passwordField : changeButton).forceActiveFocus()
+    }
+    function trustCertificate() {
+        certFingerprint = certificate.fingerprint
+        certificate = null
+        run(lastSave)
+    }
+    function setFtps(mode) {
+        ftpsMode = mode
+        if (!portTyped) portField.text = standardPortText()
     }
     function ask(row, what) { confirmShare = false; confirmRow = row; confirmWhat = what }
     function confirm() {
@@ -198,7 +254,7 @@ FocusScope {
                         validator: RegularExpressionValidator { regularExpression: /[0-9]{0,5}/ }
                         // Typing keeps the port; clearing the field brings back the standard one.
                         onTextEdited: editor.portTyped = text.trim() !== ""
-                        onEditingFinished: if (text.trim() === "") text = SharePorts.text(0, editor.protocol, tlsBox.checked)
+                        onEditingFinished: if (text.trim() === "") text = editor.standardPortText()
                         KeyNavigation.left: hostField
                         KeyNavigation.down: shareField
                     }
@@ -243,7 +299,7 @@ FocusScope {
                         visible: !editor.changePassword
                         text: qsTr("Change…")
                         KeyNavigation.up: userField
-                        KeyNavigation.down: editor.protocol === "sftp" ? keyField : editor.protocol === "webdav" ? tlsBox : testButton
+                        Keys.onDownPressed: editor.focusBelowPassword()
                         onClicked: { editor.changePassword = true; passwordField.forceActiveFocus() }
                     }
                     TextField {
@@ -256,7 +312,7 @@ FocusScope {
                         Accessible.name: qsTr("New password")
                         inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
                         KeyNavigation.up: userField
-                        KeyNavigation.down: editor.protocol === "sftp" ? keyField : editor.protocol === "webdav" ? tlsBox : testButton
+                        Keys.onDownPressed: editor.focusBelowPassword()
                         onAccepted: editor.run(false)
                     }
                 }
@@ -276,10 +332,78 @@ FocusScope {
                     visible: editor.protocol === "webdav"
                     text: qsTr("Use HTTPS")
                     KeyNavigation.up: editor.changePassword ? passwordField : changeButton
-                    KeyNavigation.down: testButton
+                    Keys.onDownPressed: editor.focusBelowTls()
                     objectName: "tlsBox"
-                    onCheckedChanged: if (!editor.portTyped) portField.text = SharePorts.text(0, editor.protocol, checked)
+                    onCheckedChanged: if (!editor.portTyped) portField.text = editor.standardPortText()
                     contentItem: Label { text: tlsBox.text; color: Theme.text; leftPadding: tlsBox.indicator.width + 8; verticalAlignment: Text.AlignVCenter }
+                }
+                // Issue #197: FTP without encryption, or FTPS explicit or implicit.
+                Label { visible: editor.protocol === "ftp"; text: qsTr("Encryption"); color: Theme.text }
+                RowLayout {
+                    visible: editor.protocol === "ftp"
+                    spacing: 8
+                    Repeater {
+                        id: ftpsButtons
+                        model: [{ key: "none", label: qsTr("None") }, { key: "explicit", label: qsTr("FTPS explicit") },
+                                { key: "implicit", label: qsTr("FTPS implicit") }]
+                        FocusButton {
+                            required property var modelData
+                            required property int index
+                            objectName: "ftps_" + modelData.key
+                            text: modelData.label
+                            primary: editor.ftpsMode === modelData.key
+                            Accessible.role: Accessible.RadioButton
+                            Accessible.checked: primary
+                            KeyNavigation.left: index > 0 ? ftpsButtons.itemAt(index - 1) : null
+                            KeyNavigation.right: index < 2 ? ftpsButtons.itemAt(index + 1) : null
+                            Keys.onUpPressed: (editor.changePassword ? passwordField : changeButton).forceActiveFocus()
+                            Keys.onDownPressed: editor.focusBelowTls()
+                            onClicked: editor.setFtps(modelData.key)
+                        }
+                    }
+                }
+                // The certificate trusted for this share, and a CA file.
+                Label { visible: editor.secure; text: qsTr("Certificate"); color: Theme.text }
+                RowLayout {
+                    visible: editor.secure
+                    Layout.fillWidth: true
+                    spacing: 10
+                    Label {
+                        objectName: "trustedCertificate"
+                        Layout.fillWidth: true
+                        wrapMode: Text.WrapAnywhere
+                        color: Theme.textDim
+                        font.pixelSize: Theme.fontSmall
+                        text: editor.certFingerprint !== "" ? qsTr("Trusted for this share: %1").arg(editor.certFingerprint)
+                                                           : qsTr("Checked by your system")
+                    }
+                    FocusButton {
+                        id: forgetButton
+                        objectName: "forgetCertificate"
+                        visible: editor.certFingerprint !== ""
+                        text: qsTr("Forget")
+                        Accessible.description: qsTr("Stop trusting this certificate; Save connection to keep the change")
+                        Keys.onUpPressed: editor.focusAboveCertificate()
+                        KeyNavigation.down: caField
+                        onClicked: {
+                            editor.certFingerprint = ""
+                            editor.statusBad = false
+                            editor.status = qsTr("The certificate is no longer trusted once you save the connection.")
+                            caField.forceActiveFocus()
+                        }
+                    }
+                }
+                Label { visible: editor.secure; text: qsTr("CA certificate (optional)"); color: Theme.text }
+                TextField {
+                    id: caField
+                    objectName: "caField"
+                    visible: editor.secure
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("For a server signed by your own authority: a PEM file")
+                    Accessible.name: qsTr("CA certificate file")
+                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                    Keys.onUpPressed: forgetButton.visible ? forgetButton.forceActiveFocus() : editor.focusAboveCertificate()
+                    KeyNavigation.down: testButton
                 }
             }
             RowLayout {
@@ -290,7 +414,7 @@ FocusScope {
                     text: qsTr("Test connection")
                     enabled: !editor.busy
                     KeyNavigation.right: saveButton
-                    KeyNavigation.up: editor.protocol === "nfs" ? shareField : editor.changePassword ? passwordField : changeButton
+                    Keys.onUpPressed: editor.focusAboveTest()
                     Keys.onDownPressed: editor.folders.length > 0 ? folderRows.itemAt(0).forceActiveFocus() : addButton.forceActiveFocus()
                     onClicked: editor.run(false)
                 }
@@ -313,6 +437,14 @@ FocusScope {
                     Keys.onDownPressed: editor.folders.length > 0 ? folderRows.itemAt(0).forceActiveFocus() : addButton.forceActiveFocus()
                     onClicked: { editor.fill(); editor.status = "" }
                 }
+            }
+            CertificateNote {
+                id: certNote
+                objectName: "certNote"
+                Layout.fillWidth: true
+                certificate: editor.certificate
+                onUpRequested: testButton.forceActiveFocus()
+                onTrust: editor.trustCertificate()
             }
             Label {
                 objectName: "status"

@@ -15,6 +15,7 @@ pub mod remote;
 mod smb;
 #[cfg(feature = "smb")]
 mod srvsvc;
+pub mod tls;
 #[cfg(feature = "webdav")]
 mod webdav;
 pub mod write;

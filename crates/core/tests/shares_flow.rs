@@ -412,3 +412,136 @@ fn edit_a_share() {
     scanned(f["sourceId"].as_i64().unwrap());
     assert!(movies(16).is_empty());
 }
+
+/// Issue #197 against the test servers: an FTPS share whose certificate is self-signed. Signing
+/// in shows the certificate; trusted by its fingerprint, the share is added, scanned and plays
+/// with seeking, also after the core is opened again. Edit share refuses a changed certificate
+/// and shows it again when the trust is forgotten.
+#[test]
+fn ftps_share_with_a_trusted_certificate() {
+    use huehuecoyotl_stream::{MpvStreamCbInfo, coyotl_stream_open};
+    let _serial = serial();
+    if std::env::var_os("COYOTL_TEST_SERVERS").is_none() {
+        eprintln!("skipped: set COYOTL_TEST_SERVERS=1 with tests/servers running");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let data = d.path().join("data");
+    let (core, rx) = open(&data);
+    let detail = |e: Event| match e {
+        Event::MusicDetail { json, .. } => serde_json::from_str::<Value>(&json).unwrap(),
+        e => panic!("{e:?}"),
+    };
+    let spec = serde_json::json!({
+        "protocol": "ftp", "host": "172.29.0.12", "port": 2190, "user": "coyotl", "tls": true,
+    });
+    core.share_sign_in(1, &spec.to_string(), "coyotl-test");
+    let v = detail(answer(&rx, 1));
+    let cert = &v["certificate"];
+    assert_eq!(cert["issue"], "unknownIssuer", "{v}");
+    assert!(cert["subject"].as_str().unwrap().contains("CN=coyotl-test"));
+    assert!(cert["notAfter"].as_i64().unwrap() > cert["notBefore"].as_i64().unwrap());
+    let fp = cert["fingerprint"].as_str().unwrap().to_string();
+
+    let mut trusted = spec.clone();
+    trusted["cert_fingerprint"] = fp.clone().into();
+    core.share_sign_in(2, &trusted.to_string(), "coyotl-test");
+    let v = detail(answer(&rx, 2));
+    assert_eq!(v["connected"], true, "{v}");
+    core.share_create(
+        3,
+        &trusted.to_string(),
+        "coyotl-test",
+        r#"[{"path":"/Movies","content":"video"}]"#,
+    );
+    let v = detail(answer(&rx, 3));
+    let share = &v["shares"][0];
+    assert_eq!(share["certFingerprint"], fp.as_str());
+    assert_eq!(share["tls"], true);
+    assert_eq!(share["url"], "ftps://172.29.0.12:2190/");
+    let id = share["id"].as_i64().unwrap();
+    drop(core);
+
+    // Opened again: the stored trust still holds; the movie is scanned and plays with seeking.
+    let (core, rx) = open(&data);
+    let reference = std::fs::read(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/servers/fixtures/Movies/Alien (1979)/Alien.1979.1080p.mkv"),
+    )
+    .unwrap();
+    let end = Instant::now() + Duration::from_secs(60);
+    let item = loop {
+        core.browse_items(10, "movie", 0, "title", "", 0, 50);
+        let page = loop {
+            if let Ok(Event::Page {
+                request_id: 10,
+                items,
+                ..
+            }) = rx.recv_timeout(Duration::from_millis(200))
+            {
+                break items;
+            }
+            assert!(Instant::now() < end, "no page");
+        };
+        if let Some(i) = page.first() {
+            break i.id;
+        }
+        assert!(Instant::now() < end, "not scanned");
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    core.open_item(11, item);
+    let url = loop {
+        match rx.recv_timeout(Duration::from_secs(30)).expect("ticket") {
+            Event::Playback {
+                request_id: 11,
+                ticket,
+            } => break ticket.url,
+            Event::Error { request_id: 11, .. } => panic!("no playback"),
+            _ => {}
+        }
+    };
+    let uri = std::ffi::CString::new(url).unwrap();
+    let mut info = MpvStreamCbInfo {
+        cookie: std::ptr::null_mut(),
+        read_fn: None,
+        seek_fn: None,
+        size_fn: None,
+        close_fn: None,
+        cancel_fn: None,
+    };
+    assert_eq!(
+        unsafe { coyotl_stream_open(std::ptr::null_mut(), uri.as_ptr() as *mut _, &mut info) },
+        0
+    );
+    let (read, seek, close) = (
+        info.read_fn.unwrap(),
+        info.seek_fn.unwrap(),
+        info.close_fn.unwrap(),
+    );
+    let mut buf = vec![0u8; 4096];
+    for at in [2_000_000u64, 17, 3_000_000] {
+        assert_eq!(unsafe { seek(info.cookie, at as i64) }, at as i64);
+        let n = unsafe { read(info.cookie, buf.as_mut_ptr().cast(), 4096) } as usize;
+        assert!(n > 0);
+        assert!(
+            buf[..n] == reference[at as usize..at as usize + n],
+            "at {at}"
+        );
+    }
+    unsafe { close(info.cookie) };
+
+    // Edit share: a different trusted fingerprint is a changed certificate, refused.
+    let mut other = trusted.clone();
+    other["cert_fingerprint"] = "00:11:22".into();
+    core.share_edit(12, id, &other.to_string(), "", false);
+    let v = detail(answer(&rx, 12));
+    assert_eq!(v["certificate"]["issue"], "changed", "{v}");
+    assert_eq!(v["certificate"]["fingerprint"], fp.as_str());
+    // Forgotten: shown again to trust.
+    let mut forgotten = trusted.clone();
+    forgotten["cert_fingerprint"] = Value::Null;
+    core.share_edit(13, id, &forgotten.to_string(), "", false);
+    let v = detail(answer(&rx, 13));
+    assert_eq!(v["certificate"]["issue"], "unknownIssuer", "{v}");
+    assert_eq!(v["saved"], false);
+}

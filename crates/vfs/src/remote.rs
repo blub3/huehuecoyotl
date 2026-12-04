@@ -68,9 +68,19 @@ pub struct RemoteConfig {
     pub user: String,
     #[serde(skip)]
     pub password: String,
-    /// WebDAV over HTTPS.
+    /// WebDAV over HTTPS; FTP: FTPS (issue #197), explicit unless `implicit_tls`.
     #[serde(default)]
     pub tls: bool,
+    /// FTPS: implicit (TLS from the first byte, port 990) instead of explicit (`AUTH TLS`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub implicit_tls: bool,
+    /// Issue #197: the SHA-256 fingerprint of a server certificate trusted for this share although
+    /// the system does not trust it (FTPS, WebDAV over HTTPS).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert_fingerprint: Option<String>,
+    /// Issue #197: a CA certificate file (PEM) that signs the server's certificate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_file: Option<String>,
     /// SFTP host key fingerprint, recorded on first connection (trust on first use).
     #[serde(default)]
     pub host_key: Option<String>,
@@ -82,8 +92,13 @@ pub struct RemoteConfig {
 
 impl RemoteConfig {
     pub fn port(&self) -> u16 {
-        self.port
-            .unwrap_or_else(|| self.protocol.default_port(self.tls))
+        self.port.unwrap_or_else(|| {
+            if self.protocol == Protocol::Ftp && self.tls && self.implicit_tls {
+                990
+            } else {
+                self.protocol.default_port(self.tls)
+            }
+        })
     }
 
     /// A display URL without credentials, e.g. `smb://nas/media`.
@@ -92,6 +107,7 @@ impl RemoteConfig {
         let scheme = match (self.protocol, self.tls) {
             (Protocol::Webdav, true) => "https",
             (Protocol::Webdav, false) => "http",
+            (Protocol::Ftp, true) => "ftps",
             (p, _) => p.as_str(),
         };
         let share = self.share.trim_matches('/');
@@ -260,6 +276,9 @@ mod tests {
             tls: true,
             host_key: None,
             key_file: None,
+            implicit_tls: false,
+            cert_fingerprint: None,
+            ca_file: None,
         };
         assert_eq!(c.display_url(), "https://nas:5006/video");
         let json = serde_json::to_string(&c).unwrap();

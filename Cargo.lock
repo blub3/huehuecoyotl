@@ -1724,6 +1724,7 @@ dependencies = [
  "quick-xml",
  "reqwest 0.13.5",
  "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "sevenz-rust2",
@@ -4458,8 +4459,10 @@ dependencies = [
  "lazy-regex",
  "log",
  "pin-project",
+ "rustls-pki-types",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
