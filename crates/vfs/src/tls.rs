@@ -348,12 +348,18 @@ pub fn describe(der: &[u8]) -> (String, String, i64, i64) {
 
 // ---- the verifier --------------------------------------------------------------------------------
 
-#[cfg(any(feature = "webdav", feature = "ftp"))]
+#[cfg(any(feature = "webdav", feature = "ftp", feature = "s3"))]
 pub(crate) use verify::client_config;
-#[cfg(any(feature = "webdav", feature = "ftp"))]
+#[cfg(any(feature = "webdav", feature = "ftp", feature = "s3"))]
 pub use verify::describe_client_cert;
 
-#[cfg(any(feature = "webdav", feature = "ftp"))]
+/// Install the ring provider as the process default, once (reqwest needs one).
+#[cfg(any(feature = "webdav", feature = "ftp", feature = "s3"))]
+pub(crate) fn install_provider() {
+    let _ = verify::provider();
+}
+
+#[cfg(any(feature = "webdav", feature = "ftp", feature = "s3"))]
 mod verify {
     use std::sync::{Arc, Once};
 
@@ -374,7 +380,7 @@ mod verify {
     use crate::remote::RemoteConfig;
     use crate::{Result, VfsError};
 
-    pub(super) fn provider() -> Arc<CryptoProvider> {
+    pub(crate) fn provider() -> Arc<CryptoProvider> {
         static ONCE: Once = Once::new();
         ONCE.call_once(|| {
             let _ = rustls::crypto::ring::default_provider().install_default();

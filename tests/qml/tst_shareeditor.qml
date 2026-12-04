@@ -23,6 +23,8 @@ Item {
         property string serverCert: "AA:BB"
         property bool dav: false    // issue #198: WebDAV over HTTPS with a client certificate
         property var certCalls: []
+        property bool s3: false     // issue #199: an S3 share with a base folder in its bucket
+        property bool s3Refuses: false
         function later(f) { Qt.callLater(f) }
         function libraryCall(action, args) {
             const id = ++next
@@ -32,6 +34,9 @@ Item {
             return id
         }
         function overview() {
+            if (s3) return { shares: [{ id: 3, name: "media on storage.local", protocol: "s3", host: "storage.local", port: 9000, share: "media/Movies", user: "AKID", tls: false,
+                region: "eu-1", pathStyle: true, certFingerprint: null, caFile: null, keyFile: null, clientCert: null, clientKey: null, token: false,
+                folders: [{ sourceId: 7, name: "Alien", root: "/Alien", content: "video", files: 1, scanning: false }] }], local: [] }
             if (dav) return { shares: [{ id: 3, name: "dav on nas.local", protocol: "webdav", host: "nas.local", port: null, share: "", user: "me", tls: true,
                 certFingerprint: "AA:BB", caFile: null, keyFile: null, clientCert: "/home/me/me.p12", clientKey: null, token: false,
                 folders: [{ sourceId: 7, name: "Movies", root: "/Movies", content: "video", files: 12, scanning: false },
@@ -47,6 +52,7 @@ Item {
         function shareEdit(share, spec, password, save) {
             const id = ++next
             calls = calls.concat([{ what: "edit", share: share, spec: spec, password: password, save: save }])
+            if (s3Refuses) { later(() => stub.requestFailed(id, 1, "the secret key does not match")); return id }
             let d = { ok: missing.length === 0, missing: missing, joins: null, saved: save && missing.length === 0, hostKey: "" }
             if (spec.token && password !== "tok")
                 d = { ok: false, missing: [], joins: null, saved: false, refused: "token", detail: "HTTP 401" }
@@ -104,6 +110,8 @@ Item {
             stub.ftps = false
             stub.serverCert = "AA:BB"
             stub.dav = false
+            stub.s3 = false
+            stub.s3Refuses = false
             stub.certCalls = []
             root.events = []
             loader.active = false
@@ -156,6 +164,43 @@ Item {
             verify(last.spec.token && last.save)
             compare(last.spec.user, "")
             verify(part("status").text.indexOf("Saved") >= 0)
+        }
+        // Issue #199: an S3 share: its bucket and base folder apart, the region and addressing;
+        // a refused secret key keeps the stored one.
+        function test_s3() {
+            stub.s3 = true
+            loader.active = false
+            loader.active = true
+            ed = loader.item
+            tryVerify(() => ed.info !== null && ed.info.protocol === "s3")
+            compare(part("bucketField").text, "media")
+            compare(part("shareField").text, "Movies")
+            compare(part("regionField").text, "eu-1")
+            verify(part("pathStyleBox").checked)
+            verify(part("tlsBox").visible && !part("tlsBox").checked)
+            compare(part("portField").text, "9000")
+            verify(!part("authToken").visible, "no access token for S3")
+            part("shareField").text = "Shows/"
+            part("regionField").text = ""
+            part("pathStyleBox").checked = false
+            part("test").clicked()
+            tryVerify(() => stub.calls.length === 1)
+            const s = stub.calls[0].spec
+            compare(s.share, "media/Shows")
+            compare(s.region, null)
+            compare(s.path_style, false)
+            compare(s.user, "AKID")
+            compare(s.port, 9000)
+            part("bucketField").text = ""
+            part("test").clicked()
+            verify(part("status").text.indexOf("bucket") >= 0)
+            compare(stub.calls.length, 1, "nothing tried without a bucket")
+            part("bucketField").text = "media"
+            stub.s3Refuses = true
+            part("changePassword").clicked()
+            part("passwordField").text = "wrong"
+            part("save").clicked()
+            tryVerify(() => part("status").text.indexOf("The stored secret key stays") >= 0)
         }
         function test_ftpsCertificate() {
             stub.ftps = true

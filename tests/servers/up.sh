@@ -67,10 +67,10 @@ fi
 mkdir -p writable && chmod 0777 writable
 docker compose up -d --build --wait 2>/dev/null || docker compose up -d --build
 # Wait until every service accepts connections (CI starts the tests right after this).
-for hp in 172.29.0.10:445 172.29.0.11:2049 172.29.0.12:8080 172.29.0.12:21 172.29.0.12:2022 172.29.0.12:8081 172.29.0.12:2023 172.29.0.12:2121 172.29.0.12:2190 172.29.0.12:990 172.29.0.12:2191 172.29.0.12:2192 172.29.0.12:8443 172.29.0.12:2193 172.29.0.12:8444 172.29.0.12:8082; do
+for hp in 172.29.0.10:445 172.29.0.11:2049 172.29.0.12:8080 172.29.0.12:21 172.29.0.12:2022 172.29.0.12:8081 172.29.0.12:2023 172.29.0.12:2121 172.29.0.12:2190 172.29.0.12:990 172.29.0.12:2191 172.29.0.12:2192 172.29.0.12:8443 172.29.0.12:2193 172.29.0.12:8444 172.29.0.12:8082 172.29.0.12:9002 172.29.0.13:9000 172.29.0.13:9001 172.29.0.13:9443; do
   for _ in $(seq 60); do
     (exec 3<>"/dev/tcp/${hp%:*}/${hp#*:}") 2>/dev/null && break
     sleep 1
   done
 done
-echo "test servers: smb://172.29.0.10/media nfs://172.29.0.11/media webdav http://172.29.0.12:8080 sftp :2022 ftp :21, ftps :2190 (implicit :990, CA :2191), webdav https :8443, mutual TLS ftps :2193 webdav :8444, webdav token :8082"
+echo "test servers: smb://172.29.0.10/media nfs://172.29.0.11/media webdav http://172.29.0.12:8080 sftp :2022 ftp :21, ftps :2190 (implicit :990, CA :2191), webdav https :8443, mutual TLS ftps :2193 webdav :8444, webdav token :8082, s3 http://172.29.0.13:9000 (writable :9001, https :9443, read-only key 172.29.0.12:9002)"

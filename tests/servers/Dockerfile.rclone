@@ -1,10 +1,11 @@
 # WebDAV and SFTP from a read-only rclone, FTP and FTPS from vsftpd, nginx in front of WebDAV for
-# access tokens (all Ubuntu packages).
+# access tokens and S3 with a read-only key (all Ubuntu packages).
 FROM ubuntu:24.04
 RUN apt-get update && apt-get install -y --no-install-recommends rclone vsftpd nginx-light ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 RUN useradd -M -d /media -s /bin/sh coyotl && echo 'coyotl:coyotl-test' | chpasswd && mkdir -p /var/run/vsftpd/empty
 COPY vsftpd.conf vsftpd-write.conf vsftpd-ftps.conf vsftpd-ftps-implicit.conf vsftpd-ftps-ca.conf vsftpd-ftps-write.conf vsftpd-ftps-client.conf /etc/
 COPY nginx-token.conf /etc/nginx/conf.d/token.conf
-EXPOSE 8080 8081 8082 8443 8444 2022 2023 21 2121 2190 2191 2192 2193 990 30000-30070
+COPY nginx-s3.conf /etc/nginx/conf.d/s3.conf
+EXPOSE 8080 8081 8082 9002 8443 8444 2022 2023 21 2121 2190 2191 2192 2193 990 30000-30070
 CMD ["sh", "-c", "rclone serve webdav /media --addr :8080 --user coyotl --pass coyotl-test --read-only & rclone serve sftp /media --addr :2022 --user coyotl --pass coyotl-test --authorized-keys /keys/authorized_keys --read-only & rclone serve webdav /write --addr :8081 --user coyotl --pass coyotl-test & rclone serve sftp /write --addr :2023 --user coyotl --pass coyotl-test & /usr/sbin/vsftpd /etc/vsftpd.conf & /usr/sbin/vsftpd /etc/vsftpd-write.conf & /usr/sbin/vsftpd /etc/vsftpd-ftps.conf & /usr/sbin/vsftpd /etc/vsftpd-ftps-implicit.conf & /usr/sbin/vsftpd /etc/vsftpd-ftps-ca.conf & /usr/sbin/vsftpd /etc/vsftpd-ftps-write.conf & rclone serve webdav /media --addr :8443 --user coyotl --pass coyotl-test --read-only --cert /certs/self.pem --key /certs/self.key & /usr/sbin/vsftpd /etc/vsftpd-ftps-client.conf & rclone serve webdav /media --addr :8444 --read-only --cert /certs/self.pem --key /certs/self.key --client-ca /certs/client-ca.pem & nginx & wait"]

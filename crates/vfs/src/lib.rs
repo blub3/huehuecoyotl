@@ -1,7 +1,7 @@
 //! Sources: one small trait for every protocol (SPEC section 6).
 //!
 //! Nothing above this crate knows which protocol a file lives on. M1 ships the local backend;
-//! SMB, NFS, WebDAV, SFTP and FTP follow in M3 behind Cargo features.
+//! SMB, NFS, WebDAV, SFTP and FTP follow in M3 behind Cargo features, S3 in 3.1 (issue #199).
 
 pub mod archive;
 #[cfg(feature = "ftp")]
@@ -11,6 +11,8 @@ mod media;
 #[cfg(feature = "nfs")]
 mod nfs;
 pub mod remote;
+#[cfg(feature = "s3")]
+pub mod s3;
 #[cfg(feature = "smb")]
 mod smb;
 #[cfg(feature = "smb")]

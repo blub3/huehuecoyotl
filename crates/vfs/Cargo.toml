@@ -9,10 +9,13 @@ rust-version.workspace = true
 [features]
 # SFTP lives in crates/vfs-sftp (russh). It shares the workspace with smb through the patched
 # smb in third_party/smb (see the root Cargo.toml).
-default = ["smb", "nfs", "webdav", "ftp"]
+default = ["smb", "nfs", "webdav", "ftp", "s3"]
 smb = ["dep:smb"]
 nfs = ["dep:nfs-rs"]
 webdav = ["dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier", "dep:p12-keystore", "dep:pkcs8", "dep:quick-xml", "dep:percent-encoding", "dep:httpdate"]
+# Issue #199: S3-compatible storage on the same HTTP and TLS stack as WebDAV, signed with hmac and
+# sha2 (Signature V4, written small in s3.rs).
+s3 = ["dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier", "dep:p12-keystore", "dep:pkcs8", "dep:quick-xml", "dep:httpdate", "dep:percent-encoding"]
 ftp = ["dep:suppaftp", "dep:rustls", "dep:rustls-platform-verifier", "dep:p12-keystore", "dep:pkcs8"]
 
 [dependencies]
