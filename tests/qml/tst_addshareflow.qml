@@ -60,6 +60,7 @@ Item {
     Loader {
         id: loader
         anchors.fill: parent
+        focus: true
         sourceComponent: AddShareFlow {
             backend: stub
             onOpenExisting: (share, name) => root.events = root.events.concat(["existing " + share + " " + name])
@@ -159,6 +160,53 @@ Item {
             part("connect").clicked()
             tryCompare(flow, "step", 3)
             compare(stub.signIns[1].spec.share, "media")
+        }
+
+        // Issue #196: the standard port is shown, a typed one is kept, and clearing brings it back.
+        function typePort(text) {
+            const f = part("portField")
+            wait(20)  // the flow moves focus to the found servers once they arrive
+            f.forceActiveFocus()
+            tryVerify(() => f.activeFocus)
+            f.selectAll()
+            keyClick(Qt.Key_Backspace)
+            for (const c of text) keyClick(c)
+        }
+        function test_standardPort() {
+            compare(part("portField").text, "445", "SMB")
+            part("protocol_sftp").clicked()
+            compare(part("portField").text, "22")
+            part("protocol_nfs").clicked()
+            compare(part("portField").text, "2049")
+            part("protocol_webdav").clicked()
+            compare(part("portField").text, "80", "WebDAV without HTTPS")
+            part("tlsBox").checked = true
+            compare(part("portField").text, "443", "WebDAV with HTTPS")
+
+            typePort("8443")
+            part("protocol_ftp").clicked()
+            compare(part("portField").text, "8443", "a typed port is kept")
+            typePort("")
+            part("portField").editingFinished()
+            compare(part("portField").text, "21", "clearing brings back the standard port")
+
+            part("hostField").text = "files.example.org"
+            part("next").clicked()
+            compare(flow.step, 2)
+            compare(flow.port, 0, "the standard port is saved as standard")
+        }
+        function test_customAndInvalidPort() {
+            part("protocol_sftp").clicked()
+            part("hostField").text = "files.example.org"
+            typePort("70000")
+            part("next").clicked()
+            compare(flow.step, 1, "a port above 65535 is refused")
+            verify(part("portError").visible)
+            typePort("2222")
+            verify(!part("portError").visible, "typing clears the message")
+            part("next").clicked()
+            compare(flow.step, 2)
+            compare(flow.port, 2222)
         }
     }
 }

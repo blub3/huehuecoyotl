@@ -83,6 +83,24 @@ Item {
             tryVerify(() => ed.info !== null && part("type1") !== null)
         }
 
+        // Issue #196: a share saved with the standard port shows it; a port of its own is saved.
+        function test_port() {
+            compare(part("portField").text, "445", "standard SMB port shown")
+            part("test").clicked()
+            tryVerify(() => stub.calls.length === 1)
+            compare(stub.calls[0].spec.port, 0, "the standard port stays standard")
+
+            part("portField").text = "0"
+            part("test").clicked()
+            verify(part("status").text.indexOf("65535") >= 0, "an invalid port is refused")
+            compare(stub.calls.length, 1)
+
+            part("portField").text = "1445"
+            part("test").clicked()
+            tryVerify(() => stub.calls.length === 2)
+            compare(stub.calls[1].spec.port, 1445)
+        }
+
         function test_fillTestAndSave() {
             compare(part("hostField").text, "nas.local")
             compare(part("shareField").text, "media")

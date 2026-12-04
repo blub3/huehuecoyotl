@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import "SharePorts.js" as SharePorts
 
 // Issue #121: adding a network share in three steps.
 //  1 Server: the servers found on the network (a note on those already added), or a protocol
@@ -26,6 +27,8 @@ FocusScope {
     property string host: ""
     property int port: 0
     property bool tls: false
+    property bool portTyped: false  // issue #196: a port the user typed survives protocol changes
+    property string portError: ""
     property var servers: []
     property bool searching: false
     property var known: []          // Core.shares().shares
@@ -58,6 +61,11 @@ FocusScope {
         }
     }
     function password() { return protocol === "nfs" ? "" : passwordField.text }
+    // Issue #196: the port field shows the standard port of the protocol (and HTTPS for WebDAV).
+    function showStandardPort() {
+        if (!portTyped) portField.text = SharePorts.text(0, protocol, tlsBox.checked)
+    }
+    onProtocolChanged: showStandardPort()
     function knownName(id) {
         const s = known.find(k => k.id === id)
         return s ? s.name : ""
@@ -102,8 +110,10 @@ FocusScope {
     }
     function next() {
         if (hostField.text.trim() === "") { status = qsTr("Please enter a server name or address."); return }
+        const p = SharePorts.parse(portField.text, protocol, tlsBox.checked)
+        if (!p.valid) { portError = qsTr("Please enter a port from 1 to 65535."); portField.forceActiveFocus(); return }
         host = hostField.text.trim()
-        port = parseInt(portField.text) || 0
+        port = p.port
         tls = tlsBox.checked
         goTo(2)
     }
@@ -136,6 +146,7 @@ FocusScope {
     }
 
     Component.onCompleted: {
+        showStandardPort()
         if (!backend) return
         searching = true
         pending.discover = backend.discover()
@@ -318,23 +329,38 @@ FocusScope {
                 }
                 TextField {
                     id: portField
+                    objectName: "portField"
                     Layout.preferredWidth: 110
                     placeholderText: qsTr("Port")
                     Accessible.name: qsTr("Port")
+                    Accessible.description: flow.portError
                     inputMethodHints: Qt.ImhDigitsOnly
-                    validator: IntValidator { bottom: 1; top: 65535 }
+                    validator: RegularExpressionValidator { regularExpression: /[0-9]{0,5}/ }
                     KeyNavigation.left: hostField
                     KeyNavigation.up: protoRow
                     KeyNavigation.down: flow.protocol === "webdav" ? tlsBox : nextButton
+                    // Typing keeps the port; clearing the field brings back the standard one.
+                    onTextEdited: { flow.portTyped = text.trim() !== ""; flow.portError = "" }
+                    onEditingFinished: if (text.trim() === "") flow.showStandardPort()
                     onAccepted: flow.next()
                 }
             }
+            Label {
+                objectName: "portError"
+                visible: flow.portError !== ""
+                text: flow.portError
+                color: Theme.focus
+                Layout.alignment: Qt.AlignRight
+                Accessible.role: Accessible.StaticText
+            }
             CheckBox {
                 id: tlsBox
+                objectName: "tlsBox"
                 visible: flow.protocol === "webdav"
                 text: qsTr("Use HTTPS")
                 KeyNavigation.up: hostField
                 KeyNavigation.down: nextButton
+                onCheckedChanged: flow.showStandardPort()
                 contentItem: Label { text: tlsBox.text; color: Theme.text; leftPadding: tlsBox.indicator.width + 8; verticalAlignment: Text.AlignVCenter }
             }
             RowLayout {
