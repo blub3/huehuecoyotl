@@ -1,3 +1,4 @@
+mod archives;
 pub mod audiobooks;
 pub mod copy_tags;
 pub mod music;

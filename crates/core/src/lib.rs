@@ -5,6 +5,7 @@
 //! [`Event`] on the sink; change events carry ids, not payloads; every request can be
 //! cancelled; errors carry an [`ErrorKind`]; panics never escape a task.
 
+mod archives;
 mod books;
 mod books_matching;
 /// Issue #66: chapter navigation on a book's timeline, for the player (pure).
@@ -386,6 +387,8 @@ struct Inner {
     scanning: Mutex<HashSet<i64>>,
     /// Live connections of network sources, by source id.
     remotes: Mutex<HashMap<i64, Arc<dyn RemoteSource>>>,
+    /// Issue #205: each folder's source with its archives readable (`archives.rs`).
+    archive_layers: Mutex<HashMap<i64, Arc<huehuecoyotl_vfs::ArchiveLayer>>>,
     offline: Mutex<HashSet<i64>>,
     /// Issue #150: why the library's move is paused, while it is.
     library_move_error: Mutex<Option<String>>,
@@ -612,6 +615,7 @@ impl Core {
             changed: AtomicBool::new(false),
             scanning: Mutex::default(),
             remotes: Mutex::default(),
+            archive_layers: Mutex::default(),
             offline: Mutex::default(),
             library_move_error: Mutex::default(),
             read_only_sources: Mutex::default(),
@@ -630,7 +634,9 @@ impl Core {
             let inner = weak
                 .upgrade()
                 .ok_or_else(|| VfsError::Internal("core closed".into()))?;
-            huehuecoyotl_stream::block_on(inner.remote_source(id))
+            // Issue #205: through the folder's archive layer, so files inside archives play,
+            // also from folders on this computer.
+            huehuecoyotl_stream::block_on(inner.archive_source(id))
                 .map(|s| {
                     Arc::new(download::Prioritised::playback(s, inner.gate(id))) as Arc<dyn Source>
                 })
@@ -971,6 +977,7 @@ impl Drop for Core {
         tracing::info!("core shutting down");
         // Network connections close from tasks on this runtime; drop them while it runs.
         let _rt = self.rt.enter();
+        self.inner.archive_layers.lock().unwrap().clear();
         self.inner.remotes.lock().unwrap().clear();
         self.inner.probe.lock().unwrap().take();
     }
@@ -1107,7 +1114,9 @@ pub(crate) async fn prepare_item(
                 // The copy went missing: fall back to the network file.
                 Err(_) => network::prepare_remote(inner, f.source_id, &f.path, ticket_id).await,
             }
-        } else if f.kind == "local" {
+        } else if f.kind == "local"
+            && huehuecoyotl_vfs::archive::split_archive_path(&VPath::new(&f.path)).is_none()
+        {
             prepare_local(inner, &f.path, ticket_id).await
         } else {
             network::prepare_remote(inner, f.source_id, &f.path, ticket_id).await

@@ -16,7 +16,9 @@ Item {
         width: 900
         open: root.open
         info: ({ id: 3, name: "media on nas.local", protocol: "smb", url: "smb://nas.local/media", user: "me", online: true,
-                 folders: [{ sourceId: 7, name: "Movies", root: "/Movies", content: "video", files: 398, scanning: false, online: true },
+                 folders: [{ sourceId: 7, name: "Movies", root: "/Movies", content: "video", files: 398, scanning: false, online: true,
+                             archives: [{ path: "Show/Show.S01E01.rar", state: "incomplete", reason: "2 part(s) missing", missing: ["Show.S01E01.r01", "Show.S01E01.r02"] },
+                                        { path: "Old.zip", state: "damaged", reason: "a header's checksum is wrong", missing: [] }] },
                            { sourceId: 8, name: "Music", root: "/Music", content: "music", files: 426, scanning: true, online: true }] })
         onToggled: (on) => { root.open = on; root.events = root.events.concat([on ? "open" : "close"]) }
         onRescanRequested: (id) => root.events = root.events.concat(["rescan " + id])
@@ -42,6 +44,16 @@ Item {
             verify(part("folderLine0").text.indexOf("/Movies") === 0)
             verify(part("folderLine1").text.indexOf("scanning") > 0)
             verify(!part("editShare").visible, "editing comes with #122")
+        }
+
+        // Issue #205: archives that need attention are named on their folder's row.
+        function test_archivesNote() {
+            const note = part("archivesNote0").text
+            verify(part("archivesNote0").visible)
+            verify(note.indexOf("2 archive") === 0 && note.indexOf("need attention:") > 0, note)
+            verify(note.indexOf("Show.S01E01.rar (incomplete, missing Show.S01E01.r01, Show.S01E01.r02)") > 0, note)
+            verify(note.indexOf("Old.zip (damaged)") > 0, note)
+            verify(!part("archivesNote1").visible)
         }
 
         function test_keyboard() {

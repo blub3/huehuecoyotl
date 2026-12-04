@@ -166,7 +166,7 @@ async fn a_music_folder_becomes_artists_albums_and_tracks() {
     .unwrap();
     let video = huehuecoyotl_scanner::scan::scan_source(
         &lib,
-        &LocalSource,
+        &(std::sync::Arc::new(LocalSource) as std::sync::Arc<dyn huehuecoyotl_vfs::Source>),
         3,
         &VPath::new(d.path().join("video").to_string_lossy()),
     )

@@ -20,7 +20,8 @@ mod webdav;
 pub mod write;
 
 pub use archive::{
-    ArchiveEntry, ArchiveFormat, ArchiveOptions, ArchiveRole, ArchiveSource, archive_role,
+    ArchiveEntry, ArchiveFormat, ArchiveLayer, ArchiveOptions, ArchiveProblem, ArchiveRole,
+    ArchiveSource, archive_role,
 };
 pub use local::LocalSource;
 pub use media::{MediaKind, find_sidecar_subtitles, media_kind};

@@ -18,6 +18,7 @@
 //! `.rar` + `.r00` …) and encrypted (#203). 7z follows in #204.
 
 mod inflate;
+mod layer;
 mod parts;
 mod rar;
 mod tar;
@@ -30,8 +31,12 @@ use async_trait::async_trait;
 use bytes::Bytes;
 
 use self::inflate::{StreamAt, Window};
+pub use self::layer::{ARCHIVE_SEP, ArchiveLayer, archive_path, split_archive_path};
 use self::parts::Parts;
-pub use self::parts::{ArchiveFormat, ArchiveRole, ArchiveSet, archive_role, archive_set};
+pub use self::parts::{
+    ArchiveFormat, ArchiveRole, ArchiveSet, archive_role, archive_set, missing_parts,
+    next_part_name, set_files,
+};
 use crate::{Caps, Entry, Result, Source, VPath, VfsError};
 
 /// Readers kept per compressed entry: playback and the media probe may read one file at once.
@@ -44,6 +49,9 @@ pub struct ArchiveOptions {
     /// The password of an encrypted archive (RAR so far). Without it, encrypted entries are
     /// listed as locked, and an archive with encrypted headers answers `Auth`.
     pub password: Option<String>,
+    /// Read only the first part's headers where the format allows it (RAR): scan depth Quick
+    /// (issue #205). Files list with their full size, but reads past the first part fail.
+    pub first_part_only: bool,
 }
 
 impl Default for ArchiveOptions {
@@ -51,6 +59,35 @@ impl Default for ArchiveOptions {
         Self {
             buffer_bytes: 64 << 20,
             password: None,
+            first_part_only: false,
+        }
+    }
+}
+
+/// Why an archive cannot be read as a whole (issue #205), told from the error opening it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ArchiveProblem {
+    /// Parts are missing or shorter than the headers say.
+    Incomplete(String),
+    /// A header is broken.
+    Damaged(String),
+    /// Encrypted, and no password (or a wrong one) was given.
+    Locked(String),
+}
+
+impl ArchiveProblem {
+    /// The problem an error opening an archive stands for; `None` for errors of the source
+    /// (unreachable, a file that went away), which say nothing about the archive.
+    pub fn of(e: &VfsError) -> Option<Self> {
+        match e {
+            VfsError::NotFound(m) => m
+                .strip_prefix("parts of the archive: ")
+                .map(|m| Self::Incomplete(m.to_string())),
+            VfsError::Internal(m) => m
+                .strip_prefix("damaged archive: ")
+                .map(|m| Self::Damaged(m.to_string())),
+            VfsError::Auth(m) => Some(Self::Locked(m.clone())),
+            _ => None,
         }
     }
 }
@@ -60,6 +97,7 @@ impl std::fmt::Debug for ArchiveOptions {
         f.debug_struct("ArchiveOptions")
             .field("buffer_bytes", &self.buffer_bytes)
             .field("password", &self.password.as_ref().map(|_| "…"))
+            .field("first_part_only", &self.first_part_only)
             .finish()
     }
 }
@@ -153,7 +191,9 @@ impl ArchiveSource {
             ArchiveFormat::Zip => zip::read(&parts, set.spanned).await?,
             ArchiveFormat::Tar => tar::read(parts.clone(), false).await?,
             ArchiveFormat::TarGz => tar::read(parts.clone(), true).await?,
-            ArchiveFormat::Rar => rar::read(&parts, options.password.as_deref()).await?,
+            ArchiveFormat::Rar => {
+                rar::read(&parts, options.password.as_deref(), options.first_part_only).await?
+            }
         };
         let mut items = BTreeMap::new();
         let mut dirs = BTreeSet::from(["/".to_string()]);

@@ -169,10 +169,11 @@ impl Inner {
         source_id: i64,
         kind: &str,
     ) -> CResult<Arc<dyn Source>> {
+        // Issue #205: through the folder's archive layer, so files inside archives are read.
+        let src: Arc<dyn Source> = self.archive_source(source_id).await?;
         if kind == "local" {
-            return Ok(Arc::new(LocalSource));
+            return Ok(src);
         }
-        let src: Arc<dyn Source> = self.remote_source(source_id).await?;
         Ok(Arc::new(Prioritised::background(src, self.gate(source_id))))
     }
 }

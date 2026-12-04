@@ -1,8 +1,8 @@
 //! The ZIP central directory (APPNOTE 6.3.10), including ZIP64 and spanned sets.
 
-use super::parts::{Parts, damaged};
+use super::parts::{Parts, damaged, incomplete};
 use super::{Data, Item, clean_path};
-use crate::{Result, VfsError};
+use crate::Result;
 
 const EOCD: u32 = 0x0605_4b50;
 const ZIP64_LOCATOR: u32 = 0x0706_4b50;
@@ -122,9 +122,7 @@ pub(crate) async fn read(parts: &Parts, spanned: bool) -> Result<Vec<Item>> {
     if spanned && d.disk as usize + 1 != parts.count() {
         let have = parts.count() - 1;
         let want = d.disk as usize;
-        return Err(VfsError::NotFound(format!(
-            "parts of the archive: {have} of {want} .z parts found"
-        )));
+        return Err(incomplete(&format!("{have} of {want} .z parts found")));
     }
     let global = |disk: u32, off: u64| -> Result<u64> {
         Ok(if spanned {

@@ -585,6 +585,72 @@ async fn missing_and_compressed_parts() {
     ));
 }
 
+/// Issue #205: missing and short parts make the set Incomplete; Quick reads only the first.
+#[tokio::test]
+async fn incomplete_sets_and_the_first_part_only() {
+    let split = Opts {
+        encrypt: false,
+        headers: false,
+        per_part: 120_000,
+    };
+    for rar5 in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let names = if rar5 {
+            write_rar5(d.path(), "film", &files(), split)
+        } else {
+            write_rar4(d.path(), "film", &files(), split)
+        };
+        assert!(names.len() >= 3, "{names:?}");
+
+        // Quick: the first part's headers give every file that starts there, with its size.
+        let first = VPath::new(d.path().join(&names[0]).to_string_lossy());
+        let quick = ArchiveOptions {
+            first_part_only: true,
+            ..ArchiveOptions::default()
+        };
+        let src = ArchiveSource::open(Arc::new(LocalSource), &first, quick.clone())
+            .await
+            .unwrap();
+        let film = src
+            .entries()
+            .into_iter()
+            .find(|e| e.path.as_str() == "/Film (2019)/film.mkv")
+            .unwrap();
+        assert_eq!(film.size, 300_000);
+
+        // A part shorter than its headers say.
+        let mid = d.path().join(&names[1]);
+        let b = std::fs::read(&mid).unwrap();
+        std::fs::write(&mid, &b[..b.len() - 5000]).unwrap();
+        let e = open(d.path(), &names[0], None).await.err().unwrap();
+        assert_eq!(
+            ArchiveProblem::of(&e),
+            Some(ArchiveProblem::Incomplete(
+                "part 2 is shorter than its headers say".into()
+            )),
+            "rar5 {rar5}: {e}"
+        );
+        std::fs::write(&mid, &b).unwrap();
+
+        // The last part is missing: named by its number; Quick does not notice.
+        std::fs::remove_file(d.path().join(names.last().unwrap())).unwrap();
+        let e = open(d.path(), &names[0], None).await.err().unwrap();
+        assert_eq!(
+            ArchiveProblem::of(&e),
+            Some(ArchiveProblem::Incomplete(format!(
+                "part {} is missing",
+                names.len()
+            ))),
+            "rar5 {rar5}: {e}"
+        );
+        assert!(
+            ArchiveSource::open(Arc::new(LocalSource), &first, quick)
+                .await
+                .is_ok()
+        );
+    }
+}
+
 /// 7-Zip tests and extracts what the writer made; skipped where 7-Zip is not installed.
 #[test]
 fn written_archives_agree_with_7zip() {

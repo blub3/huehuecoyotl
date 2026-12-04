@@ -100,17 +100,25 @@ struct NewFolder {
 
 /// Every share with its folders and states, and the folders on this computer, as JSON for the
 /// Sources page: `shares: [{id, kind, name, protocol, host, share, user, url, online, folders:
-/// [{sourceId, name, root, url, content, files, lastScan, scanning, online}]}]`, `local: [folder]`.
+/// [{sourceId, name, root, url, content, files, lastScan, scanning, online, gone, archives}]}]`,
+/// `local: [folder]`. `archives` (issue #205): `[{path, state, reason, missing}]` of the
+/// archives that need attention, or null.
 pub(crate) async fn overview(inner: &Arc<Inner>) -> CResult<Value> {
-    let (list, libs, library, gone) = inner
+    let (list, libs, library, (gone, archives)) = inner
         .lib
         .read(|c| {
             let libs = catalog::libraries(c)?;
             let mut gone = std::collections::HashMap::new();
+            // Issue #205: archives that are incomplete, damaged or locked.
+            let mut archives = std::collections::HashMap::new();
             for l in &libs {
                 let g = huehuecoyotl_library::managed::gone_counts(c, l.id)?;
                 if g.0 > 0 {
                     gone.insert(l.id, g);
+                }
+                let a = huehuecoyotl_library::archives::attention(c, l.id)?;
+                if !a.is_empty() {
+                    archives.insert(l.id, a);
                 }
             }
             let own: std::collections::HashSet<i64> = libs
@@ -122,7 +130,12 @@ pub(crate) async fn overview(inner: &Arc<Inner>) -> CResult<Value> {
                 .collect();
             let place = huehuecoyotl_library::managed::place(c)?;
             let copies = huehuecoyotl_library::managed::copies(c)?;
-            Ok((shares::list(c)?, libs, (own, place, copies), gone))
+            Ok((
+                shares::list(c)?,
+                libs,
+                (own, place, copies),
+                (gone, archives),
+            ))
         })
         .await?;
     let (own, place, copies) = library;
@@ -135,6 +148,14 @@ pub(crate) async fn overview(inner: &Arc<Inner>) -> CResult<Value> {
                 "files": files, "lastScan": last, "scanning": scanning.contains(&id),
                 "online": !offline.contains(&id),
                 "gone": gone.get(&id).map(|g| json!({ "total": g.0, "kept": g.1, "left": g.2 })),
+                "archives": archives.get(&id).map(|list| {
+                    list.iter()
+                        .map(|a| json!({
+                            "path": a.path, "state": a.state.as_str(),
+                            "reason": a.reason, "missing": a.missing,
+                        }))
+                        .collect::<Vec<_>>()
+                }),
             })
         };
     let shares_json: Vec<Value> = list

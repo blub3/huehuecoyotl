@@ -19,7 +19,7 @@ use hmac::{Hmac, Mac};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
-use super::parts::{Parts, damaged};
+use super::parts::{Parts, damaged, incomplete};
 use super::zip::dos_time;
 use super::{Data, Item, clean_path};
 use crate::{Result, VfsError};
@@ -361,8 +361,14 @@ impl RarData {
     }
 }
 
-/// The entries of a RAR set (RAR 4 or 5, told by the first part's signature).
-pub(crate) async fn read(parts: &Parts, password: Option<&str>) -> Result<Vec<Item>> {
+/// The entries of a RAR set (RAR 4 or 5, told by the first part's signature). `first_only`
+/// reads the first part's headers only (scan depth Quick, issue #205): files then list with
+/// their full size, but reads past the first part fail.
+pub(crate) async fn read(
+    parts: &Parts,
+    password: Option<&str>,
+    first_only: bool,
+) -> Result<Vec<Item>> {
     let sig = parts.read(0, 8).await?;
     let mut keys = Keys::default();
     let mut c = Collect::default();
@@ -370,24 +376,47 @@ pub(crate) async fn read(parts: &Parts, password: Option<&str>) -> Result<Vec<It
     for v in 0..parts.count() {
         let start = parts.start_of(v)?;
         let end = parts.start_of(v + 1).unwrap_or_else(|_| parts.total());
+        let at = Span { v, start, end };
         last = if sig.starts_with(SIG5) {
-            rar5_volume(parts, start, end, password, &mut keys, &mut c).await?
+            rar5_volume(parts, at, password, &mut keys, &mut c).await?
         } else if sig.starts_with(SIG4) {
-            rar4_volume(parts, start, end, password, &mut keys, &mut c).await?
+            rar4_volume(parts, at, password, &mut keys, &mut c).await?
         } else {
             return Err(damaged("not a RAR archive"));
         };
-        if !last.more {
+        if !last.more || first_only {
             break;
         }
     }
-    if last.more {
-        return Err(VfsError::NotFound(format!(
-            "parts of the archive: part {} is missing",
+    // A set ends inside a file also where old RAR 4 parts have no end header to say so.
+    if !first_only && (last.more || c.open.is_some()) {
+        return Err(incomplete(&format!(
+            "part {} is missing",
             parts.count() + 1
         )));
     }
     Ok(c.finish())
+}
+
+/// One part's place in the stream: its number (from 0), start and end.
+#[derive(Clone, Copy)]
+struct Span {
+    v: usize,
+    start: u64,
+    end: u64,
+}
+
+impl Span {
+    /// A file's data in this part must end inside it.
+    fn holds(&self, data_end: u64) -> Result<()> {
+        if data_end > self.end {
+            return Err(incomplete(&format!(
+                "part {} is shorter than its headers say",
+                self.v + 1
+            )));
+        }
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------- RAR 5
@@ -472,8 +501,7 @@ fn crypt5(cur: &mut Cur, with_iv: bool) -> Result<CryptFields> {
 
 async fn rar5_volume(
     parts: &Parts,
-    start: u64,
-    end: u64,
+    span @ Span { start, end, .. }: Span,
     password: Option<&str>,
     keys: &mut Keys,
     c: &mut Collect,
@@ -496,6 +524,7 @@ async fn rar5_volume(
             .checked_sub(extra as usize)
             .ok_or_else(|| damaged("a header's extra area is too large"))?;
         let next = h.data + data;
+        span.holds(next)?;
         match kind {
             4 => {
                 // Archive encryption: every header after this one is encrypted.
@@ -645,8 +674,7 @@ fn rar4_name(raw: &[u8], unicode: bool) -> String {
 
 async fn rar4_volume(
     parts: &Parts,
-    start: u64,
-    end: u64,
+    span @ Span { start, end, .. }: Span,
     password: Option<&str>,
     keys: &mut Keys,
     c: &mut Collect,
@@ -765,6 +793,7 @@ async fn rar4_volume(
             }
             _ => {}
         }
+        span.holds(data_at + add)?;
         pos = data_at + add;
     }
     // Old RAR versions end a part without an end header.

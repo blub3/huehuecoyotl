@@ -588,7 +588,15 @@
         </translation>
     </message>
     <message numerus="yes">
-        <location filename="../qml/ShareCard.qml" line="114"/>
+        <location filename="../qml/ShareCard.qml" line="64"/>
+        <source>%n archive(s) need attention:</source>
+        <translation>
+            <numerusform>%n archive needs attention:</numerusform>
+            <numerusform>%n archives need attention:</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <location filename="../qml/ShareCard.qml" line="126"/>
         <source>%n folder(s)</source>
         <translation>
             <numerusform>%n folder</numerusform>
@@ -596,7 +604,7 @@
         </translation>
     </message>
     <message numerus="yes">
-        <location filename="../qml/ShareCard.qml" line="207"/>
+        <location filename="../qml/ShareCard.qml" line="219"/>
         <source>%n item(s) are no longer in this folder:</source>
         <translation>
             <numerusform>%n item is no longer in this folder:</numerusform>
@@ -604,7 +612,7 @@
         </translation>
     </message>
     <message numerus="yes">
-        <location filename="../qml/ShareCard.qml" line="208"/>
+        <location filename="../qml/ShareCard.qml" line="220"/>
         <source>%n in your library and stay,</source>
         <translation>
             <numerusform>%n is in your library and stays,</numerusform>
@@ -612,7 +620,7 @@
         </translation>
     </message>
     <message numerus="yes">
-        <location filename="../qml/ShareCard.qml" line="209"/>
+        <location filename="../qml/ShareCard.qml" line="221"/>
         <source>%n were only here and have left the app.</source>
         <translation>
             <numerusform>%n was only here and has left the app.</numerusform>
