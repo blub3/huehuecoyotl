@@ -43,7 +43,7 @@ fn name_of(raw: &[u8], utf8: bool) -> String {
 }
 
 /// Seconds since 1970 from an MS-DOS date and time (taken as UTC).
-fn dos_time(date: u16, time: u16) -> i64 {
+pub(crate) fn dos_time(date: u16, time: u16) -> i64 {
     let (y, m, d) = (
         1980 + i64::from(date >> 9),
         i64::from((date >> 5) & 15),

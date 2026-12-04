@@ -14,10 +14,12 @@
 //!   passwords come with issue #206) and unknown compression methods.
 //!
 //! Formats: ZIP and ZIP64, spanned (`.z01` … `.zip`) or cut into numbered pieces (`.zip.001`
-//! …); tar, `.tar.gz` and `.tgz`. RAR and 7z follow in #203 and #204.
+//! …); tar, `.tar.gz` and `.tgz`; RAR 4 and 5, stored entries only, split (`.part1.rar` …,
+//! `.rar` + `.r00` …) and encrypted (#203). 7z follows in #204.
 
 mod inflate;
 mod parts;
+mod rar;
 mod tar;
 mod zip;
 
@@ -35,17 +37,30 @@ use crate::{Caps, Entry, Result, Source, VPath, VfsError};
 /// Readers kept per compressed entry: playback and the media probe may read one file at once.
 const READERS_PER_ENTRY: usize = 2;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone)]
 pub struct ArchiveOptions {
     /// Decompressed output kept per reader of a compressed entry, for seeks back.
     pub buffer_bytes: usize,
+    /// The password of an encrypted archive (RAR so far). Without it, encrypted entries are
+    /// listed as locked, and an archive with encrypted headers answers `Auth`.
+    pub password: Option<String>,
 }
 
 impl Default for ArchiveOptions {
     fn default() -> Self {
         Self {
             buffer_bytes: 64 << 20,
+            password: None,
         }
+    }
+}
+
+impl std::fmt::Debug for ArchiveOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ArchiveOptions")
+            .field("buffer_bytes", &self.buffer_bytes)
+            .field("password", &self.password.as_ref().map(|_| "…"))
+            .finish()
     }
 }
 
@@ -62,6 +77,8 @@ pub(crate) enum Data {
     },
     /// At this offset of the decompressed `.tar.gz` stream.
     InStream(u64),
+    /// A stored RAR file: its pieces in the parts, maybe encrypted.
+    Rar(Arc<rar::RarData>),
     Locked,
     Unsupported(String),
 }
@@ -136,6 +153,7 @@ impl ArchiveSource {
             ArchiveFormat::Zip => zip::read(&parts, set.spanned).await?,
             ArchiveFormat::Tar => tar::read(parts.clone(), false).await?,
             ArchiveFormat::TarGz => tar::read(parts.clone(), true).await?,
+            ArchiveFormat::Rar => rar::read(&parts, options.password.as_deref()).await?,
         };
         let mut items = BTreeMap::new();
         let mut dirs = BTreeSet::from(["/".to_string()]);
@@ -330,6 +348,7 @@ impl Source for ArchiveSource {
                 };
                 self.read_compressed("", at, start + offset, len).await?
             }
+            Data::Rar(r) => r.read(&self.parts, offset, len).await?,
             Data::Locked => {
                 return Err(VfsError::Auth(format!(
                     "{path} is encrypted: a password is needed"
@@ -353,3 +372,6 @@ impl Source for ArchiveSource {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod rar_tests;
