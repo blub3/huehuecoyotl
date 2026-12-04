@@ -172,6 +172,7 @@ pub(crate) async fn overview(inner: &Arc<Inner>) -> CResult<Value> {
                     tls: false,
                     host_key: None,
                     key_file: None,
+                    ssh_cert: None,
                     client_cert: None,
                     client_key: None,
                     client_passphrase: String::new(),
@@ -211,6 +212,7 @@ pub(crate) async fn overview(inner: &Arc<Inner>) -> CResult<Value> {
                 "certFingerprint": cfg.cert_fingerprint,
                 "caFile": cfg.ca_file,
                 "keyFile": cfg.key_file,
+                "sshCert": cfg.ssh_cert,
                 "clientCert": cfg.client_cert,
                 "clientKey": cfg.client_key,
                 "token": cfg.token,
@@ -1000,6 +1002,38 @@ impl Core {
             Ok(overview_event(request_id, overview(&inner).await?))
         });
     }
+}
+
+/// Issue #200: the OpenSSH user certificate an SFTP key would log in with, chosen (`cert`) or
+/// found next to the key: `{path, keyId, principals, validAfter, validBefore, caFingerprint,
+/// problem}`, `{none: true}` when there is none, or `{refused: "certificateFile", detail}`.
+pub(crate) async fn ssh_certificate(args: &Value) -> CResult<Value> {
+    let field = |k: &str| {
+        args[k]
+            .as_str()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let (key, cert) = (field("key"), field("cert"));
+    let info = tokio::task::spawn_blocking(move || {
+        huehuecoyotl_vfs_sftp::describe_cert(key.as_deref(), cert.as_deref())
+    })
+    .await
+    .map_err(|e| CoreError::new(ErrorKind::Internal, e.to_string()))?;
+    Ok(match info {
+        Ok(Some(i)) => json!({
+            "path": i.path,
+            "keyId": i.key_id,
+            "principals": i.principals,
+            "validAfter": i.valid_after,
+            // "Forever" (u64::MAX) does not fit a JSON number the pages can read: 0.
+            "validBefore": if i.valid_before == u64::MAX { 0 } else { i.valid_before },
+            "caFingerprint": i.ca_fingerprint,
+            "problem": i.problem,
+        }),
+        Ok(None) => json!({ "none": true }),
+        Err(e) => json!({ "refused": "certificateFile", "detail": e.to_string() }),
+    })
 }
 
 /// Issue #198: what a client certificate file says (`{subject, issuer, notBefore, notAfter,

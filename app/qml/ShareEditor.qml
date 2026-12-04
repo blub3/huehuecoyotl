@@ -6,7 +6,7 @@ import "SharePorts.js" as SharePorts
 
 // Issue #122: edit a network share. Connection: server and port, share (or export path, or
 // base folder), user, the password ("Stored in the keystore", Change… to enter a new one), the
-// key file (SFTP), HTTPS (WebDAV) and FTPS (FTP: none, explicit or implicit, issue #197) with the
+// key file (SFTP, with its OpenSSH certificate, issue #200), HTTPS (WebDAV) and FTPS (FTP: none, explicit or implicit, issue #197) with the
 // trusted certificate (Forget) and a CA certificate file, under Security with the client certificate
 // (issue #198: its file, key file and passphrase, and who it was issued to and until when);
 // WebDAV signs in with a password or an access token. S3 (issue #199): the bucket and the base
@@ -44,7 +44,13 @@ FocusScope {
     // Issue #198: WebDAV with an access token; what the client certificate says.
     property bool token: false
     property var clientInfo: null
-    property var pending: ({ load: 0, edit: 0, action: 0, cert: 0 })
+    property var sshInfo: null          // issue #200: the SFTP key's OpenSSH certificate
+    property var pending: ({ load: 0, edit: 0, action: 0, cert: 0, ssh: 0 })
+    function describeSshCertificate() {
+        const key = keyField.text.trim()
+        if (protocol !== "sftp" || key === "" || !backend) { sshInfo = null; pending.ssh = 0; return }
+        pending.ssh = backend.libraryCall("sshCertificate", { key: key, cert: sshCertField.text.trim() })
+    }
 
     readonly property var folders: info ? info.folders : []
     readonly property string protocol: info ? info.protocol : ""
@@ -106,6 +112,9 @@ FocusScope {
         pathStyleBox.checked = !!info.pathStyle
         userField.text = info.user || ""
         keyField.text = info.keyFile || ""
+        sshCertField.text = info.sshCert || ""
+        sshInfo = null
+        describeSshCertificate()
         passwordField.text = ""
         changePassword = false
         token = !!info.token
@@ -127,6 +136,7 @@ FocusScope {
             cert_fingerprint: secure && certFingerprint !== "" ? certFingerprint : null,
             ca_file: secure && caField.text.trim() !== "" ? caField.text.trim() : null,
             key_file: protocol === "sftp" && keyField.text.trim() !== "" ? keyField.text.trim() : null,
+            ssh_cert: protocol === "sftp" && keyField.text.trim() !== "" && sshCertField.text.trim() !== "" ? sshCertField.text.trim() : null,
             client_cert: secure && clientCertField.text.trim() !== "" ? clientCertField.text.trim() : null,
             client_key: secure && clientKeyField.visible && clientKeyField.text.trim() !== "" ? clientKeyField.text.trim() : null,
             // Empty keeps the stored passphrase.
@@ -204,7 +214,7 @@ FocusScope {
         else if (protocol === "s3") pathStyleBox.forceActiveFocus()
         else if (protocol === "webdav") tlsBox.forceActiveFocus()
         else if (protocol === "ftp") focusAboveCertificate()
-        else if (protocol === "sftp") keyField.forceActiveFocus()
+        else if (protocol === "sftp") (sshCertField.visible ? sshCertField : keyField).forceActiveFocus()
         else (changePassword ? passwordField : changeButton).forceActiveFocus()
     }
     function lastSecurityField() { return clientPassField.visible ? clientPassField : clientKeyField.visible ? clientKeyField : clientCertField }
@@ -250,6 +260,8 @@ FocusScope {
                 editor.edited(detail)
             } else if (requestId === editor.pending.cert && kind === "clientCertificate") {
                 editor.clientInfo = detail
+            } else if (requestId === editor.pending.ssh && kind === "sshCertificate") {
+                editor.sshInfo = detail
             } else if (requestId === editor.pending.action) {
                 editor.busy = false
                 editor.load()
@@ -262,10 +274,13 @@ FocusScope {
         }
         function onRequestFailed(requestId, kind, message) {
             if (requestId === editor.pending.cert) { editor.clientInfo = { refused: "certificateFile", detail: message }; return }
+            if (requestId === editor.pending.ssh) { editor.sshInfo = { refused: "certificateFile", detail: message }; return }
             if (requestId !== editor.pending.edit && requestId !== editor.pending.action) return
             editor.busy = false
             editor.statusBad = true
-            editor.status = requestId === editor.pending.edit && kind === 1
+            // A key or certificate refused says why (issue #200); a password just that it was not.
+            const withKey = editor.protocol === "sftp" && keyField.text.trim() !== ""
+            editor.status = requestId === editor.pending.edit && kind === 1 && !withKey
                 ? (editor.protocol === "s3" ? qsTr("The access key ID or secret key was not accepted. The stored secret key stays.")
                                             : qsTr("The password or user name was not accepted. The stored password stays.")) : message
         }
@@ -452,12 +467,34 @@ FocusScope {
                 Label { visible: editor.protocol === "sftp"; text: qsTr("Key file (optional)"); color: Theme.text }
                 TextField {
                     id: keyField
+                    objectName: "keyField"
                     visible: editor.protocol === "sftp"
                     Layout.fillWidth: true
                     Accessible.name: qsTr("Key file")
                     inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                     KeyNavigation.up: editor.changePassword ? passwordField : changeButton
+                    KeyNavigation.down: sshCertField.visible ? sshCertField : testButton
+                    onEditingFinished: editor.describeSshCertificate()
+                }
+                // Issue #200: an OpenSSH user certificate for the key.
+                Label { visible: sshCertField.visible; text: qsTr("Certificate (optional)"); color: Theme.text }
+                TextField {
+                    id: sshCertField
+                    objectName: "sshCertField"
+                    visible: editor.protocol === "sftp" && keyField.text.trim() !== ""
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("The key's -cert.pub next to it is used by itself; or choose one")
+                    Accessible.name: qsTr("SSH certificate file")
+                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                    KeyNavigation.up: keyField
                     KeyNavigation.down: testButton
+                    onEditingFinished: editor.describeSshCertificate()
+                }
+                ClientCertificateInfo {
+                    objectName: "sshCertInfo"
+                    Layout.columnSpan: 2
+                    info: sshCertField.visible ? editor.sshInfo : null
+                    chosen: sshCertField.text.trim() !== ""
                 }
                 Item { visible: editor.overHttp; Layout.preferredWidth: 1 }
                 CheckBox {

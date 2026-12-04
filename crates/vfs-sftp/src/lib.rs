@@ -4,17 +4,21 @@
 //! Host keys: trust on first use. The first fingerprint is reported through
 //! [`RemoteSource::host_key`] and stored with the source; a different key later is refused.
 //!
-//! Login with a password, or with a private key file (`RemoteConfig::key_file`, OpenSSH format;
-//! Ed25519 and ECDSA, since RSA support is not built in) whose passphrase is the `password`.
+//! Login with a password, or with a private key file (`RemoteConfig::key_file`, OpenSSH format:
+//! Ed25519, ECDSA and RSA) whose passphrase is the `password`. RSA signs with `rsa-sha2-512` or
+//! `rsa-sha2-256`, never `ssh-rsa` (SHA-1). Issue #200: an OpenSSH user certificate for the key
+//! (`RemoteConfig::ssh_cert`, else `<key_file>-cert.pub` when there is one) is tried first, then
+//! the key alone, as OpenSSH does.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use russh::client;
-use russh::keys::HashAlg;
+use russh::keys::{Certificate, HashAlg, PrivateKey, PrivateKeyWithHashAlg};
 use russh_sftp::client::SftpSession;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::Mutex;
@@ -46,15 +50,19 @@ struct Conn {
     sftp: SftpSession,
 }
 
-/// Read a private key file; `~/` is the home folder. Errors name the problem, never the
-/// passphrase.
-fn load_key(file: &str, passphrase: &str) -> Result<russh::keys::PrivateKey> {
-    let path = match file.strip_prefix("~/") {
+/// A file the user named; `~/` is the home folder.
+fn expand(file: &str) -> PathBuf {
+    match file.strip_prefix("~/") {
         Some(rest) => std::env::home_dir()
             .map(|h| h.join(rest))
             .unwrap_or_else(|| file.into()),
         None => file.into(),
-    };
+    }
+}
+
+/// Read a private key file. Errors name the problem, never the passphrase.
+fn load_key(file: &str, passphrase: &str) -> Result<PrivateKey> {
+    let path = expand(file);
     let pass = (!passphrase.is_empty()).then_some(passphrase);
     russh::keys::load_secret_key(&path, pass).map_err(|e| match e {
         russh::keys::Error::KeyIsEncrypted => {
@@ -64,10 +72,239 @@ fn load_key(file: &str, passphrase: &str) -> Result<russh::keys::PrivateKey> {
             VfsError::NotFound(format!("the key file cannot be read: {e}"))
         }
         russh::keys::Error::UnsupportedKeyType { .. } => VfsError::Unsupported(
-            "this key type is not supported; use an Ed25519 or ECDSA key".into(),
+            "this key type is not supported; use an Ed25519, ECDSA or RSA key".into(),
         ),
         _ => VfsError::Auth("the key file could not be opened (wrong passphrase?)".into()),
     })
+}
+
+/// Issue #200: the certificate to log in with: the one chosen, else the one next to the key
+/// (`id_ed25519-cert.pub`) when it exists.
+pub fn cert_path(key_file: Option<&str>, chosen: Option<&str>) -> Option<PathBuf> {
+    if let Some(c) = chosen.map(str::trim).filter(|c| !c.is_empty()) {
+        return Some(expand(c));
+    }
+    let next = expand(&format!("{}-cert.pub", key_file?.trim()));
+    next.is_file().then_some(next)
+}
+
+fn load_cert(path: &std::path::Path) -> Result<Certificate> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| VfsError::NotFound(format!("the certificate cannot be read: {e}")))?;
+    let cert = Certificate::from_openssh(text.trim()).map_err(|_| {
+        VfsError::Unsupported("the file is not an OpenSSH certificate (…-cert.pub)".into())
+    })?;
+    if cert.cert_type() != russh::keys::ssh_key::certificate::CertType::User {
+        return Err(VfsError::Unsupported(
+            "this is a host certificate, not a user certificate".into(),
+        ));
+    }
+    Ok(cert)
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Why a certificate cannot be used now, if it cannot.
+fn validity_problem(cert: &Certificate) -> Option<String> {
+    let t = now();
+    if t >= cert.valid_before() {
+        Some(format!(
+            "the certificate expired on {}",
+            day(cert.valid_before())
+        ))
+    } else if t < cert.valid_after() {
+        Some(format!(
+            "the certificate is valid only from {}",
+            day(cert.valid_after())
+        ))
+    } else {
+        None
+    }
+}
+
+/// A date in UTC, `2026-12-04`.
+fn day(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    // Civil from days (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// What the pages show of an OpenSSH user certificate (issue #200).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SshCertInfo {
+    /// The file, chosen or found next to the key.
+    pub path: String,
+    pub key_id: String,
+    /// The user names it is valid for (none: any).
+    pub principals: Vec<String>,
+    /// Seconds since 1970 (`valid_before` is `u64::MAX` for "forever").
+    pub valid_after: u64,
+    pub valid_before: u64,
+    /// The SHA-256 fingerprint of the CA that signed it.
+    pub ca_fingerprint: String,
+    /// Why it cannot be used: expired, not yet valid, not for this key.
+    pub problem: Option<String>,
+}
+
+/// Describe the certificate a share would use: `None` when there is none.
+pub fn describe_cert(key_file: Option<&str>, chosen: Option<&str>) -> Result<Option<SshCertInfo>> {
+    let Some(path) = cert_path(key_file, chosen) else {
+        return Ok(None);
+    };
+    let cert = load_cert(&path)?;
+    let mut problem = validity_problem(&cert);
+    if problem.is_none()
+        && let Some(key) = key_file.map(str::trim).filter(|k| !k.is_empty())
+    {
+        // The public half is enough, and needs no passphrase.
+        let public = expand(&format!("{key}.pub"));
+        if let Ok(text) = std::fs::read_to_string(&public)
+            && let Ok(pk) = russh::keys::ssh_key::PublicKey::from_openssh(text.trim())
+            && pk.key_data() != cert.public_key()
+        {
+            problem = Some("the certificate is not for this key".into());
+        }
+    }
+    Ok(Some(SshCertInfo {
+        path: path.to_string_lossy().into_owned(),
+        key_id: cert.key_id().to_string(),
+        principals: cert.valid_principals().to_vec(),
+        valid_after: cert.valid_after(),
+        valid_before: cert.valid_before(),
+        ca_fingerprint: cert
+            .signature_key()
+            .fingerprint(HashAlg::Sha256)
+            .to_string(),
+        problem,
+    }))
+}
+
+/// Signs a certificate login with the key in hand. russh's own certificate login names an RSA
+/// certificate `ssh-rsa-cert-v01@openssh.com` (SHA-1), which OpenSSH 8.8 and later refuse; this
+/// signs with the SHA-2 hash it is asked for, so the login names `rsa-sha2-*-cert-v01`.
+struct KeySigner(Arc<PrivateKey>);
+
+/// Why the key in hand could not sign (or the session went away meanwhile).
+#[derive(Debug)]
+struct SignFailed(String);
+
+impl From<russh::SendError> for SignFailed {
+    fn from(_: russh::SendError) -> Self {
+        Self("the connection closed".into())
+    }
+}
+
+impl russh::Signer for KeySigner {
+    type Error = SignFailed;
+
+    fn auth_sign(
+        &mut self,
+        _key: &russh::keys::agent::AgentIdentity,
+        hash_alg: Option<HashAlg>,
+        mut data: Vec<u8>,
+    ) -> impl std::future::Future<Output = std::result::Result<Vec<u8>, Self::Error>> + Send {
+        use russh::keys::ssh_key::encoding::Encode;
+        use signature::Signer;
+        let sig: signature::Result<russh::keys::ssh_key::Signature> = match self.0.key_data() {
+            russh::keys::ssh_key::private::KeypairData::Rsa(rsa) => {
+                (rsa, hash_alg.or(Some(HashAlg::Sha512))).try_sign(&data)
+            }
+            other => other.try_sign(&data),
+        };
+        let signed = sig
+            .map_err(|e| SignFailed(format!("the key could not sign: {e}")))
+            .and_then(|sig| {
+                sig.encode_prefixed(&mut data)
+                    .map_err(|e| SignFailed(format!("the signature could not be encoded: {e}")))
+            })
+            .map(|()| data);
+        async move { signed }
+    }
+}
+
+/// Log in with a key: its certificate first when there is one, then the key alone.
+async fn key_login(
+    session: &mut client::Handle<Handler>,
+    cfg: &RemoteConfig,
+    file: &str,
+) -> Result<()> {
+    let key = Arc::new(load_key(file, &cfg.password)?);
+    let mut cert_problem = None;
+    if let Some(path) = cert_path(Some(file), cfg.ssh_cert.as_deref()) {
+        let cert = load_cert(&path)?;
+        if let Some(p) = validity_problem(&cert) {
+            cert_problem = Some(p);
+        } else if cert.public_key() != key.public_key().key_data() {
+            cert_problem = Some("the certificate is not for this key".to_string());
+        } else {
+            let auth = if key.algorithm().is_rsa() {
+                let hash = match session.best_supported_rsa_hash().await.map_err(err)? {
+                    Some(Some(h)) => h,
+                    _ => HashAlg::Sha512,
+                };
+                session
+                    .authenticate_certificate_with(
+                        &cfg.user,
+                        cert,
+                        Some(hash),
+                        &mut KeySigner(key.clone()),
+                    )
+                    .await
+                    .map_err(|SignFailed(why)| VfsError::Auth(why))?
+            } else {
+                session
+                    .authenticate_openssh_cert(&cfg.user, key.clone(), cert)
+                    .await
+                    .map_err(err)?
+            };
+            if auth.success() {
+                return Ok(());
+            }
+            cert_problem = Some("the server did not accept the certificate".to_string());
+        }
+    }
+    // RSA: SHA-512 or SHA-256 as the server offers them; a server that names only SHA-1 is
+    // refused. One that names none (no RFC 8308 extension) gets SHA-256, which every OpenSSH
+    // since 7.2 accepts.
+    let hash = if key.algorithm().is_rsa() {
+        match session.best_supported_rsa_hash().await.map_err(err)? {
+            Some(Some(h)) => Some(h),
+            Some(None) => {
+                return Err(VfsError::Unsupported(
+                    "the server signs RSA keys only with SHA-1 (ssh-rsa), which is not used; \
+                     use an Ed25519 or ECDSA key, or update the server"
+                        .into(),
+                ));
+            }
+            None => Some(HashAlg::Sha256),
+        }
+    } else {
+        None
+    };
+    let auth = session
+        .authenticate_publickey(&cfg.user, PrivateKeyWithHashAlg::new(key, hash))
+        .await
+        .map_err(err)?;
+    if auth.success() {
+        return Ok(());
+    }
+    Err(VfsError::Auth(match cert_problem {
+        Some(p) => format!("SFTP login with the key failed: {p}"),
+        None => "SFTP login with the key file failed".into(),
+    }))
 }
 
 /// Connect and check that the root can be listed (the SFTP counterpart of
@@ -115,28 +352,17 @@ impl SftpSource {
                 err(e)
             }
         })?;
-        let auth = match &self.cfg.key_file {
-            Some(file) => {
-                let key = load_key(file, &self.cfg.password)?;
-                session
-                    .authenticate_publickey(
-                        &self.cfg.user,
-                        russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), None),
-                    )
+        match &self.cfg.key_file {
+            Some(file) => key_login(&mut session, &self.cfg, file).await?,
+            None => {
+                let auth = session
+                    .authenticate_password(&self.cfg.user, &self.cfg.password)
                     .await
-                    .map_err(err)?
+                    .map_err(err)?;
+                if !auth.success() {
+                    return Err(VfsError::Auth("SFTP login failed".into()));
+                }
             }
-            None => session
-                .authenticate_password(&self.cfg.user, &self.cfg.password)
-                .await
-                .map_err(err)?,
-        };
-        if !auth.success() {
-            return Err(VfsError::Auth(if self.cfg.key_file.is_some() {
-                "SFTP login with the key file failed".into()
-            } else {
-                "SFTP login failed".into()
-            }));
         }
         let channel = session.channel_open_session().await.map_err(err)?;
         channel.request_subsystem(true, "sftp").await.map_err(err)?;

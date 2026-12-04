@@ -536,6 +536,11 @@ impl Core {
                     "clientCertificate",
                     crate::shares::client_certificate(&args).await?,
                 ),
+                // Issue #200: the OpenSSH certificate an SFTP key would log in with.
+                "sshCertificate" => (
+                    "sshCertificate",
+                    crate::shares::ssh_certificate(&args).await?,
+                ),
                 "removePreview" => {
                     let s = args["source"].as_i64().unwrap_or(0);
                     let (stay, leave) = inner

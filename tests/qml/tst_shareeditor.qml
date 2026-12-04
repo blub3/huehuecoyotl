@@ -25,15 +25,28 @@ Item {
         property var certCalls: []
         property bool s3: false     // issue #199: an S3 share with a base folder in its bucket
         property bool s3Refuses: false
+        property bool sftp: false   // issue #200: an SFTP share with a key and a chosen certificate
         function later(f) { Qt.callLater(f) }
         function libraryCall(action, args) {
             const id = ++next
             certCalls = certCalls.concat([args])
+            // Issue #200: a certificate next to "id_ed25519", an expired one chosen, none for others.
+            if (action === "sshCertificate") {
+                const info = /old/.test(args.cert) ? { path: args.cert, keyId: "old", principals: ["me"], validAfter: 1577836800, validBefore: 1577923200, problem: "the certificate expired on 2020-01-02" }
+                    : args.cert !== "" ? { path: args.cert, keyId: "me", principals: ["me"], validAfter: 1700000000, validBefore: 2000000000, problem: null }
+                    : /id_ed25519$/.test(args.key) ? { path: args.key + "-cert.pub", keyId: "me", principals: ["me", "admin"], validAfter: 1700000000, validBefore: 2000000000, problem: null }
+                    : { none: true }
+                later(() => stub.musicDetailReady(id, "sshCertificate", info))
+                return id
+            }
             later(() => stub.musicDetailReady(id, "clientCertificate",
                 { subject: "CN=me", issuer: "CN=Home CA", notBefore: 1700000000, notAfter: 2000000000, fingerprint: "11:22" }))
             return id
         }
         function overview() {
+            if (sftp) return { shares: [{ id: 3, name: "srv on nas.local", protocol: "sftp", host: "nas.local", port: null, share: "/srv", user: "me", tls: false,
+                keyFile: "/home/me/.ssh/id_ed25519", sshCert: "/home/me/me-cert.pub", certFingerprint: null, caFile: null, clientCert: null, clientKey: null, token: false,
+                folders: [{ sourceId: 7, name: "Movies", root: "/Movies", content: "video", files: 1, scanning: false }] }], local: [] }
             if (s3) return { shares: [{ id: 3, name: "media on storage.local", protocol: "s3", host: "storage.local", port: 9000, share: "media/Movies", user: "AKID", tls: false,
                 region: "eu-1", pathStyle: true, certFingerprint: null, caFile: null, keyFile: null, clientCert: null, clientKey: null, token: false,
                 folders: [{ sourceId: 7, name: "Alien", root: "/Alien", content: "video", files: 1, scanning: false }] }], local: [] }
@@ -53,6 +66,7 @@ Item {
             const id = ++next
             calls = calls.concat([{ what: "edit", share: share, spec: spec, password: password, save: save }])
             if (s3Refuses) { later(() => stub.requestFailed(id, 1, "the secret key does not match")); return id }
+            if (/old/.test(spec.ssh_cert || "")) { later(() => stub.requestFailed(id, 1, "SFTP login with the key failed: the certificate expired on 2020-01-02")); return id }
             let d = { ok: missing.length === 0, missing: missing, joins: null, saved: save && missing.length === 0, hostKey: "" }
             if (spec.token && password !== "tok")
                 d = { ok: false, missing: [], joins: null, saved: false, refused: "token", detail: "HTTP 401" }
@@ -112,6 +126,7 @@ Item {
             stub.dav = false
             stub.s3 = false
             stub.s3Refuses = false
+            stub.sftp = false
             stub.certCalls = []
             root.events = []
             loader.active = false
@@ -201,6 +216,26 @@ Item {
             part("passwordField").text = "wrong"
             part("save").clicked()
             tryVerify(() => part("status").text.indexOf("The stored secret key stays") >= 0)
+        }
+        // Issue #200: an SFTP share's chosen certificate, shown; an expired one says why it failed.
+        function test_sftpCertificate() {
+            stub.sftp = true
+            loader.active = false
+            loader.active = true
+            ed = loader.item
+            tryVerify(() => ed.info !== null && ed.info.protocol === "sftp")
+            compare(part("sshCertField").text, "/home/me/me-cert.pub")
+            tryVerify(() => part("sshCertInfo").text.indexOf("Certificate for me, valid until") >= 0)
+            verify(part("sshCertInfo").text.indexOf("Found next to") < 0, "a chosen one is not 'found'")
+            part("test").clicked()
+            tryVerify(() => stub.calls.length === 1)
+            compare(stub.calls[0].spec.ssh_cert, "/home/me/me-cert.pub")
+            compare(stub.calls[0].spec.key_file, "/home/me/.ssh/id_ed25519")
+            part("sshCertField").text = "/home/me/old-cert.pub"
+            part("test").clicked()
+            tryVerify(() => part("status").text.indexOf("expired on 2020-01-02") >= 0)
+            part("sshCertField").text = ""
+            compare(ed.spec().ssh_cert, null)
         }
         function test_ftpsCertificate() {
             stub.ftps = true

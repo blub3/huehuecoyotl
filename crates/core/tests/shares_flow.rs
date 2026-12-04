@@ -742,3 +742,75 @@ fn s3_share() {
     let text = std::fs::read_to_string(&out).unwrap();
     assert!(!text.contains("coyotl-secret"));
 }
+
+/// Issue #200: SFTP with an OpenSSH user certificate through the core, against a server that
+/// accepts nothing else: the certificate next to the key described and used, a chosen one kept
+/// with the share, an expired one said clearly; and an RSA key.
+#[test]
+fn sftp_certificates_and_rsa() {
+    let _serial = serial();
+    if std::env::var_os("COYOTL_TEST_SERVERS").is_none() {
+        eprintln!("skipped: set COYOTL_TEST_SERVERS=1 with tests/servers running");
+        return;
+    }
+    let keys =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/servers/keys");
+    let path = |n: &str| keys.join(n).to_string_lossy().into_owned();
+    let d = tempfile::tempdir().unwrap();
+    let (core, rx) = open(&d.path().join("data"));
+    let detail = |e: Event| match e {
+        Event::MusicDetail { json, .. } => serde_json::from_str::<Value>(&json).unwrap(),
+        e => panic!("{e:?}"),
+    };
+
+    // Described: found next to the key, with its principals and validity.
+    let args = serde_json::json!({ "key": path("id_ed25519") });
+    core.library_call(1, "sshCertificate", &args.to_string());
+    let v = detail(answer(&rx, 1));
+    assert_eq!(v["principals"], serde_json::json!(["coyotl"]), "{v}");
+    assert_eq!(v["keyId"], "coyotl-test");
+    assert!(v["path"].as_str().unwrap().ends_with("id_ed25519-cert.pub"));
+    assert!(v["problem"].is_null());
+    let args = serde_json::json!({ "key": path("id_ed25519_pass") });
+    core.library_call(2, "sshCertificate", &args.to_string());
+    assert_eq!(detail(answer(&rx, 2))["none"], true);
+    let args = serde_json::json!({ "key": path("id_ed25519_old") });
+    core.library_call(3, "sshCertificate", &args.to_string());
+    let v = detail(answer(&rx, 3));
+    assert!(v["problem"].as_str().unwrap().contains("expired"), "{v}");
+
+    // Signing in: an expired certificate is an error that says so; a valid one works.
+    let spec = |key: &str, cert: Option<&str>| {
+        serde_json::json!({
+            "protocol": "sftp", "host": "172.29.0.12", "port": 2024, "share": "/media",
+            "user": "coyotl", "key_file": path(key), "ssh_cert": cert.map(path),
+        })
+    };
+    core.share_sign_in(4, &spec("id_ed25519_old", None).to_string(), "");
+    match answer(&rx, 4) {
+        Event::Error { message, .. } => assert!(message.contains("expired"), "{message}"),
+        e => panic!("{e:?}"),
+    }
+    let chosen = spec("id_ed25519", Some("id_ed25519-cert.pub"));
+    core.share_sign_in(5, &chosen.to_string(), "");
+    let v = detail(answer(&rx, 5));
+    assert_eq!(v["connected"], true, "{v}");
+    core.share_create(
+        6,
+        &chosen.to_string(),
+        "",
+        r#"[{"path":"/Movies","content":"video"}]"#,
+    );
+    let v = detail(answer(&rx, 6));
+    assert_eq!(
+        v["shares"][0]["sshCert"],
+        path("id_ed25519-cert.pub"),
+        "{v}"
+    );
+
+    // An RSA key on a server that takes keys.
+    let mut rsa = spec("id_rsa", None);
+    rsa["port"] = 2025.into();
+    core.share_sign_in(7, &rsa.to_string(), "");
+    assert_eq!(detail(answer(&rx, 7))["connected"], true);
+}

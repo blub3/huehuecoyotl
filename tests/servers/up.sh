@@ -20,7 +20,19 @@ PY
 mkdir -p keys
 [ -f keys/id_ed25519 ] || ssh-keygen -q -t ed25519 -N '' -C coyotl-test -f keys/id_ed25519
 [ -f keys/id_ed25519_pass ] || ssh-keygen -q -t ed25519 -N 'coyotl-key' -C coyotl-test-pass -f keys/id_ed25519_pass
-cat keys/id_ed25519.pub keys/id_ed25519_pass.pub > keys/authorized_keys
+# Issue #200: an RSA key; a user CA that signs certificates for the user coyotl: for the
+# Ed25519 key (next to it, so it is found), for the RSA key, and an expired one for a key of its
+# own.
+[ -f keys/id_rsa ] || ssh-keygen -q -t rsa -b 3072 -N '' -C coyotl-test-rsa -f keys/id_rsa
+cp keys/id_rsa.pub keys/authorized_keys_rsa
+if [ ! -f keys/user_ca ]; then
+  ssh-keygen -q -t ed25519 -N '' -C coyotl-user-ca -f keys/user_ca
+  ssh-keygen -q -t ed25519 -N '' -C coyotl-test-old -f keys/id_ed25519_old
+  ssh-keygen -q -s keys/user_ca -I coyotl-test -n coyotl -V -1d:+520w keys/id_ed25519.pub
+  ssh-keygen -q -s keys/user_ca -I coyotl-test-rsa -n coyotl -V -1d:+520w keys/id_rsa.pub
+  ssh-keygen -q -s keys/user_ca -I coyotl-test-old -n coyotl -V 20200101:20200102 keys/id_ed25519_old.pub
+fi
+cat keys/id_ed25519.pub keys/id_ed25519_pass.pub keys/id_rsa.pub > keys/authorized_keys
 # Issue #197: throwaway TLS certificates for FTPS and WebDAV over HTTPS, made fresh on each
 # machine and never committed: a self-signed one, another self-signed one (a "changed"
 # certificate), and a test CA with a server certificate it signed.
@@ -67,10 +79,10 @@ fi
 mkdir -p writable && chmod 0777 writable
 docker compose up -d --build --wait 2>/dev/null || docker compose up -d --build
 # Wait until every service accepts connections (CI starts the tests right after this).
-for hp in 172.29.0.10:445 172.29.0.11:2049 172.29.0.12:8080 172.29.0.12:21 172.29.0.12:2022 172.29.0.12:8081 172.29.0.12:2023 172.29.0.12:2121 172.29.0.12:2190 172.29.0.12:990 172.29.0.12:2191 172.29.0.12:2192 172.29.0.12:8443 172.29.0.12:2193 172.29.0.12:8444 172.29.0.12:8082 172.29.0.12:9002 172.29.0.13:9000 172.29.0.13:9001 172.29.0.13:9443; do
+for hp in 172.29.0.10:445 172.29.0.11:2049 172.29.0.12:8080 172.29.0.12:21 172.29.0.12:2022 172.29.0.12:8081 172.29.0.12:2023 172.29.0.12:2024 172.29.0.12:2025 172.29.0.12:2121 172.29.0.12:2190 172.29.0.12:990 172.29.0.12:2191 172.29.0.12:2192 172.29.0.12:8443 172.29.0.12:2193 172.29.0.12:8444 172.29.0.12:8082 172.29.0.12:9002 172.29.0.13:9000 172.29.0.13:9001 172.29.0.13:9443; do
   for _ in $(seq 60); do
     (exec 3<>"/dev/tcp/${hp%:*}/${hp#*:}") 2>/dev/null && break
     sleep 1
   done
 done
-echo "test servers: smb://172.29.0.10/media nfs://172.29.0.11/media webdav http://172.29.0.12:8080 sftp :2022 ftp :21, ftps :2190 (implicit :990, CA :2191), webdav https :8443, mutual TLS ftps :2193 webdav :8444, webdav token :8082, s3 http://172.29.0.13:9000 (writable :9001, https :9443, read-only key 172.29.0.12:9002)"
+echo "test servers: smb://172.29.0.10/media nfs://172.29.0.11/media webdav http://172.29.0.12:8080 sftp :2022 (OpenSSH certificates :2024, RSA :2025) ftp :21, ftps :2190 (implicit :990, CA :2191), webdav https :8443, mutual TLS ftps :2193 webdav :8444, webdav token :8082, s3 http://172.29.0.13:9000 (writable :9001, https :9443, read-only key 172.29.0.12:9002)"

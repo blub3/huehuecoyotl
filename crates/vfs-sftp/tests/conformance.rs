@@ -1,5 +1,6 @@
 //! SFTP against the rclone test server (tests/servers): listing, ranged and sequential reads,
-//! wrong password, trust-on-first-use host key.
+//! wrong password, trust-on-first-use host key; RSA keys and OpenSSH user certificates against
+//! OpenSSH (issue #200).
 //! `COYOTL_TEST_SERVERS=1 cargo test --manifest-path crates/vfs-sftp/Cargo.toml`
 use huehuecoyotl_vfs::{Protocol, RemoteConfig, RemoteSource, Source, VPath, VfsError};
 use huehuecoyotl_vfs_sftp::SftpSource;
@@ -17,6 +18,7 @@ fn cfg() -> RemoteConfig {
         tls: false,
         host_key: None,
         key_file: None,
+        ssh_cert: None,
         client_cert: None,
         client_key: None,
         client_passphrase: String::new(),
@@ -159,6 +161,104 @@ async fn sftp_key_login() {
             "passphrase leaked: {e}"
         );
     }
+}
+
+/// Issue #200: RSA keys (signed with SHA-2) against OpenSSH and rclone; OpenSSH user
+/// certificates against a server that accepts nothing else: found next to the key, chosen by
+/// hand, expired, and not for the key. A key with a certificate next to it still logs in where
+/// only the key is known (rclone).
+#[tokio::test(flavor = "multi_thread")]
+async fn sftp_rsa_and_certificates() {
+    if std::env::var_os("COYOTL_TEST_SERVERS").is_none() {
+        return;
+    }
+    let login = |port: u16, file: &str, cert: Option<&str>| {
+        let mut c = cfg();
+        c.port = Some(port);
+        c.key_file = Some(key(file));
+        c.ssh_cert = cert.map(key);
+        c.password = String::new();
+        if port != 2022 {
+            c.share = "/media".into(); // OpenSSH serves the whole file system
+        }
+        SftpSource::new(c)
+    };
+    let root = VPath::new("/");
+    let names = |l: Vec<huehuecoyotl_vfs::Entry>| l.into_iter().map(|e| e.name).collect::<Vec<_>>();
+
+    // RSA: OpenSSH (which refuses SHA-1 signatures) and rclone.
+    let l = login(2025, "id_rsa", None).list(&root).await;
+    assert!(names(l.expect("RSA key on OpenSSH")).contains(&"Movies".to_string()));
+    login(2022, "id_rsa", None)
+        .list(&root)
+        .await
+        .expect("RSA key on rclone");
+    // The Ed25519 key's certificate lies next to it; rclone knows only the key.
+    login(2022, "id_ed25519", None)
+        .list(&root)
+        .await
+        .expect("key with a certificate on a server that takes the key");
+
+    // Certificates only: found next to the key, or chosen.
+    login(2024, "id_ed25519", None)
+        .list(&root)
+        .await
+        .expect("the certificate next to the key");
+    login(2024, "id_ed25519", Some("id_ed25519-cert.pub"))
+        .list(&root)
+        .await
+        .expect("a chosen certificate");
+    login(2024, "id_rsa", None)
+        .list(&root)
+        .await
+        .expect("an RSA key's certificate");
+    // Without a certificate the key alone is refused.
+    let e = login(2024, "id_ed25519_pass", None).list(&root).await;
+    assert!(e.is_err());
+    // Expired, and not for this key: said clearly.
+    let e = login(2024, "id_ed25519_old", None)
+        .list(&root)
+        .await
+        .unwrap_err();
+    assert!(matches!(e, VfsError::Auth(_)), "{e:?}");
+    assert!(e.to_string().contains("expired on 2020-01-0"), "{e}");
+    let mut c = cfg();
+    c.port = Some(2024);
+    c.key_file = Some(key("id_ed25519_pass"));
+    c.password = "coyotl-key".into();
+    c.ssh_cert = Some(key("id_ed25519-cert.pub"));
+    let e = SftpSource::new(c).list(&root).await.unwrap_err();
+    assert!(e.to_string().contains("not for this key"), "{e}");
+
+    // What the pages show of it.
+    let info = huehuecoyotl_vfs_sftp::describe_cert(Some(&key("id_ed25519")), None)
+        .unwrap()
+        .expect("found next to the key");
+    assert!(info.path.ends_with("id_ed25519-cert.pub"));
+    assert_eq!(info.key_id, "coyotl-test");
+    assert_eq!(info.principals, ["coyotl"]);
+    assert!(info.valid_before > info.valid_after && info.problem.is_none());
+    assert!(info.ca_fingerprint.starts_with("SHA256:"));
+    let old = huehuecoyotl_vfs_sftp::describe_cert(Some(&key("id_ed25519_old")), None)
+        .unwrap()
+        .unwrap();
+    assert!(old.problem.unwrap().contains("expired"));
+    let other = huehuecoyotl_vfs_sftp::describe_cert(
+        Some(&key("id_ed25519_pass")),
+        Some(&key("id_ed25519-cert.pub")),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        other.problem.as_deref(),
+        Some("the certificate is not for this key")
+    );
+    assert!(
+        huehuecoyotl_vfs_sftp::describe_cert(Some(&key("id_ed25519_pass")), None)
+            .unwrap()
+            .is_none()
+    );
+    assert!(huehuecoyotl_vfs_sftp::describe_cert(None, Some(&key("id_ed25519.pub"))).is_err());
 }
 
 async fn chunks(parts: Vec<huehuecoyotl_vfs::Result<bytes::Bytes>>) -> huehuecoyotl_vfs::Chunks {

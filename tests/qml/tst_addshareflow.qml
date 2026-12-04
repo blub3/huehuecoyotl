@@ -26,6 +26,15 @@ Item {
         function libraryCall(action, args) {
             const id = ++next
             certCalls = certCalls.concat([args])
+            // Issue #200: a certificate next to "id_ed25519", an expired one chosen, none for others.
+            if (action === "sshCertificate") {
+                const info = /old/.test(args.cert) ? { path: args.cert, keyId: "old", principals: ["me"], validAfter: 1577836800, validBefore: 1577923200, problem: "the certificate expired on 2020-01-02" }
+                    : args.cert !== "" ? { path: args.cert, keyId: "me", principals: ["me"], validAfter: 1700000000, validBefore: 2000000000, problem: null }
+                    : /id_ed25519$/.test(args.key) ? { path: args.key + "-cert.pub", keyId: "me", principals: ["me", "admin"], validAfter: 1700000000, validBefore: 2000000000, problem: null }
+                    : { none: true }
+                later(() => stub.musicDetailReady(id, "sshCertificate", info))
+                return id
+            }
             const info = /\.p12$/.test(args.cert) && args.passphrase !== "pw"
                 ? { refused: args.passphrase === "" ? "passphraseNeeded" : "passphraseWrong", detail: "" }
                 : { subject: "CN=me", issuer: "CN=Home CA", notBefore: 1700000000, notAfter: 2000000000, fingerprint: "11:22" }
@@ -362,6 +371,36 @@ Item {
             part("protocol_webdav").clicked()
             verify(!part("tlsBox").checked, "WebDAV starts on plain HTTP")
             compare(flow.spec().region, null)
+        }
+        // Issue #200: an SFTP key's OpenSSH certificate, found next to it or chosen, and shown.
+        function test_sftpCertificate() {
+            part("protocol_sftp").clicked()
+            part("hostField").text = "nas.local"
+            part("next").clicked()
+            verify(!part("sshCertField").visible, "a certificate goes with a key")
+            part("userField").text = "me"
+            part("keyField").text = "/home/me/.ssh/id_ed25519"
+            part("keyField").editingFinished()
+            verify(part("sshCertField").visible)
+            tryVerify(() => part("sshCertInfo").visible)
+            const info = part("sshCertInfo").text
+            verify(info.indexOf("Found next to the key: /home/me/.ssh/id_ed25519-cert.pub") >= 0, info)
+            verify(info.indexOf("Certificate for me, admin, valid until") >= 0, info)
+            compare(flow.spec().ssh_cert, null, "the one next to the key is found again on each login")
+            part("sshCertField").text = "/home/me/old-cert.pub"
+            part("sshCertField").editingFinished()
+            tryVerify(() => part("sshCertInfo").text.indexOf("expired on 2020-01-02") >= 0)
+            compare(part("sshCertInfo").color, Theme.danger)
+            compare(flow.spec().ssh_cert, "/home/me/old-cert.pub")
+            part("keyField").text = "/home/me/.ssh/id_other"
+            part("sshCertField").text = ""
+            part("keyField").editingFinished()
+            tryVerify(() => !part("sshCertInfo").visible, 1000, "no certificate: nothing shown")
+            part("connect").clicked()
+            tryVerify(() => stub.signIns.length === 1)
+            compare(stub.signIns[0].spec.key_file, "/home/me/.ssh/id_other")
+            tryCompare(flow, "step", 3)
+            wait(20)  // the Folders step takes the focus
         }
         function test_customAndInvalidPort() {
             part("protocol_sftp").clicked()

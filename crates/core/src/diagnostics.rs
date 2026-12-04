@@ -305,6 +305,7 @@ impl crate::Core {
                 ("client_key", "file"),
                 ("ca_file", "file"),
                 ("key_file", "file"),
+                ("ssh_cert", "file"),
             ] {
                 if let Some(v) = cfg.get(field).and_then(|v| v.as_str())
                     && !v.is_empty()
