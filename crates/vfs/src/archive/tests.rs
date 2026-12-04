@@ -186,6 +186,7 @@ async fn open(first: &VPath, buffer: usize) -> Result<ArchiveSource> {
         first,
         ArchiveOptions {
             buffer_bytes: buffer,
+            ..ArchiveOptions::default()
         },
     )
     .await
