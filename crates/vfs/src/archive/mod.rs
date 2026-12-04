@@ -12,15 +12,19 @@
 //!   beginning of the entry (or of the gzip stream).
 //! - Entries that cannot be read yet stay listed, with the reason: encrypted ones (the
 //!   passwords come with issue #206) and unknown compression methods.
+//! - **7z blocks** that are not stored are decoded from the block's start by `sevenz-rust2` on
+//!   a thread of their own; the same window serves seeks back within it.
 //!
 //! Formats: ZIP and ZIP64, spanned (`.z01` … `.zip`) or cut into numbered pieces (`.zip.001`
 //! …); tar, `.tar.gz` and `.tgz`; RAR 4 and 5, stored entries only, split (`.part1.rar` …,
-//! `.rar` + `.r00` …) and encrypted (#203). 7z follows in #204.
+//! `.rar` + `.r00` …) and encrypted (#203); 7z, also cut into `.7z.001` …, with copy, LZMA and
+//! LZMA2, solid blocks and AES-256 (#204).
 
 mod inflate;
 mod layer;
 mod parts;
 mod rar;
+mod seven;
 mod tar;
 mod zip;
 
@@ -117,6 +121,13 @@ pub(crate) enum Data {
     InStream(u64),
     /// A stored RAR file: its pieces in the parts, maybe encrypted.
     Rar(Arc<rar::RarData>),
+    /// A file in a 7z block that is decoded (compressed or encrypted): `start` in the block's
+    /// output.
+    Seven {
+        set: Arc<seven::Set>,
+        block: usize,
+        start: u64,
+    },
     Locked,
     Unsupported(String),
 }
@@ -191,6 +202,7 @@ impl ArchiveSource {
             ArchiveFormat::Zip => zip::read(&parts, set.spanned).await?,
             ArchiveFormat::Tar => tar::read(parts.clone(), false).await?,
             ArchiveFormat::TarGz => tar::read(parts.clone(), true).await?,
+            ArchiveFormat::SevenZ => seven::read(&parts, options.password.as_deref()).await?,
             ArchiveFormat::Rar => {
                 rar::read(&parts, options.password.as_deref(), options.first_part_only).await?
             }
@@ -271,7 +283,7 @@ impl ArchiveSource {
     async fn read_compressed(
         &self,
         key: &str,
-        at: StreamAt,
+        make: impl FnOnce() -> Window,
         off: u64,
         len: usize,
     ) -> Result<Vec<u8>> {
@@ -287,7 +299,7 @@ impl ArchiveSource {
                 .map(|(i, _)| i);
             match best {
                 Some(i) => list.swap_remove(i),
-                None => Window::new(self.parts.clone(), at),
+                None => make(),
             }
         };
         let r = w.read(off, len, self.options.buffer_bytes).await;
@@ -377,7 +389,9 @@ impl Source for ArchiveSource {
                         len: Some(*csize),
                         gzip: false,
                     };
-                    self.read_compressed(&it.path, at, offset, len).await?
+                    let parts = self.parts.clone();
+                    self.read_compressed(&it.path, || Window::new(parts, at), offset, len)
+                        .await?
                 }
             }
             Data::InStream(start) => {
@@ -386,7 +400,14 @@ impl Source for ArchiveSource {
                     len: None,
                     gzip: true,
                 };
-                self.read_compressed("", at, start + offset, len).await?
+                let parts = self.parts.clone();
+                self.read_compressed("", || Window::new(parts, at), start + offset, len)
+                    .await?
+            }
+            Data::Seven { set, block, start } => {
+                let make = || Window::seven(seven::BlockStream::new(set.clone(), *block));
+                self.read_compressed(&format!("7z:{block}"), make, start + offset, len)
+                    .await?
             }
             Data::Rar(r) => r.read(&self.parts, offset, len).await?,
             Data::Locked => {
@@ -415,3 +436,6 @@ mod tests;
 
 #[cfg(test)]
 mod rar_tests;
+
+#[cfg(test)]
+mod seven_tests;

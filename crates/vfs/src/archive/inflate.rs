@@ -158,8 +158,24 @@ impl Inflater {
 }
 
 /// Decompressed output from `start` on, kept within `cap` bytes.
+/// Where a window's output comes from.
+enum Feed {
+    Inflate(Box<Inflater>),
+    /// A 7z block decoded on its own thread (issue #204).
+    Seven(super::seven::BlockStream),
+}
+
+impl Feed {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>> {
+        match self {
+            Feed::Inflate(i) => i.next_chunk().await,
+            Feed::Seven(s) => s.next_chunk().await,
+        }
+    }
+}
+
 pub(crate) struct Window {
-    inf: Inflater,
+    inf: Feed,
     start: u64,
     data: Vec<u8>,
     eof: bool,
@@ -168,7 +184,17 @@ pub(crate) struct Window {
 impl Window {
     pub(crate) fn new(parts: Arc<Parts>, at: StreamAt) -> Self {
         Self {
-            inf: Inflater::new(parts, at),
+            inf: Feed::Inflate(Box::new(Inflater::new(parts, at))),
+            start: 0,
+            data: Vec::new(),
+            eof: false,
+        }
+    }
+
+    /// A window over a 7z block's output.
+    pub(crate) fn seven(stream: super::seven::BlockStream) -> Self {
+        Self {
+            inf: Feed::Seven(stream),
             start: 0,
             data: Vec::new(),
             eof: false,
