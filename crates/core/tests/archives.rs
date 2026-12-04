@@ -127,6 +127,51 @@ fn videos_in_archives_play_and_problems_show() {
     );
     assert!(read_all(&ticket.url) == movie, "streamed bytes differ");
 
+    // "Save as…" writes the movie itself, not the archive's parts.
+    let dest = d.path().join("out/Heat.mkv");
+    std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    core.export_item(5, items[0].id, 0, &dest.to_string_lossy(), false);
+    let ev = wait_for(&rx, "export", |e| {
+        matches!(
+            e,
+            Event::Downloads { request_id: 5, .. } | Event::Error { request_id: 5, .. }
+        )
+    });
+    let Event::Downloads { items: rows, .. } = ev else {
+        panic!("{ev:?}")
+    };
+    let id = rows
+        .iter()
+        .find(|r| r.kind == "export")
+        .expect("export row")
+        .id;
+    let end = Instant::now() + Duration::from_secs(20);
+    let mut req = 100;
+    loop {
+        assert!(Instant::now() < end, "export did not finish");
+        req += 1;
+        core.downloads(req);
+        let Event::Downloads { items: rows, .. } = wait_for(
+            &rx,
+            "list",
+            |e| matches!(e, Event::Downloads { request_id, .. } if *request_id == req),
+        ) else {
+            unreachable!()
+        };
+        let r = rows.iter().find(|r| r.id == id).unwrap();
+        assert_ne!(r.state, "failed", "{r:?}");
+        if r.state == "done" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(std::fs::read(&dest).unwrap() == movie, "saved bytes differ");
+    let saved: Vec<_> = std::fs::read_dir(dest.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(saved, ["Heat.mkv"], "no archive parts");
+
     core.shares(4);
     let Event::MusicDetail { json, .. } = wait_for(&rx, "overview", |e| {
         matches!(e, Event::MusicDetail { request_id: 4, .. })

@@ -4,7 +4,7 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 
 ## Unreleased
 
-- Archives in the library (#205): videos inside ZIP, tar and stored RAR archives in your folders become library items and play without unpacking, also from folders on this computer. A split set counts once. Sets with missing parts (named), parts shorter than their headers, broken headers or a password are noted on their folder in Sources ("N archives need attention") and, by default, not opened again until one of their files changes. Schema 19.
+- Archives in the library (#205): videos inside ZIP, tar and stored RAR archives in your folders become library items and play without unpacking, also from folders on this computer; Save and Save as write the video file itself, not the archive. A split set counts once. Sets with missing parts (named), parts shorter than their headers, broken headers or a password are noted on their folder in Sources ("N archives need attention") and, by default, not opened again until one of their files changes. Schema 19.
 - Archives (#203): RAR 4 and RAR 5 archives stored without compression, also split (`.part1.rar` …, `.rar` + `.r00` …) and encrypted (file data and headers), are read without unpacking; compressed RAR is listed as not supported.
 - Archives (#202): a reader for ZIP (also ZIP64, spanned `.z01` … `.zip` and pieces `.zip.001` …), tar, `.tar.gz` and `.tgz` that offers the files inside an archive like a folder, on local disks and shares, without unpacking.
 - Network shares (#196): the port field shows the standard port of the chosen protocol (and of HTTPS for WebDAV). A port you type is kept when the protocol changes, clearing the field brings the standard port back, and ports outside 1 to 65535 are refused.
