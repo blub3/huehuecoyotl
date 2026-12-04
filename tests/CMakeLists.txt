@@ -51,7 +51,9 @@ set(_ui_files Theme.qml FocusButton.qml TrackMenu.qml PlayerControls.qml
   # Issue #157: editing tags.
   TagEditor.qml
   # Issue #206: Settings → Archives.
-  ArchiveSettings.qml)
+  ArchiveSettings.qml
+  # Issue #207: the archive badge on the media page.
+  ArchiveBadge.qml)
 file(MAKE_DIRECTORY "${_ui_dir}")
 set(_qmldir "module CoyotlUi\nsingleton Theme 1.0 Theme.qml\n")
 foreach(f IN LISTS _ui_files)

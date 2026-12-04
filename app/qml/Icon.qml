@@ -26,6 +26,8 @@ Item {
         skipAhead: { d: "M21 12 A9 9 0 1 1 18 5.3 M21 4 L21 9 L16 9", fill: false },
         // Issue #206: show and hide a password.
         eye: { d: "M2 12 Q12 2 22 12 Q12 22 2 12 Z M12 9 A3 3 0 1 0 12 15 A3 3 0 1 0 12 9", fill: false },
+        // Issue #207: a locked archive.
+        lock: { d: "M5 11 L19 11 L19 21 L5 21 Z M8 11 L8 7 A4 4 0 0 1 16 7 L16 11", fill: false },
         eyeOff: { d: "M2 12 Q12 2 22 12 Q12 22 2 12 Z M12 9 A3 3 0 1 0 12 15 A3 3 0 1 0 12 9 M4 3 L20 21", fill: false }
     })
     readonly property var current: paths[name] || ({ d: "", fill: false })

@@ -1,6 +1,7 @@
 //! Files inside archives (issues #205, #206): one [`ArchiveLayer`] per library folder, under
 //! playback, the media probe and Save, so an archive opened once stays open for the next read;
-//! and the passwords for encrypted archives (Settings → Archives).
+//! the passwords for encrypted archives (Settings → Archives); and how an item's archive is
+//! stored, for the media page (issue #207).
 //!
 //! Passwords live in the system keystore (`archive-password:<id>`); the database keeps their
 //! labels and which archive each one opened. They never go to logs or the diagnostics export.
@@ -10,7 +11,7 @@ use std::sync::Arc;
 
 use huehuecoyotl_library::archives::{self, PasswordRow};
 use huehuecoyotl_library::{catalog, copies, jobs};
-use huehuecoyotl_vfs::archive::{archive_set, password_opens};
+use huehuecoyotl_vfs::archive::{archive_set, password_opens, split_archive_path};
 use huehuecoyotl_vfs::{ArchiveLayer, ArchiveOptions, LocalSource, Source, VPath};
 use serde_json::{Value, json};
 
@@ -243,6 +244,132 @@ async fn store(reference: String, password: String) -> Option<String> {
         .and_then(Result::err)
 }
 
+/// Issue #207: the archive a file lies in, with its folder: (source, archive row, the archive's
+/// first part and the path inside it), or `None` for a file that is not in an archive.
+async fn archive_of_file(
+    inner: &Arc<Inner>,
+    file_id: i64,
+) -> CResult<Option<(catalog::SourceRow, archives::ArchiveRow, VPath, VPath)>> {
+    inner
+        .lib
+        .read(move |c| {
+            let f: Option<(i64, String)> = c
+                .query_row(
+                    "SELECT source_id, path FROM file WHERE id = ?1",
+                    [file_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .ok();
+            let Some((sid, path)) = f else {
+                return Ok(None);
+            };
+            let Some(src) = catalog::source(c, sid)? else {
+                return Ok(None);
+            };
+            // File and archive paths are relative to the folder, like in the scan.
+            let full = in_source(src.root.as_deref(), &path);
+            let Some((first, inside)) = split_archive_path(&full) else {
+                return Ok(None);
+            };
+            let row = archives::of_source(c, sid)?
+                .into_values()
+                .find(|a| in_source(src.root.as_deref(), &a.path) == first);
+            Ok(row.map(|r| (src, r, first, inside)))
+        })
+        .await
+        .map_err(Into::into)
+}
+
+/// How long the media page waits for a share before it shows what the library knows.
+const INFO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Issue #207: the archive of a file for the media page: its parts (names and sizes when the
+/// folder can be read, else only their number), what is missing, the last check, and whether
+/// the file is stored or compressed inside. `null` for a file that is not in an archive.
+async fn archive_info(inner: &Arc<Inner>, file_id: i64) -> CResult<Value> {
+    let Some((src, row, first, inside)) = archive_of_file(inner, file_id).await? else {
+        return Ok(json!({ "fileId": file_id, "inArchive": false }));
+    };
+    let thorough = inner.lib.read(archives::thorough).await?;
+    let id = src.id;
+    let kind = src.kind.clone();
+    let inner2 = inner.clone();
+    let first2 = first.clone();
+    let live = tokio::time::timeout(INFO_TIMEOUT, async move {
+        let s = inner2.background_source(id, &kind).await.ok()?;
+        let dir = first2.parent().unwrap_or_else(|| VPath::new("/"));
+        let siblings = s.list(&dir).await.ok()?;
+        let set = archive_set(&first2, &siblings).ok()?;
+        let parts: Vec<Value> = set
+            .parts
+            .iter()
+            .map(|p| {
+                let name = p.file_name().to_string();
+                let size = siblings
+                    .iter()
+                    .find(|e| e.name == name)
+                    .map_or(0, |e| e.size);
+                json!({ "name": name, "size": size })
+            })
+            .collect();
+        Some(parts)
+    })
+    .await
+    .ok()
+    .flatten();
+    // Stored or compressed: only from an archive that opens (a locked or broken one is not
+    // opened again here).
+    let mut stored = Value::Null;
+    let mut encrypted = Value::Null;
+    if row.state == archives::State::Ok {
+        let layer = tokio::time::timeout(INFO_TIMEOUT, async {
+            let layer = inner.archive_source(id).await.ok()?;
+            layer.archive(&first).await.ok()
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(a) = layer
+            && let Some(e) = a.entries().into_iter().find(|e| e.path == inside)
+        {
+            stored = json!(!e.compressed);
+            encrypted = json!(e.encrypted);
+        }
+    }
+    let state = row.state.as_str();
+    Ok(json!({
+        "fileId": file_id,
+        "inArchive": true,
+        "name": first.file_name(),
+        "format": row.format,
+        "state": state,
+        "reason": row.reason,
+        "partCount": row.parts as usize + row.missing.len(),
+        "found": row.parts,
+        "missing": row.missing,
+        "parts": live,
+        "checkedAt": row.checked_at,
+        "thorough": thorough,
+        "stored": stored,
+        "encrypted": encrypted,
+    }))
+}
+
+/// Issue #207: Check again: the archive is opened again at the folder's next scan, queued now.
+async fn recheck(inner: &Arc<Inner>, file_id: i64) -> CResult<()> {
+    let Some((src, row, _, _)) = archive_of_file(inner, file_id).await? else {
+        return Ok(());
+    };
+    let (sid, path) = (src.id, row.path);
+    inner
+        .lib
+        .write(move |c| archives::check_again(c, sid, &path))
+        .await?;
+    inner.forget_archives(sid);
+    enqueue_scan(inner, sid, jobs::priority::USER).await;
+    Ok(())
+}
+
 /// The archives a password opened lose it: drop their layers and scan their folders again.
 async fn rescan(inner: &Arc<Inner>, sources: Vec<i64>) {
     for s in sources {
@@ -254,7 +381,8 @@ async fn rescan(inner: &Arc<Inner>, sources: Vec<i64>) {
 /// Issue #206: Settings → Archives through `library_call`. `archives`, `archiveSettings`
 /// {bufferMb, scanDepth, skipDamaged}, `archivePasswordAdd` {label, password},
 /// `archivePasswordEdit` {id, label, password?}, `archivePassword` {id} (to show it),
-/// `archivePasswordRemovePreview` {id} and `archivePasswordRemove` {id}.
+/// `archivePasswordRemovePreview` {id} and `archivePasswordRemove` {id}; for the media page
+/// (issue #207) `archiveInfo` {fileId} and `archiveRecheck` {fileId}.
 pub(crate) async fn action(
     inner: &Arc<Inner>,
     name: &str,
@@ -264,6 +392,18 @@ pub(crate) async fn action(
     let bad = |m: &str| CoreError::new(ErrorKind::Unsupported, m);
     Ok(Some(match name {
         "archives" => ("archives", overview(inner).await?),
+        // Issue #207: the media page.
+        "archiveInfo" => {
+            let file = args["fileId"].as_i64().unwrap_or(0);
+            ("archiveInfo", archive_info(inner, file).await?)
+        }
+        "archiveRecheck" => {
+            let file = args["fileId"].as_i64().unwrap_or(0);
+            recheck(inner, file).await?;
+            let mut v = archive_info(inner, file).await?;
+            v["checking"] = json!(true);
+            ("archiveInfo", v)
+        }
         "archiveSettings" => {
             let buffer = args["bufferMb"].as_u64();
             if let Some(b) = buffer

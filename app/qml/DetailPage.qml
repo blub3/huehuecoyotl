@@ -503,6 +503,16 @@ FocusScope {
                             showPending: false
                             info: page.info
                         }
+                        // Issue #207: how the file is stored when it lies inside an archive.
+                        ArchiveBadge {
+                            id: archiveBadge
+                            Layout.fillWidth: true
+                            backend: Core
+                            file: page.hasFiles ? page.file : null
+                            onUpRequested: Nav.focusBack()
+                            onDownRequested: (page.manyVersions ? versionButton : playButton).forceActiveFocus()
+                            onLeftRequested: Nav.focusRail()
+                        }
                         Label {
                             visible: (page.kind === "movie" || page.kind === "show") && (page.d.matchState === "needs_review" || page.d.matchState === "unmatched")
                             text: page.d.matchState === "needs_review" ? qsTr("Several matches are possible. Choose the right one with “Fix match”.") : qsTr("Not matched yet: titles come from the file names.")
@@ -542,6 +552,7 @@ FocusScope {
                                 index: page.fileIndex
                                 KeyNavigation.down: playButton
                                 KeyNavigation.right: splitButton.visible ? splitButton : null
+                                Keys.onUpPressed: archiveBadge.visible ? archiveBadge.focusFirst() : Nav.focusBack()
                                 Keys.onLeftPressed: Nav.focusRail()
                                 onChosen: (i) => page.chooseVersion(i)
                             }
@@ -576,14 +587,16 @@ FocusScope {
                                 id: playButton
                                 primary: true
                                 focus: true
-                                glyph: "▶"
-                                text: page.loaded ? page.playLabel() : qsTr("Play")
-                                enabled: !(page.hasFiles && page.file !== null && !MediaInfo.playable(page.file))
-                                Keys.onUpPressed: page.manyVersions ? versionButton.forceActiveFocus() : Nav.focusBack()
+                                // Issue #207: a locked archive asks for its password in place of Play.
+                                glyph: archiveBadge.locked ? "" : "▶"
+                                text: archiveBadge.locked ? qsTr("Add password…") : page.loaded ? page.playLabel() : qsTr("Play")
+                                enabled: archiveBadge.locked || !(page.hasFiles && page.file !== null && !MediaInfo.playable(page.file))
+                                Keys.onUpPressed: page.manyVersions ? versionButton.forceActiveFocus()
+                                                : archiveBadge.visible ? archiveBadge.focusFirst() : Nav.focusBack()
                                 KeyNavigation.right: watchedButton
                                 KeyNavigation.down: page.belowActions()
                                 Keys.onLeftPressed: Nav.focusRail()
-                                onClicked: page.play()
+                                onClicked: archiveBadge.locked ? Nav.settings("archives") : page.play()
                             }
                             FocusButton {
                                 id: watchedButton

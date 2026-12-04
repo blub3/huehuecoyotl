@@ -639,6 +639,112 @@
     </message>
 </context>
 <context>
+    <name>ArchiveBadge</name>
+    <message>
+        <location filename="../qml/ArchiveBadge.qml" line="48"/>
+        <source>Locked</source>
+        <translation>Gesperrt</translation>
+    </message>
+    <message numerus="yes">
+        <location filename="../qml/ArchiveBadge.qml" line="49"/>
+        <source>Split archive · %n parts</source>
+        <translation>
+            <numerusform>Geteiltes Archiv · %n Teil</numerusform>
+            <numerusform>Geteiltes Archiv · %n Teile</numerusform>
+        </translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveBadge.qml" line="49"/>
+        <source>In archive</source>
+        <translation>Im Archiv</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveBadge.qml" line="58"/>
+        <source>Missing: %1</source>
+        <translation>Es fehlen: %1</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveBadge.qml" line="59"/>
+        <source>Incomplete: %1</source>
+        <translation>Unvollständig: %1</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveBadge.qml" line="61"/>
+        <source>Damaged: %1</source>
+        <translation>Beschädigt: %1</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveBadge.qml" line="63"/>
+        <source>Locked: a password is needed. Add it under Settings › Archives.</source>
+        <translation>Gesperrt: Ein Passwort wird gebraucht. Füge es unter Einstellungen › Archive hinzu.</translation>
+    </message>
+    <message numerus="yes">
+        <location filename="../qml/ArchiveBadge.qml" line="66"/>
+        <source>All %n part(s) present, headers checked on %1</source>
+        <translation>
+            <numerusform>Vorhanden, Kopfdaten am %1 geprüft</numerusform>
+            <numerusform>Alle %n Teile vorhanden, Kopfdaten am %1 geprüft</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <location filename="../qml/ArchiveBadge.qml" line="67"/>
+        <source>All %n part(s) present, first part checked on %1</source>
+        <translation>
+            <numerusform>Vorhanden, erster Teil am %1 geprüft</numerusform>
+            <numerusform>Alle %n Teile vorhanden, erster Teil am %1 geprüft</numerusform>
+        </translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveBadge.qml" line="72"/>
+        <source>Stored: plays and seeks like a plain file.</source>
+        <translation>Gespeichert: spielt und spult wie eine normale Datei.</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveBadge.qml" line="73"/>
+        <source>Compressed: seeking can be slow.</source>
+        <translation>Komprimiert: Spulen kann langsam sein.</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveBadge.qml" line="94"/>
+        <source>Show the parts of the archive</source>
+        <translation>Die Teile des Archivs zeigen</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveBadge.qml" line="124"/>
+        <source>Checking again…</source>
+        <translation>Wird erneut geprüft…</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveBadge.qml" line="134"/>
+        <location filename="../qml/ArchiveBadge.qml" line="241"/>
+        <source>Check again</source>
+        <translation>Erneut prüfen</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveBadge.qml" line="184"/>
+        <source>Parts</source>
+        <translation>Teile</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveBadge.qml" line="218"/>
+        <source>missing</source>
+        <translation>fehlt</translation>
+    </message>
+    <message numerus="yes">
+        <location filename="../qml/ArchiveBadge.qml" line="231"/>
+        <source>The folder cannot be read right now: %n part(s) were found at the last check.</source>
+        <translation>
+            <numerusform>Der Ordner kann gerade nicht gelesen werden: Bei der letzten Prüfung wurde %n Teil gefunden.</numerusform>
+            <numerusform>Der Ordner kann gerade nicht gelesen werden: Bei der letzten Prüfung wurden %n Teile gefunden.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveBadge.qml" line="249"/>
+        <source>Close</source>
+        <translation>Schließen</translation>
+    </message>
+</context>
+<context>
     <name>ArchiveSettings</name>
     <message>
         <location filename="../qml/ArchiveSettings.qml" line="102"/>
@@ -1867,7 +1973,7 @@
     <message>
         <location filename="../qml/DetailPage.qml" line="238"/>
         <location filename="../qml/DetailPage.qml" line="244"/>
-        <location filename="../qml/DetailPage.qml" line="580"/>
+        <location filename="../qml/DetailPage.qml" line="592"/>
         <source>Play</source>
         <translation>Abspielen</translation>
     </message>
@@ -1907,160 +2013,165 @@
         <translation>%1 · Staffel %2, Folge %3</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="508"/>
+        <location filename="../qml/DetailPage.qml" line="518"/>
         <source>Several matches are possible. Choose the right one with “Fix match”.</source>
         <translation>Mehrere Treffer sind möglich. Wähle mit „Zuordnung korrigieren“ den richtigen.</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="508"/>
+        <location filename="../qml/DetailPage.qml" line="518"/>
         <source>Not matched yet: titles come from the file names.</source>
         <translation>Noch nicht zugeordnet: Die Titel stammen aus den Dateinamen.</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="527"/>
+        <location filename="../qml/DetailPage.qml" line="537"/>
         <source>With %1</source>
         <translation>Mit %1</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="538"/>
+        <location filename="../qml/DetailPage.qml" line="548"/>
         <source>Version</source>
         <translation>Version</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="551"/>
+        <location filename="../qml/DetailPage.qml" line="562"/>
         <source>This is a different movie</source>
         <translation>Das ist ein anderer Film</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="561"/>
+        <location filename="../qml/DetailPage.qml" line="572"/>
         <source>This version&apos;s source cannot be reached right now.</source>
         <translation>Die Quelle dieser Version ist gerade nicht erreichbar.</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="567"/>
+        <location filename="../qml/DetailPage.qml" line="578"/>
         <source>Resume not available for this version (a different cut).</source>
         <translation>Fortsetzen ist für diese Version nicht möglich (andere Schnittfassung).</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="590"/>
+        <location filename="../qml/DetailPage.qml" line="592"/>
+        <source>Add password…</source>
+        <translation>Passwort hinzufügen…</translation>
+    </message>
+    <message>
+        <location filename="../qml/DetailPage.qml" line="603"/>
         <source>Mark unwatched</source>
         <translation>Als ungesehen markieren</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="590"/>
+        <location filename="../qml/DetailPage.qml" line="603"/>
         <source>Mark watched</source>
         <translation>Als gesehen markieren</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="599"/>
+        <location filename="../qml/DetailPage.qml" line="612"/>
         <source>Fix match</source>
         <translation>Zuordnung korrigieren</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="609"/>
+        <location filename="../qml/DetailPage.qml" line="622"/>
         <source>Add to Library…</source>
         <translation>Zur Bibliothek hinzufügen…</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="675"/>
+        <location filename="../qml/DetailPage.qml" line="688"/>
         <source>Save as…</source>
         <translation>Speichern unter …</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="676"/>
+        <location filename="../qml/DetailPage.qml" line="689"/>
         <source>Copy the file to a place you choose</source>
         <translation>Die Datei an einen Ort deiner Wahl kopieren</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="677"/>
+        <location filename="../qml/DetailPage.qml" line="690"/>
         <source>Copy every episode into a folder you choose</source>
         <translation>Alle Folgen in einen Ordner deiner Wahl kopieren</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="725"/>
+        <location filename="../qml/DetailPage.qml" line="738"/>
         <source>Technical details</source>
         <translation>Technische Details</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="737"/>
+        <location filename="../qml/DetailPage.qml" line="750"/>
         <source>Analysing…</source>
         <translation>Wird analysiert …</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="737"/>
+        <location filename="../qml/DetailPage.qml" line="750"/>
         <source>This file could not be analysed.</source>
         <translation>Diese Datei konnte nicht analysiert werden.</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="744"/>
+        <location filename="../qml/DetailPage.qml" line="757"/>
         <source>Analyse now</source>
         <translation>Jetzt analysieren</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="760"/>
-        <location filename="../qml/DetailPage.qml" line="783"/>
-        <location filename="../qml/DetailPage.qml" line="861"/>
+        <location filename="../qml/DetailPage.qml" line="773"/>
+        <location filename="../qml/DetailPage.qml" line="796"/>
+        <location filename="../qml/DetailPage.qml" line="874"/>
         <source>Seasons</source>
         <translation>Staffeln</translation>
     </message>
     <message>
         <location filename="../qml/DetailPage.qml" line="389"/>
-        <location filename="../qml/DetailPage.qml" line="760"/>
+        <location filename="../qml/DetailPage.qml" line="773"/>
         <source>Episodes</source>
         <translation>Folgen</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="803"/>
+        <location filename="../qml/DetailPage.qml" line="816"/>
         <source>not in your library</source>
         <translation>nicht in deiner Bibliothek</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="812"/>
+        <location filename="../qml/DetailPage.qml" line="825"/>
         <source>Choose a season</source>
         <translation>Staffel wählen</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="829"/>
+        <location filename="../qml/DetailPage.qml" line="842"/>
         <source>Mark season unwatched</source>
         <translation>Staffel als ungesehen markieren</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="829"/>
+        <location filename="../qml/DetailPage.qml" line="842"/>
         <source>Mark season watched</source>
         <translation>Staffel als gesehen markieren</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="946"/>
+        <location filename="../qml/DetailPage.qml" line="959"/>
         <source>Stop saving and remove what was copied so far? The file on the server stays.</source>
         <translation>Speichern abbrechen und das bisher Kopierte entfernen? Die Datei auf dem Server bleibt erhalten.</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="947"/>
+        <location filename="../qml/DetailPage.qml" line="960"/>
         <source>Delete the saved copy from this computer? Only the local copy is removed; the file on the server stays and can be streamed or saved again.</source>
         <translation>Die gespeicherte Kopie von diesem Computer löschen? Nur die lokale Kopie wird entfernt; die Datei auf dem Server bleibt erhalten und kann weiter gestreamt oder erneut gespeichert werden.</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="953"/>
+        <location filename="../qml/DetailPage.qml" line="966"/>
         <source>Keep</source>
         <translation>Behalten</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="960"/>
+        <location filename="../qml/DetailPage.qml" line="973"/>
         <source>Stop and remove</source>
         <translation>Abbrechen und entfernen</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="978"/>
+        <location filename="../qml/DetailPage.qml" line="991"/>
         <source>Save a copy as</source>
         <translation>Kopie speichern unter</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="987"/>
+        <location filename="../qml/DetailPage.qml" line="1000"/>
         <source>Copy every episode into</source>
         <translation>Alle Folgen kopieren nach</translation>
     </message>
     <message numerus="yes">
-        <location filename="../qml/DetailPage.qml" line="1009"/>
+        <location filename="../qml/DetailPage.qml" line="1022"/>
         <source>%n file(s) exist already in %1. Replace them?</source>
         <translation>
             <numerusform>%n Datei ist in %1 schon vorhanden. Ersetzen?</numerusform>
@@ -2068,14 +2179,14 @@
         </translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="1022"/>
+        <location filename="../qml/DetailPage.qml" line="1035"/>
         <source>Replace</source>
         <translation>Ersetzen</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="660"/>
-        <location filename="../qml/DetailPage.qml" line="909"/>
-        <location filename="../qml/DetailPage.qml" line="1015"/>
+        <location filename="../qml/DetailPage.qml" line="673"/>
+        <location filename="../qml/DetailPage.qml" line="922"/>
+        <location filename="../qml/DetailPage.qml" line="1028"/>
         <source>Cancel</source>
         <translation>Abbrechen</translation>
     </message>
@@ -2136,13 +2247,13 @@
     </message>
     <message>
         <location filename="../qml/DetailPage.qml" line="136"/>
-        <location filename="../qml/DetailPage.qml" line="960"/>
+        <location filename="../qml/DetailPage.qml" line="973"/>
         <source>Delete saved copies</source>
         <translation>Gespeicherte Kopien löschen</translation>
     </message>
     <message>
         <location filename="../qml/DetailPage.qml" line="136"/>
-        <location filename="../qml/DetailPage.qml" line="960"/>
+        <location filename="../qml/DetailPage.qml" line="973"/>
         <source>Delete saved copy</source>
         <translation>Gespeicherte Kopie löschen</translation>
     </message>
@@ -2192,17 +2303,17 @@
         <translation>„%1“ ist jetzt ein eigener Eintrag. Wähle die Zuordnung unter Einstellungen → Zuordnung → Zuordnungen prüfen.</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="560"/>
+        <location filename="../qml/DetailPage.qml" line="571"/>
         <source>This version&apos;s source cannot be reached right now; the saved copy plays.</source>
         <translation>Die Quelle dieser Version ist gerade nicht erreichbar; die gespeicherte Kopie wird abgespielt.</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="903"/>
+        <location filename="../qml/DetailPage.qml" line="916"/>
         <source>Move “%1” into its own entry? It will not be merged with this movie again, and you can choose its match under Settings → Matching → Review matches.</source>
         <translation>„%1“ in einen eigenen Eintrag verschieben? Er wird nicht wieder mit diesem Film zusammengeführt, und du kannst die Zuordnung unter Einstellungen → Zuordnung → Zuordnungen prüfen wählen.</translation>
     </message>
     <message>
-        <location filename="../qml/DetailPage.qml" line="916"/>
+        <location filename="../qml/DetailPage.qml" line="929"/>
         <source>Move to its own entry</source>
         <translation>In eigenen Eintrag verschieben</translation>
     </message>

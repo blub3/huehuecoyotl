@@ -75,6 +75,41 @@
     </message>
 </context>
 <context>
+    <name>ArchiveBadge</name>
+    <message numerus="yes">
+        <location filename="../qml/ArchiveBadge.qml" line="49"/>
+        <source>Split archive · %n parts</source>
+        <translation>
+            <numerusform>Split archive · %n part</numerusform>
+            <numerusform>Split archive · %n parts</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <location filename="../qml/ArchiveBadge.qml" line="66"/>
+        <source>All %n part(s) present, headers checked on %1</source>
+        <translation>
+            <numerusform>Present, headers checked on %1</numerusform>
+            <numerusform>All %n parts present, headers checked on %1</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <location filename="../qml/ArchiveBadge.qml" line="67"/>
+        <source>All %n part(s) present, first part checked on %1</source>
+        <translation>
+            <numerusform>Present, first part checked on %1</numerusform>
+            <numerusform>All %n parts present, first part checked on %1</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <location filename="../qml/ArchiveBadge.qml" line="231"/>
+        <source>The folder cannot be read right now: %n part(s) were found at the last check.</source>
+        <translation>
+            <numerusform>The folder cannot be read right now: %n part was found at the last check.</numerusform>
+            <numerusform>The folder cannot be read right now: %n parts were found at the last check.</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>ArchiveSettings</name>
     <message numerus="yes">
         <location filename="../qml/ArchiveSettings.qml" line="168"/>
@@ -221,7 +256,7 @@
 <context>
     <name>DetailPage</name>
     <message numerus="yes">
-        <location filename="../qml/DetailPage.qml" line="1009"/>
+        <location filename="../qml/DetailPage.qml" line="1022"/>
         <source>%n file(s) exist already in %1. Replace them?</source>
         <translation>
             <numerusform>%n file exists already in %1. Replace it?</numerusform>
