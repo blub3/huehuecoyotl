@@ -10,13 +10,13 @@
 //!   while reading. A window of recent output, at most [`ArchiveOptions::buffer_bytes`] per
 //!   reader, serves short seeks back; a seek before the window starts again from the
 //!   beginning of the entry (or of the gzip stream).
-//! - Entries that cannot be read yet stay listed, with the reason: encrypted ones (the
-//!   passwords come with issue #206) and unknown compression methods.
+//! - Entries that cannot be read stay listed, with the reason: encrypted ones without a
+//!   password (issue #206) and unknown compression methods.
 //! - **7z blocks** that are not stored are decoded from the block's start by `sevenz-rust2` on
 //!   a thread of their own; the same window serves seeks back within it.
 //!
 //! Formats: ZIP and ZIP64, spanned (`.z01` … `.zip`) or cut into numbered pieces (`.zip.001`
-//! …); tar, `.tar.gz` and `.tgz`; RAR 4 and 5, stored entries only, split (`.part1.rar` …,
+//! …), also encrypted with ZipCrypto or WinZip AES (#215); tar, `.tar.gz` and `.tgz`; RAR 4 and 5, stored entries only, split (`.part1.rar` …,
 //! `.rar` + `.r00` …) and encrypted (#203); 7z, also cut into `.7z.001` …, with copy, LZMA and
 //! LZMA2, solid blocks and AES-256 (#204).
 
@@ -27,6 +27,7 @@ mod rar;
 mod seven;
 mod tar;
 mod zip;
+mod zipcrypt;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -50,8 +51,8 @@ const READERS_PER_ENTRY: usize = 2;
 pub struct ArchiveOptions {
     /// Decompressed output kept per reader of a compressed entry, for seeks back.
     pub buffer_bytes: usize,
-    /// The password of an encrypted archive (RAR so far). Without it, encrypted entries are
-    /// listed as locked, and an archive with encrypted headers answers `Auth`.
+    /// The password of an encrypted archive. Without it, encrypted entries are listed as
+    /// locked, and an archive with encrypted headers answers `Auth`; a wrong one answers `Auth`.
     pub password: Option<String>,
     /// Read only the first part's headers where the format allows it (RAR): scan depth Quick
     /// (issue #205). Files list with their full size, but reads past the first part fail.
@@ -116,6 +117,8 @@ pub(crate) enum Data {
         header: u64,
         method: u16,
         csize: u64,
+        /// Encrypted (issue #215): only when a password was given.
+        crypt: Option<zipcrypt::Crypt>,
     },
     /// At this offset of the decompressed `.tar.gz` stream.
     InStream(u64),
@@ -173,6 +176,8 @@ pub struct ArchiveSource {
     options: ArchiveOptions,
     /// ZIP data offsets found from local headers.
     starts: Mutex<HashMap<String, u64>>,
+    /// Encrypted ZIP entries whose password passed the check (issue #215).
+    opened: Mutex<HashMap<String, Arc<zipcrypt::Opened>>>,
     /// Readers of compressed entries (the `.tar.gz` stream under the key "").
     windows: Mutex<HashMap<String, Vec<Window>>>,
 }
@@ -199,7 +204,9 @@ impl ArchiveSource {
     ) -> Result<Self> {
         let parts = Arc::new(Parts::open(src, set.parts.clone()).await?);
         let list = match set.format {
-            ArchiveFormat::Zip => zip::read(&parts, set.spanned).await?,
+            ArchiveFormat::Zip => {
+                zip::read(&parts, set.spanned, options.password.is_some()).await?
+            }
             ArchiveFormat::Tar => tar::read(parts.clone(), false).await?,
             ArchiveFormat::TarGz => tar::read(parts.clone(), true).await?,
             ArchiveFormat::SevenZ => seven::read(&parts, options.password.as_deref()).await?,
@@ -221,7 +228,7 @@ impl ArchiveSource {
                 items.insert(it.path.clone(), it);
             }
         }
-        Ok(Self {
+        let a = Self {
             parts,
             format: set.format,
             set,
@@ -229,8 +236,57 @@ impl ArchiveSource {
             dirs,
             options,
             starts: Mutex::default(),
+            opened: Mutex::default(),
             windows: Mutex::default(),
+        };
+        // ZIP checks passwords per entry: a wrong one is refused when opening, as for the other
+        // formats, by checking the largest encrypted file.
+        let largest = a
+            .items
+            .values()
+            .filter(|it| matches!(it.data, Data::ZipLocal { crypt: Some(_), .. }))
+            .max_by_key(|it| it.size);
+        if let Some(it) = largest {
+            a.zip_opened(it).await?;
+        }
+        Ok(a)
+    }
+
+    /// Where the data of a ZIP entry starts, from its local header (read once).
+    async fn zip_start(&self, it: &Item, header: u64) -> Result<u64> {
+        let known = self.starts.lock().unwrap().get(&it.path).copied();
+        Ok(match known {
+            Some(s) => s,
+            None => {
+                let s = zip::data_start(&self.parts, header).await?;
+                self.starts.lock().unwrap().insert(it.path.clone(), s);
+                s
+            }
         })
+    }
+
+    /// An encrypted ZIP entry with its password checked (once).
+    async fn zip_opened(&self, it: &Item) -> Result<Arc<zipcrypt::Opened>> {
+        let Data::ZipLocal {
+            header,
+            csize,
+            crypt: Some(crypt),
+            ..
+        } = it.data
+        else {
+            return Err(VfsError::Internal(format!("{} is not encrypted", it.path)));
+        };
+        if let Some(o) = self.opened.lock().unwrap().get(&it.path) {
+            return Ok(o.clone());
+        }
+        let password = self.options.password.as_deref().unwrap_or_default();
+        let start = self.zip_start(it, header).await?;
+        let o = Arc::new(zipcrypt::open(&self.parts, start, csize, crypt, password).await?);
+        self.opened
+            .lock()
+            .unwrap()
+            .insert(it.path.clone(), o.clone());
+        Ok(o)
     }
 
     pub fn format(&self) -> ArchiveFormat {
@@ -330,9 +386,10 @@ fn fits_container(name: &str, head: &[u8]) -> Option<bool> {
 }
 
 /// Issue #206: whether `password` opens the archive whose parts are `set`. Formats with a
-/// password check (RAR 5, encrypted RAR 4 and 7z headers) refuse a wrong one when opening; then
-/// the start of the largest encrypted file is read and must decode, and for a video its first
-/// bytes must fit its container, since RAR 4 and 7z have no check for file data alone.
+/// password check (RAR 5, encrypted RAR 4 and 7z headers, ZIP's largest encrypted file) refuse
+/// a wrong one when opening; then the start of the largest encrypted file is read and must
+/// decode, and for a video its first bytes must fit its container, since RAR 4 and 7z have no
+/// check for file data alone and ZipCrypto's check is a single byte.
 pub async fn password_opens(src: Arc<dyn Source>, set: ArchiveSet, password: &str) -> Result<bool> {
     let options = ArchiveOptions {
         password: Some(password.to_string()),
@@ -418,19 +475,33 @@ impl Source for ArchiveSource {
         let bytes = match &it.data {
             Data::Stored(start) => self.parts.read_exact(start + offset, len).await?,
             Data::ZipLocal {
+                method,
+                crypt: Some(_),
+                ..
+            } => {
+                let o = self.zip_opened(it).await?;
+                if *method == 0 && o.seekable() {
+                    let mut b = self.parts.read_exact(o.start + offset, len).await?;
+                    o.decrypt_at(offset, &mut b);
+                    b
+                } else {
+                    let at = StreamAt {
+                        start: o.start,
+                        len: Some(o.len),
+                        gzip: false,
+                    };
+                    let parts = self.parts.clone();
+                    let make = || Window::encrypted(parts, at, *method == 0, o.stream());
+                    self.read_compressed(&it.path, make, offset, len).await?
+                }
+            }
+            Data::ZipLocal {
                 header,
                 method,
                 csize,
+                crypt: None,
             } => {
-                let known = self.starts.lock().unwrap().get(&it.path).copied();
-                let start = match known {
-                    Some(s) => s,
-                    None => {
-                        let s = zip::data_start(&self.parts, *header).await?;
-                        self.starts.lock().unwrap().insert(it.path.clone(), s);
-                        s
-                    }
-                };
+                let start = self.zip_start(it, *header).await?;
                 if *method == 0 {
                     self.parts.read_exact(start + offset, len).await?
                 } else {
@@ -489,3 +560,6 @@ mod rar_tests;
 
 #[cfg(test)]
 mod seven_tests;
+
+#[cfg(test)]
+mod zip_crypt_tests;

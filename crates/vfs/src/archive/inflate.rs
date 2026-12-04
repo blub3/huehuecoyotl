@@ -6,6 +6,7 @@ use std::sync::Arc;
 use flate2::{Decompress, FlushDecompress, Status};
 
 use super::parts::{Parts, damaged};
+use super::zipcrypt::Decrypt;
 use crate::Result;
 
 /// Compressed input read from the parts at a time, and the most output made per step.
@@ -33,6 +34,10 @@ pub(crate) struct Inflater {
     pos: usize,
     in_member: bool,
     done: bool,
+    /// Encrypted input (ZIP, issue #215), decrypted as it is read.
+    crypt: Option<Box<Decrypt>>,
+    /// Stored data: the input is the output.
+    stored: bool,
 }
 
 impl Inflater {
@@ -50,6 +55,17 @@ impl Inflater {
             pos: 0,
             in_member: !at.gzip,
             done: false,
+            crypt: None,
+            stored: false,
+        }
+    }
+
+    /// A pass through an encrypted ZIP entry's data, stored or Deflate.
+    pub(crate) fn encrypted(parts: Arc<Parts>, at: StreamAt, stored: bool, crypt: Decrypt) -> Self {
+        Self {
+            crypt: Some(Box::new(crypt)),
+            stored,
+            ..Self::new(parts, at)
         }
     }
 
@@ -63,8 +79,18 @@ impl Inflater {
         while self.buf.len() < n && self.next_in < self.end {
             let want = IN_CHUNK.max(n - self.buf.len()) as u64;
             let len = want.min(self.end - self.next_in) as usize;
-            let b = self.parts.read_exact(self.next_in, len).await?;
+            let mut b = self.parts.read_exact(self.next_in, len).await?;
             self.next_in += b.len() as u64;
+            if let Some(c) = &mut self.crypt {
+                c.apply(&mut b);
+                let auth = c.auth_len();
+                if self.next_in >= self.end && auth > 0 {
+                    let code = self.parts.read_exact(self.end, auth).await?;
+                    if !c.check(&code) {
+                        return Err(damaged("an encrypted entry fails its check"));
+                    }
+                }
+            }
             self.buf.extend_from_slice(&b);
         }
         Ok(())
@@ -130,6 +156,16 @@ impl Inflater {
                 self.gzip_header().await?;
                 continue;
             }
+            if self.stored {
+                self.fill(IN_CHUNK).await?;
+                if self.unread().is_empty() {
+                    self.done = true;
+                    continue;
+                }
+                let out = self.unread().to_vec();
+                self.pos = self.buf.len();
+                return Ok(Some(out));
+            }
             self.fill(1).await?;
             let mut out = Vec::with_capacity(OUT_CHUNK);
             let (in0, out0) = (self.dec.total_in(), self.dec.total_out());
@@ -183,8 +219,17 @@ pub(crate) struct Window {
 
 impl Window {
     pub(crate) fn new(parts: Arc<Parts>, at: StreamAt) -> Self {
+        Self::inflater(Inflater::new(parts, at))
+    }
+
+    /// A window over an encrypted ZIP entry (issue #215).
+    pub(crate) fn encrypted(parts: Arc<Parts>, at: StreamAt, stored: bool, crypt: Decrypt) -> Self {
+        Self::inflater(Inflater::encrypted(parts, at, stored, crypt))
+    }
+
+    fn inflater(i: Inflater) -> Self {
         Self {
-            inf: Feed::Inflate(Box::new(Inflater::new(parts, at))),
+            inf: Feed::Inflate(Box::new(i)),
             start: 0,
             data: Vec::new(),
             eof: false,

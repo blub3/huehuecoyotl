@@ -1,5 +1,5 @@
-//! Issue #206 end to end: encrypted 7z archives in a folder on this computer are Locked after
-//! the scan; adding passwords (a wrong one, then the right one) opens them without a manual
+//! Issue #206 end to end: encrypted 7z archives and a ZipCrypto ZIP (issue #215) in a folder
+//! on this computer are Locked after the scan; adding passwords (a wrong one, then the right one) opens them without a manual
 //! rescan, the password is remembered, removing it asks with the items it opened and locks them
 //! again, and adding it again opens them again.
 
@@ -36,6 +36,72 @@ fn encrypted(name: &str, data: &[u8], hide: bool) -> Vec<u8> {
     )
     .unwrap();
     w.finish().unwrap().into_inner()
+}
+
+/// One byte of CRC-32 (on the register as it is, as ZipCrypto's keys use it).
+fn crc_step(c: u32, b: u8) -> u32 {
+    let mut c = c ^ u32::from(b);
+    for _ in 0..8 {
+        c = if c & 1 != 0 {
+            0xEDB8_8320 ^ (c >> 1)
+        } else {
+            c >> 1
+        };
+    }
+    c
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    !data.iter().fold(!0u32, |c, &b| crc_step(c, b))
+}
+
+/// A ZIP of one stored file, encrypted with ZipCrypto (APPNOTE 6.1).
+fn zipcrypto(name: &str, data: &[u8]) -> Vec<u8> {
+    let crc = crc32(data);
+    let mut k = [0x1234_5678u32, 0x2345_6789, 0x3456_7890];
+    let update = |k: &mut [u32; 3], b: u8| {
+        k[0] = crc_step(k[0], b);
+        k[1] = k[1]
+            .wrapping_add(k[0] & 0xff)
+            .wrapping_mul(134_775_813)
+            .wrapping_add(1);
+        k[2] = crc_step(k[2], (k[1] >> 24) as u8);
+    };
+    for b in RIGHT.bytes() {
+        update(&mut k, b);
+    }
+    let mut body: Vec<u8> = (0..11u8).map(|i| i.wrapping_mul(29)).collect();
+    body.push((crc >> 24) as u8);
+    body.extend_from_slice(data);
+    for b in &mut body {
+        let t = (k[2] | 2) & 0xffff;
+        let p = *b;
+        *b ^= ((t * (t ^ 1)) >> 8) as u8;
+        update(&mut k, p);
+    }
+    let fields = |v: &mut Vec<u8>| {
+        v.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0x58]); // flags 1, stored, time, date
+        v.extend_from_slice(&crc.to_le_bytes());
+        v.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        v.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        v.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        v.extend_from_slice(&[0, 0]);
+    };
+    let mut out = vec![0x50, 0x4b, 3, 4, 20, 0];
+    fields(&mut out);
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(&body);
+    let cd_at = out.len() as u32;
+    let mut cd = vec![0x50, 0x4b, 1, 2, 20, 0, 20, 0];
+    fields(&mut cd);
+    cd.extend_from_slice(&[0; 14]); // comment, disk, attributes, local header at 0
+    cd.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(&cd);
+    out.extend_from_slice(&[0x50, 0x4b, 5, 6, 0, 0, 0, 0, 1, 0, 1, 0]);
+    out.extend_from_slice(&(cd.len() as u32).to_le_bytes());
+    out.extend_from_slice(&cd_at.to_le_bytes());
+    out.extend_from_slice(&[0, 0]);
+    out
 }
 
 fn wait_for(rx: &Receiver<Event>, what: &str, mut f: impl FnMut(&Event) -> bool) -> Event {
@@ -163,6 +229,12 @@ fn passwords_open_locked_archives() {
         encrypted("Ronin (1998)/Ronin.mkv", &movie(3), false),
     )
     .unwrap();
+    let collateral = movie(5);
+    std::fs::write(
+        media.join("Collateral (2004).zip"),
+        zipcrypto("Collateral (2004)/Collateral.mkv", &collateral),
+    )
+    .unwrap();
 
     let (tx, rx) = unbounded();
     let core = Core::open(&d.path().join("data"), "en-US", move |e| {
@@ -174,9 +246,10 @@ fn passwords_open_locked_archives() {
     wait_for(&t.rx, "scan end", |e| {
         matches!(e, Event::ScanState { running: false, .. })
     });
-    // Encrypted headers hide Heat; Ronin's file is listed but cannot play yet.
-    assert_eq!(t.locked(), 2);
-    t.until_movies(&["Ronin"]);
+    // Encrypted headers hide Heat; Ronin's and Collateral's files are listed but cannot play
+    // yet.
+    assert_eq!(t.locked(), 3);
+    t.until_movies(&["Collateral", "Ronin"]);
 
     let v = t.call("archives", json!({}));
     assert_eq!(v["passwords"], json!([]));
@@ -203,7 +276,7 @@ fn passwords_open_locked_archives() {
         v.to_string().find(RIGHT).is_none(),
         "passwords are not listed"
     );
-    let movies = t.until_movies(&["Heat", "Ronin"]);
+    let movies = t.until_movies(&["Collateral", "Heat", "Ronin"]);
     let end = Instant::now() + Duration::from_secs(60);
     while t.locked() > 0 {
         assert!(Instant::now() < end, "still locked");
@@ -226,7 +299,7 @@ fn passwords_open_locked_archives() {
         .clone();
     assert_eq!(
         (mine["opens"].as_u64(), old["opens"].as_u64()),
-        (Some(2), Some(0))
+        (Some(3), Some(0))
     );
     let mine_id = mine["id"].as_i64().unwrap();
     let shown = t.call("archivePassword", json!({ "id": mine_id }));
@@ -247,13 +320,31 @@ fn passwords_open_locked_archives() {
     };
     assert!(read_all(&ticket.url) == heat, "decrypted bytes differ");
 
+    // And Collateral from the encrypted ZIP.
+    let id = movies.iter().find(|(_, n)| n == "Collateral").unwrap().0;
+    t.req += 1;
+    let rid = t.req;
+    t.core.open_item(rid, id);
+    let ev = wait_for(
+        &t.rx,
+        "ticket",
+        |e| matches!(e, Event::Playback { request_id, .. } | Event::Error { request_id, .. } if *request_id == rid),
+    );
+    let Event::Playback { ticket, .. } = ev else {
+        panic!("{ev:?}")
+    };
+    assert!(
+        read_all(&ticket.url) == collateral,
+        "decrypted ZIP bytes differ"
+    );
+
     // Removing it names what can no longer play, then locks the archives again.
     let p = t.call("archivePasswordRemovePreview", json!({ "id": mine_id }));
-    assert_eq!(p["items"], json!(["Heat", "Ronin"]));
+    assert_eq!(p["items"], json!(["Collateral", "Heat", "Ronin"]));
     t.call("archivePasswordRemove", json!({ "id": mine_id }));
-    t.until_movies(&["Ronin"]);
+    t.until_movies(&["Collateral", "Ronin"]);
     let end = Instant::now() + Duration::from_secs(60);
-    while t.locked() < 2 {
+    while t.locked() < 3 {
         assert!(Instant::now() < end, "not locked again");
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -263,7 +354,7 @@ fn passwords_open_locked_archives() {
         "archivePasswordAdd",
         json!({ "label": "again", "password": RIGHT }),
     );
-    t.until_movies(&["Heat", "Ronin"]);
+    t.until_movies(&["Collateral", "Heat", "Ronin"]);
 
     // The options.
     let v = t.call(

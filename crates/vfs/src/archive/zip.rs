@@ -1,6 +1,7 @@
 //! The ZIP central directory (APPNOTE 6.3.10), including ZIP64 and spanned sets.
 
 use super::parts::{Parts, damaged, incomplete};
+use super::zipcrypt::Crypt;
 use super::{Data, Item, clean_path};
 use crate::Result;
 
@@ -117,7 +118,8 @@ async fn directory(parts: &Parts) -> Result<Directory> {
 }
 
 /// The entries of a ZIP archive. `spanned`: offsets count from the start of each part.
-pub(crate) async fn read(parts: &Parts, spanned: bool) -> Result<Vec<Item>> {
+/// `password`: whether one was given; without it encrypted entries are locked.
+pub(crate) async fn read(parts: &Parts, spanned: bool, password: bool) -> Result<Vec<Item>> {
     let d = directory(parts).await?;
     if spanned && d.disk as usize + 1 != parts.count() {
         let have = parts.count() - 1;
@@ -142,7 +144,7 @@ pub(crate) async fn read(parts: &Parts, spanned: bool) -> Result<Vec<Item>> {
     while i + 46 <= cd.len() && u32le(&cd, i) == CENTRAL {
         let h = &cd[i..];
         let flags = u16le(h, 8);
-        let method = u16le(h, 10);
+        let mut method = u16le(h, 10);
         let (nlen, xlen, clen) = (
             u16le(h, 28) as usize,
             u16le(h, 30) as usize,
@@ -156,6 +158,11 @@ pub(crate) async fn read(parts: &Parts, spanned: bool) -> Result<Vec<Item>> {
         let mut disk = u32::from(u16le(h, 34));
         let mut local = u64::from(u32le(h, 42));
         let mut mtime = dos_time(u16le(h, 14), u16le(h, 12));
+        // ZipCrypto's check byte: the CRC's high byte, or the time's with a data descriptor.
+        let mut crypt = Crypt::Zip {
+            check: (u32le(h, 16) >> 24) as u8,
+            alt: (flags & 8 != 0).then_some((u16le(h, 12) >> 8) as u8),
+        };
         let name = name_of(&h[46..46 + nlen], flags & 0x800 != 0);
         // Extra fields: ZIP64 sizes and offsets, the Unix modification time.
         let extra = &h[46 + nlen..46 + nlen + xlen];
@@ -182,6 +189,10 @@ pub(crate) async fn read(parts: &Parts, spanned: bool) -> Result<Vec<Item>> {
                 if disk == 0xFFFF && k + 4 <= f.len() {
                     disk = u32le(f, k);
                 }
+            } else if id == 0x9901 && method == 99 && f.len() >= 7 && &f[2..4] == b"AE" {
+                // WinZip AES: version, vendor, strength, the actual compression method.
+                crypt = Crypt::Aes { strength: f[4] };
+                method = u16le(f, 5);
             } else if id == 0x5455 && f.len() >= 5 && f[0] & 1 != 0 {
                 mtime = i64::from(i32::from_le_bytes(f[1..5].try_into().unwrap()));
             }
@@ -194,14 +205,19 @@ pub(crate) async fn read(parts: &Parts, spanned: bool) -> Result<Vec<Item>> {
         let header = global(disk, local)?;
         let data = if is_dir {
             Data::Stored(0)
-        } else if encrypted {
+        } else if encrypted && !password {
             Data::Locked
+        } else if encrypted && flags & 0x40 != 0 {
+            Data::Unsupported("PKWARE strong encryption".into())
+        } else if encrypted && method == 99 {
+            Data::Unsupported("AES encryption without its extra field".into())
         } else {
             match method {
                 0 | 8 => Data::ZipLocal {
                     header,
                     method,
                     csize,
+                    crypt: encrypted.then_some(crypt),
                 },
                 9 => Data::Unsupported("Deflate64 compression".into()),
                 12 => Data::Unsupported("bzip2 compression".into()),
