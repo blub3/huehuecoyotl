@@ -270,7 +270,13 @@ async fn scan(inner: &Arc<Inner>, source_id: i64) -> Result<(), String> {
     if content == "audiobooks" {
         return scan_books(inner, src, source_id, &VPath::new(root)).await;
     }
-    let res = scan_source(&inner.lib, src, source_id, &VPath::new(root)).await;
+    let shared: Arc<dyn huehuecoyotl_vfs::Source> = match &remote {
+        None => Arc::new(huehuecoyotl_vfs::LocalSource),
+        Some(s) => s.clone(),
+    };
+    let res = scan_source(&inner.lib, &shared, source_id, &VPath::new(root)).await;
+    // Issue #205: archives whose parts changed are opened again at their next read.
+    inner.forget_archives(source_id);
     if let Err(ScanError::Vfs(huehuecoyotl_vfs::VfsError::Unreachable(_))) = &res {
         inner.set_online(source_id, false);
     }

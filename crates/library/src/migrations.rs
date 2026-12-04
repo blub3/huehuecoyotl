@@ -235,6 +235,9 @@ UPDATE item SET files_title = title WHERE kind = 'artist';
     Migration::Sql(crate::managed::SCHEMA),
     // 18 (3.0, issue #154): imports into the library, one job per album, movie, show or book.
     Migration::Sql(crate::imports::SCHEMA),
+    // 19 (3.1, issue #205): archives in library folders and their state after the last scan.
+    // Files inside an archive are stored as the archive's path, `//` and the path inside it.
+    Migration::Sql(crate::archives::SCHEMA),
 ];
 
 /// The old and new kind constraint of `item`.

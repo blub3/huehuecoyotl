@@ -63,7 +63,8 @@ async fn open_original(inner: &Arc<Inner>, file: i64) -> CResult<(Arc<dyn Source
         .await?
         .ok_or_else(|| CoreError::new(ErrorKind::NotFound, "the file's source"))?;
     let root = VPath::new(src_row.root.unwrap_or_else(|| "/".into()));
-    let src = source_connection(inner, source).await?;
+    // Issue #205: a file inside an archive is read from the archive.
+    let src: Arc<dyn Source> = inner.archive_source(source).await?;
     Ok((src, root.join(&rel), size as u64))
 }
 

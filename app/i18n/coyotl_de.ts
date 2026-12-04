@@ -6356,42 +6356,70 @@
         </translation>
     </message>
     <message>
-        <location filename="../qml/ShareCard.qml" line="76"/>
+        <location filename="../qml/ShareCard.qml" line="57"/>
+        <source>incomplete, missing %1</source>
+        <translation>unvollständig, es fehlt %1</translation>
+    </message>
+    <message>
+        <location filename="../qml/ShareCard.qml" line="57"/>
+        <source>incomplete</source>
+        <translation>unvollständig</translation>
+    </message>
+    <message>
+        <location filename="../qml/ShareCard.qml" line="58"/>
+        <source>damaged</source>
+        <translation>beschädigt</translation>
+    </message>
+    <message>
+        <location filename="../qml/ShareCard.qml" line="59"/>
+        <source>waiting for a password</source>
+        <translation>wartet auf ein Passwort</translation>
+    </message>
+    <message numerus="yes">
+        <location filename="../qml/ShareCard.qml" line="64"/>
+        <source>%n archive(s) need attention:</source>
+        <translation>
+            <numerusform>%n Archiv braucht Aufmerksamkeit:</numerusform>
+            <numerusform>%n Archive brauchen Aufmerksamkeit:</numerusform>
+        </translation>
+    </message>
+    <message>
+        <location filename="../qml/ShareCard.qml" line="88"/>
         <source>Close %1</source>
         <translation>%1 zuklappen</translation>
     </message>
     <message>
-        <location filename="../qml/ShareCard.qml" line="76"/>
+        <location filename="../qml/ShareCard.qml" line="88"/>
         <source>Open %1</source>
         <translation>%1 aufklappen</translation>
     </message>
     <message>
-        <location filename="../qml/ShareCard.qml" line="104"/>
+        <location filename="../qml/ShareCard.qml" line="116"/>
         <source>This computer</source>
         <translation>Dieser Computer</translation>
     </message>
     <message>
-        <location filename="../qml/ShareCard.qml" line="112"/>
+        <location filename="../qml/ShareCard.qml" line="124"/>
         <source>always here</source>
         <translation>immer da</translation>
     </message>
     <message>
-        <location filename="../qml/ShareCard.qml" line="112"/>
+        <location filename="../qml/ShareCard.qml" line="124"/>
         <source>online</source>
         <translation>online</translation>
     </message>
     <message>
-        <location filename="../qml/ShareCard.qml" line="112"/>
+        <location filename="../qml/ShareCard.qml" line="124"/>
         <source>offline · saved copies play</source>
         <translation>offline · gespeicherte Kopien spielen</translation>
     </message>
     <message>
-        <location filename="../qml/ShareCard.qml" line="113"/>
+        <location filename="../qml/ShareCard.qml" line="125"/>
         <source>as %1</source>
         <translation>als %1</translation>
     </message>
     <message numerus="yes">
-        <location filename="../qml/ShareCard.qml" line="114"/>
+        <location filename="../qml/ShareCard.qml" line="126"/>
         <source>%n folder(s)</source>
         <translation>
             <numerusform>%n Ordner</numerusform>
@@ -6399,28 +6427,28 @@
         </translation>
     </message>
     <message>
-        <location filename="../qml/ShareCard.qml" line="122"/>
+        <location filename="../qml/ShareCard.qml" line="134"/>
         <source>Add folders</source>
         <translation>Ordner hinzufügen</translation>
     </message>
     <message>
-        <location filename="../qml/ShareCard.qml" line="133"/>
+        <location filename="../qml/ShareCard.qml" line="145"/>
         <source>Edit share</source>
         <translation>Freigabe bearbeiten</translation>
     </message>
     <message>
-        <location filename="../qml/ShareCard.qml" line="143"/>
-        <location filename="../qml/ShareCard.qml" line="229"/>
+        <location filename="../qml/ShareCard.qml" line="155"/>
+        <location filename="../qml/ShareCard.qml" line="252"/>
         <source>Rescan</source>
         <translation>Neu durchsuchen</translation>
     </message>
     <message>
-        <location filename="../qml/ShareCard.qml" line="144"/>
+        <location filename="../qml/ShareCard.qml" line="156"/>
         <source>Rescan every folder of %1</source>
         <translation>Alle Ordner von %1 neu durchsuchen</translation>
     </message>
     <message numerus="yes">
-        <location filename="../qml/ShareCard.qml" line="207"/>
+        <location filename="../qml/ShareCard.qml" line="219"/>
         <source>%n item(s) are no longer in this folder:</source>
         <translation>
             <numerusform>%n Titel ist nicht mehr in diesem Ordner:</numerusform>
@@ -6428,7 +6456,7 @@
         </translation>
     </message>
     <message numerus="yes">
-        <location filename="../qml/ShareCard.qml" line="208"/>
+        <location filename="../qml/ShareCard.qml" line="220"/>
         <source>%n in your library and stay,</source>
         <translation>
             <numerusform>%n ist in deiner Bibliothek und bleibt,</numerusform>
@@ -6436,7 +6464,7 @@
         </translation>
     </message>
     <message numerus="yes">
-        <location filename="../qml/ShareCard.qml" line="209"/>
+        <location filename="../qml/ShareCard.qml" line="221"/>
         <source>%n were only here and have left the app.</source>
         <translation>
             <numerusform>%n war nur hier und ist aus der App verschwunden.</numerusform>
@@ -6444,12 +6472,12 @@
         </translation>
     </message>
     <message>
-        <location filename="../qml/ShareCard.qml" line="217"/>
+        <location filename="../qml/ShareCard.qml" line="240"/>
         <source>Show them</source>
         <translation>Anzeigen</translation>
     </message>
     <message>
-        <location filename="../qml/ShareCard.qml" line="240"/>
+        <location filename="../qml/ShareCard.qml" line="263"/>
         <source>Remove…</source>
         <translation>Entfernen …</translation>
     </message>

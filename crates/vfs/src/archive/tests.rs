@@ -520,3 +520,78 @@ async fn tar_gz_in_two_members() {
     .await;
     assert_eq!(read_all(&src, "/Show/pax name ü.mkv", 2).await, b"pax");
 }
+
+/// Issue #205: `archive//inner` paths are split only after a file an archive opens by.
+#[test]
+fn archive_paths() {
+    let split =
+        |p: &str| split_archive_path(&VPath::new(p)).map(|(a, i)| (a.to_string(), i.to_string()));
+    assert_eq!(
+        split("/m/Film.part1.rar//Film (2019)/film.mkv"),
+        Some(("/m/Film.part1.rar".into(), "/Film (2019)/film.mkv".into()))
+    );
+    assert_eq!(
+        split("/m/clip.zip.001//clip.mkv"),
+        Some(("/m/clip.zip.001".into(), "/clip.mkv".into()))
+    );
+    assert_eq!(
+        split("/m/a.zip/"),
+        Some(("/m/a.zip".into(), "/".into())),
+        "the parent of a top file"
+    );
+    assert_eq!(split("//m/a.mkv"), None);
+    assert_eq!(split("/m//a.mkv"), None);
+    assert_eq!(split("/m/a.mkv"), None);
+    assert_eq!(
+        split("/m/a.r00//x.mkv"),
+        None,
+        "a part that is not the first"
+    );
+    let p = archive_path(&VPath::new("/m/a.zip"), &VPath::new("/d/x.mkv"));
+    assert_eq!(p.as_str(), "/m/a.zip//d/x.mkv");
+    assert_eq!(p.parent().unwrap().as_str(), "/m/a.zip//d");
+}
+
+/// Issue #205: the layer reads into archives, passes other paths on, and writes nothing inside.
+#[tokio::test]
+async fn layer_reads_into_archives() {
+    let d = tempfile::tempdir().unwrap();
+    let data = sample(250_000, 9);
+    let mut z = ZipW::new(false, None);
+    z.add("Clip (2020)/clip.mkv", &data, 0, 0);
+    z.add("top.srt", b"1\n", 0, 0);
+    for (i, c) in z.finish().chunks(90_000).enumerate() {
+        write(d.path(), &format!("clip.zip.{:03}", i + 1), c);
+    }
+    let plain = write(d.path(), "plain.mkv", b"plain");
+    let first = VPath::new(d.path().join("clip.zip.001").to_string_lossy());
+    let layer = ArchiveLayer::new(Arc::new(LocalSource), ArchiveOptions::default());
+    let inner = archive_path(&first, &VPath::new("/Clip (2020)/clip.mkv"));
+    let e = layer.stat(&inner).await.unwrap();
+    assert_eq!((e.size, e.path.clone()), (250_000, inner.clone()));
+    let got = layer.read_at(&inner, 89_000, 3000).await.unwrap();
+    assert_eq!(&got[..], &data[89_000..92_000]);
+    assert_eq!(layer.size_of(&inner).await.unwrap(), 250_000);
+    let top = layer
+        .list(&inner.parent().unwrap().parent().unwrap())
+        .await
+        .unwrap();
+    let names: Vec<_> = top.iter().map(|e| e.path.to_string()).collect();
+    assert_eq!(
+        names,
+        [
+            archive_path(&first, &VPath::new("/Clip (2020)")).to_string(),
+            archive_path(&first, &VPath::new("/top.srt")).to_string()
+        ]
+    );
+    // The archive stays open: the same one answers the next read.
+    let a = layer.archive(&first).await.unwrap();
+    assert!(Arc::ptr_eq(&a, &layer.archive(&first).await.unwrap()));
+    layer.forget(&first);
+    assert!(!Arc::ptr_eq(&a, &layer.archive(&first).await.unwrap()));
+    assert_eq!(&layer.read_at(&plain, 0, 5).await.unwrap()[..], b"plain");
+    assert!(matches!(
+        layer.remove(&inner).await,
+        Err(VfsError::ReadOnly(_))
+    ));
+}

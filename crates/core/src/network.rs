@@ -9,8 +9,8 @@ use std::time::Duration;
 use huehuecoyotl_library::catalog;
 use huehuecoyotl_library::jobs;
 use huehuecoyotl_vfs::{
-    MediaKind, Protocol, RemoteConfig, RemoteSource, VPath, VfsError, find_sidecar_subtitles,
-    media_kind, remote,
+    MediaKind, Protocol, RemoteConfig, RemoteSource, Source, VPath, VfsError,
+    find_sidecar_subtitles, media_kind, remote,
 };
 use serde::Deserialize;
 
@@ -246,14 +246,15 @@ pub(crate) fn spawn_reconnect(inner: &Arc<Inner>) {
     });
 }
 
-/// Prepare a file on a network source for playback.
+/// Prepare a file on a network source, or inside an archive, for playback.
 pub(crate) async fn prepare_remote(
     inner: &Arc<Inner>,
     source_id: i64,
     path: &str,
     ticket_id: u64,
 ) -> CResult<Ticket> {
-    let src = inner.remote_source(source_id).await?;
+    // Issue #205: also a file inside an archive, on a share or on this computer.
+    let src = inner.archive_source(source_id).await?;
     let vp = VPath::new(path);
     let entry = match src.stat(&vp).await {
         Err(VfsError::Unreachable(m)) => {

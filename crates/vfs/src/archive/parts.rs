@@ -1,5 +1,6 @@
 //! The parts of an archive read as one stream, and which file names belong to which archive.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::{Entry, Result, Source, VPath, VfsError};
@@ -87,6 +88,11 @@ impl Parts {
 
 pub(crate) fn damaged(why: &str) -> VfsError {
     VfsError::Internal(format!("damaged archive: {why}"))
+}
+
+/// Parts are missing or shorter than the headers say (issue #205: the set is Incomplete).
+pub(crate) fn incomplete(why: &str) -> VfsError {
+    VfsError::NotFound(format!("parts of the archive: {why}"))
 }
 
 /// The archive formats read without unpacking (issue #202).
@@ -273,6 +279,150 @@ pub fn archive_set(first: &VPath, siblings: &[Entry]) -> Result<ArchiveSet> {
     })
 }
 
+/// How the parts of a set are named, from the name of the file it opens by.
+enum Naming {
+    /// `stem.001`, `stem.002` …
+    Numbered {
+        stem: String,
+        width: usize,
+    },
+    /// `base.part1.rar`, `base.part2.rar` …
+    RarPart {
+        base: String,
+        width: usize,
+    },
+    /// `stem.rar`, then `stem.r00` … `stem.r99`, `stem.s00` …
+    OldRar {
+        stem: String,
+    },
+    /// `stem.z01` … then `stem.zip` last.
+    Spanned {
+        stem: String,
+    },
+    Single,
+}
+
+impl Naming {
+    fn of(first: &str) -> Naming {
+        let lower = first.to_ascii_lowercase();
+        // ASCII lower-casing keeps byte offsets, so the stems keep the first name's spelling.
+        let cut = |n: usize| first[..n].to_string();
+        if let Some((stem, _)) = numbered(&lower) {
+            return Naming::Numbered {
+                stem: cut(stem.len()),
+                width: lower.len() - stem.len() - 1,
+            };
+        }
+        if let Some((base, _, width)) = rar_part(&lower) {
+            return Naming::RarPart {
+                base: cut(base.len()),
+                width,
+            };
+        }
+        if lower.ends_with(".rar") {
+            return Naming::OldRar {
+                stem: cut(lower.len() - 4),
+            };
+        }
+        if lower.ends_with(".zip") {
+            return Naming::Spanned {
+                stem: cut(lower.len() - 4),
+            };
+        }
+        Naming::Single
+    }
+
+    /// The number of a part of this set (1 for the first), from its name.
+    fn index(&self, name: &str) -> Option<u32> {
+        let lower = name.to_ascii_lowercase();
+        let same = |a: &str, b: &str| a == b.to_ascii_lowercase();
+        match self {
+            Naming::Numbered { stem, .. } => {
+                numbered(&lower).and_then(|(s, n)| same(s, stem).then_some(n))
+            }
+            Naming::RarPart { base, .. } => {
+                rar_part(&lower).and_then(|(b, n, _)| same(b, base).then_some(n))
+            }
+            Naming::OldRar { stem } => {
+                let (s, ext) = lower.rsplit_once('.')?;
+                if !same(s, stem) {
+                    return None;
+                }
+                if ext == "rar" {
+                    return Some(1);
+                }
+                old_rar_part(&lower).then(|| {
+                    let b = ext.as_bytes();
+                    2 + u32::from(b[0] - b'r') * 100
+                        + u32::from(b[1] - b'0') * 10
+                        + u32::from(b[2] - b'0')
+                })
+            }
+            Naming::Spanned { stem } => {
+                spanned_part(&lower).and_then(|(s, n)| same(s, stem).then_some(n))
+            }
+            Naming::Single => None,
+        }
+    }
+
+    /// The name of part `n` (1 for the first; for a spanned ZIP the `.zNN` parts).
+    fn name(&self, n: u32) -> Option<String> {
+        Some(match self {
+            Naming::Numbered { stem, width } => format!("{stem}.{n:0width$}"),
+            Naming::RarPart { base, width } => format!("{base}.part{n:0width$}.rar"),
+            Naming::OldRar { stem } if n == 1 => format!("{stem}.rar"),
+            Naming::OldRar { stem } => {
+                let i = n.checked_sub(2)?;
+                let letter = char::from(b'r' + u8::try_from(i / 100).ok().filter(|l| *l <= 8)?);
+                format!("{stem}.{letter}{:02}", i % 100)
+            }
+            Naming::Spanned { stem } => format!("{stem}.z{n:02}"),
+            Naming::Single => return None,
+        })
+    }
+}
+
+/// Every file of the folder that belongs to the archive opened by `first`, `first` included,
+/// also parts after a gap (issue #205: a change to any of them is a change to the set).
+pub fn set_files<'a>(first: &VPath, siblings: &'a [Entry]) -> Vec<&'a Entry> {
+    let name = first.file_name();
+    let naming = Naming::of(name);
+    siblings
+        .iter()
+        .filter(|e| !e.is_dir && (e.name == name || naming.index(&e.name).is_some()))
+        .collect()
+}
+
+/// The names of the parts missing between the first and the last part in the folder. `found`:
+/// how many parts the set has before its first gap ([`ArchiveSet::parts`]; for a spanned ZIP
+/// its `.zNN` parts). An archive whose last part says more follow names part `found + 1` too
+/// ([`next_part_name`]).
+pub fn missing_parts(first: &VPath, siblings: &[Entry]) -> Vec<String> {
+    let naming = Naming::of(first.file_name());
+    let present: BTreeSet<u32> = siblings
+        .iter()
+        .filter(|e| !e.is_dir)
+        .filter_map(|e| naming.index(&e.name))
+        .collect();
+    let Some(&last) = present.last() else {
+        return Vec::new();
+    };
+    let from = if matches!(naming, Naming::Spanned { .. }) {
+        1
+    } else {
+        2
+    };
+    (from..last)
+        .filter(|n| !present.contains(n))
+        .filter_map(|n| naming.name(n))
+        .collect()
+}
+
+/// The name of the part after the `count` parts found, for "part N is missing".
+pub fn next_part_name(first: &VPath, count: usize) -> Option<String> {
+    Naming::of(first.file_name()).name(u32::try_from(count).ok()? + 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,5 +498,59 @@ mod tests {
         assert_eq!(names, ["g.rar", "g.r00", "g.r01"]);
         let s = archive_set(&VPath::new("/m/o.tar"), &sib).unwrap();
         assert_eq!(s.parts, [VPath::new("/m/o.tar")]);
+    }
+
+    /// Issue #205: the files of a set, and the names of the parts missing in a gap.
+    #[test]
+    fn set_files_and_missing_parts() {
+        let sib: Vec<_> = [
+            "Show.S01E01.rar",
+            "Show.S01E01.r00",
+            "show.s01e01.r03",
+            "Show.S01E01.nfo",
+            "Show.S01E02.rar",
+            "Film.part01.rar",
+            "Film.part04.rar",
+            "n.zip.001",
+            "n.zip.003",
+            "m.z02",
+            "m.zip",
+            "t.tar",
+        ]
+        .iter()
+        .map(|n| entry(n))
+        .collect();
+        let names = |v: Vec<&Entry>| v.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+        let p = |n: &str| VPath::new(format!("/m/{n}"));
+        assert_eq!(
+            names(set_files(&p("Show.S01E01.rar"), &sib)),
+            ["Show.S01E01.rar", "Show.S01E01.r00", "show.s01e01.r03"]
+        );
+        assert_eq!(
+            missing_parts(&p("Show.S01E01.rar"), &sib),
+            ["Show.S01E01.r01", "Show.S01E01.r02"]
+        );
+        assert!(missing_parts(&p("Show.S01E02.rar"), &sib).is_empty());
+        assert_eq!(
+            missing_parts(&p("Film.part01.rar"), &sib),
+            ["Film.part02.rar", "Film.part03.rar"]
+        );
+        assert_eq!(missing_parts(&p("n.zip.001"), &sib), ["n.zip.002"]);
+        assert_eq!(missing_parts(&p("m.zip"), &sib), ["m.z01"]);
+        assert!(missing_parts(&p("t.tar"), &sib).is_empty());
+        assert_eq!(names(set_files(&p("t.tar"), &sib)), ["t.tar"]);
+        assert_eq!(
+            next_part_name(&p("Show.S01E01.rar"), 1).unwrap(),
+            "Show.S01E01.r00"
+        );
+        assert_eq!(
+            next_part_name(&p("Show.S01E01.rar"), 101).unwrap(),
+            "Show.S01E01.s00"
+        );
+        assert_eq!(
+            next_part_name(&p("Film.part01.rar"), 4).unwrap(),
+            "Film.part05.rar"
+        );
+        assert_eq!(next_part_name(&p("t.tar"), 1), None);
     }
 }

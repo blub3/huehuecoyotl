@@ -51,6 +51,18 @@ FocusScope {
         if (!f.online) return qsTr("offline")
         return f.content === "music" || f.content === "audiobooks" ? qsTr("%n file(s)", "", f.files) : qsTr("%n video(s)", "", f.files)
     }
+    // Issue #205: archives of a folder that are incomplete, damaged or waiting for a password.
+    function archiveState(a) {
+        if (a.state === "incomplete")
+            return a.missing && a.missing.length > 0 ? qsTr("incomplete, missing %1").arg(a.missing.join(", ")) : qsTr("incomplete")
+        if (a.state === "damaged") return qsTr("damaged")
+        return qsTr("waiting for a password")
+    }
+    function archivesLabel(list) {
+        if (!list || list.length === 0) return ""
+        const each = list.map(a => a.path.split("/").pop() + " (" + archiveState(a) + ")")
+        return qsTr("%n archive(s) need attention:", "", list.length) + " " + each.join("; ")
+    }
 
     implicitHeight: box.implicitHeight
     Rectangle {
@@ -156,7 +168,7 @@ FocusScope {
                     required property var modelData
                     required property int index
                     Layout.fillWidth: true
-                    implicitHeight: row.modelData.gone ? 84 : 56
+                    implicitHeight: 56 + (row.modelData.gone ? 28 : 0) + (row.modelData.archives ? 28 : 0)
                     Rectangle { width: parent.width; height: 1; color: Theme.surfaceHi }
                     Rectangle {
                         anchors.fill: parent
@@ -208,6 +220,17 @@ FocusScope {
                                         + qsTr("%n in your library and stay,", "", Number(row.modelData.gone.kept)) + " "
                                         + qsTr("%n were only here and have left the app.", "", Number(row.modelData.gone.left))
                                       : ""
+                            }
+                            Label {
+                                objectName: "archivesNote" + row.index
+                                visible: !!row.modelData.archives
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                maximumLineCount: 2
+                                elide: Text.ElideRight
+                                color: Theme.accent
+                                font.pixelSize: Theme.fontSmall
+                                text: card.archivesLabel(row.modelData.archives)
                             }
                         }
                         FocusButton {
