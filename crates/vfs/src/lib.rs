@@ -3,6 +3,7 @@
 //! Nothing above this crate knows which protocol a file lives on. M1 ships the local backend;
 //! SMB, NFS, WebDAV, SFTP and FTP follow in M3 behind Cargo features.
 
+pub mod archive;
 #[cfg(feature = "ftp")]
 mod ftp;
 mod local;
@@ -18,6 +19,9 @@ mod srvsvc;
 mod webdav;
 pub mod write;
 
+pub use archive::{
+    ArchiveEntry, ArchiveFormat, ArchiveOptions, ArchiveRole, ArchiveSource, archive_role,
+};
 pub use local::LocalSource;
 pub use media::{MediaKind, find_sidecar_subtitles, media_kind};
 pub use remote::{Protocol, RemoteConfig, RemoteSource};

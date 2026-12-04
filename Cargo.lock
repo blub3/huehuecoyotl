@@ -1713,6 +1713,7 @@ version = "3.0.1"
 dependencies = [
  "async-trait",
  "bytes 1.12.1",
+ "flate2",
  "futures-util",
  "httpdate",
  "nfs-rs",
