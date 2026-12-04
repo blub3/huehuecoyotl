@@ -36,6 +36,10 @@ pub struct NetworkSpec {
     /// `video` (default) or `music` (2.0, SPEC 6).
     #[serde(default)]
     pub content: String,
+    /// Issue #198: the passphrase of the client certificate's key, kept in the keystore like the
+    /// password and never in the settings.
+    #[serde(default)]
+    pub client_passphrase: String,
 }
 
 impl NetworkSpec {
@@ -52,6 +56,27 @@ impl NetworkSpec {
             s.cfg.share = format!("/{}", s.cfg.share); // an export path
         }
         s.cfg.user = s.cfg.user.trim().to_string();
+        // Issue #198: files left empty are none; a token is for WebDAV only.
+        for f in [
+            &mut s.cfg.client_cert,
+            &mut s.cfg.client_key,
+            &mut s.cfg.ca_file,
+        ] {
+            *f = f
+                .take()
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty());
+        }
+        if s.cfg.client_cert.is_none() {
+            s.cfg.client_key = None;
+        }
+        s.cfg.client_passphrase = std::mem::take(&mut s.client_passphrase);
+        if s.cfg.protocol != Protocol::Webdav {
+            s.cfg.token = false;
+        }
+        if s.cfg.token {
+            s.cfg.user = String::new();
+        }
         if s.cfg.host.is_empty() {
             return Err(CoreError::new(
                 ErrorKind::Unsupported,
@@ -87,6 +112,35 @@ pub(crate) fn display_url(kind: &str, config_json: &str, root: &str) -> String {
     match serde_json::from_str::<RemoteConfig>(config_json) {
         Ok(c) => format!("{}{}", c.display_url().trim_end_matches('/'), root),
         Err(_) => format!("{kind}://?"),
+    }
+}
+
+/// The password and, for a client certificate, its passphrase, from the keystore (issue #198).
+pub(crate) async fn load_secrets(cfg: &mut RemoteConfig, reference: String) {
+    let cert = cfg.client_cert.is_some();
+    let (password, passphrase) = tokio::task::spawn_blocking(move || {
+        let pass = if cert {
+            secrets::load_password(&secrets::cert_ref(&reference))
+        } else {
+            String::new()
+        };
+        (secrets::load_password(&reference), pass)
+    })
+    .await
+    .unwrap_or_default();
+    cfg.password = password;
+    cfg.client_passphrase = passphrase;
+}
+
+/// Store the passphrase of a share's client certificate next to its password (issue #198).
+pub(crate) async fn store_passphrase(reference: String, passphrase: String) {
+    let stored = tokio::task::spawn_blocking(move || {
+        secrets::store_password(&secrets::cert_ref(&reference), &passphrase)
+    })
+    .await
+    .unwrap_or(Ok(()));
+    if let Err(w) = stored {
+        tracing::warn!("{w}");
     }
 }
 
@@ -141,9 +195,7 @@ impl Inner {
             CoreError::new(ErrorKind::Internal, format!("source {id} settings: {e}"))
         })?;
         if let Some(r) = row.credential_ref.clone() {
-            cfg.password = tokio::task::spawn_blocking(move || secrets::load_password(&r))
-                .await
-                .unwrap_or_default();
+            load_secrets(&mut cfg, r).await;
         }
         let had_key = cfg.host_key.is_some();
         let res = connect(cfg.clone()).await;
@@ -214,7 +266,11 @@ impl Inner {
         spec: &NetworkSpec,
         password: &str,
     ) -> CResult<Arc<dyn RemoteSource>> {
-        let key = format!("{}\u{0}{password}", spec.config_json());
+        let key = format!(
+            "{}\u{0}{password}\u{0}{}",
+            spec.config_json(),
+            spec.cfg.client_passphrase
+        );
         if let Some((k, s)) = self.probe.lock().unwrap().as_ref()
             && *k == key
         {
@@ -534,6 +590,10 @@ impl Core {
                     .unwrap_or(Ok(()));
             if let Err(w) = warning {
                 tracing::warn!("{w}");
+            }
+            if !spec.cfg.client_passphrase.is_empty() {
+                let reference = huehuecoyotl_library::shares::credential_ref(share);
+                store_passphrase(reference, spec.cfg.client_passphrase.clone()).await;
             }
             inner.remotes.lock().unwrap().insert(id, src);
             inner.probe.lock().unwrap().take();

@@ -272,10 +272,11 @@ impl crate::Core {
     pub fn export_diagnostics(&self, dest: &Path, app_info: &str) -> crate::CResult<u64> {
         use huehuecoyotl_library::{catalog, jobs};
         let inner = self.inner.clone();
-        let (libs, stats) = self.rt.block_on(async {
+        let (libs, stats, shares) = self.rt.block_on(async {
             let libs = inner.lib.read(catalog::libraries).await?;
             let stats = inner.lib.read(jobs::stats).await?;
-            Ok::<_, crate::CoreError>((libs, stats))
+            let shares = inner.lib.read(huehuecoyotl_library::shares::list).await?;
+            Ok::<_, crate::CoreError>((libs, stats, shares))
         })?;
         let offline = inner.offline.lock().unwrap().clone();
 
@@ -290,6 +291,38 @@ impl crate::Core {
             }
             if l.kind != "local" {
                 secrets.push((l.name.clone(), format!("<library-{}>", i + 1)));
+            }
+        }
+        // Issue #198: the shares' settings, their files (certificates and keys name the user's
+        // folders), and their passwords, tokens and passphrases, should any reach a log.
+        for (i, sh) in shares.iter().enumerate() {
+            let cfg: serde_json::Value = serde_json::from_str(&sh.config_json).unwrap_or_default();
+            for (field, label) in [
+                ("host", "host"),
+                ("user", "user"),
+                ("share", "share"),
+                ("client_cert", "file"),
+                ("client_key", "file"),
+                ("ca_file", "file"),
+                ("key_file", "file"),
+            ] {
+                if let Some(v) = cfg.get(field).and_then(|v| v.as_str())
+                    && !v.is_empty()
+                {
+                    secrets.push((v.to_string(), format!("<share-{}-{label}>", i + 1)));
+                }
+            }
+            let reference = huehuecoyotl_library::shares::credential_ref(sh.id);
+            for (secret, label) in [
+                (crate::secrets::load_password(&reference), "password"),
+                (
+                    crate::secrets::load_password(&crate::secrets::cert_ref(&reference)),
+                    "passphrase",
+                ),
+            ] {
+                if secret.len() >= 4 {
+                    secrets.push((secret, format!("<share-{}-{label}>", i + 1)));
+                }
             }
         }
         if let crate::secrets::KeyLoad::Found(key, _) = crate::secrets::load_tmdb_key() {

@@ -11,12 +11,15 @@ import "SharePorts.js" as SharePorts
 //    its shares, NFS asks for the export path, the others take an optional base folder. The
 //    connection is tested here. SFTP shows the server's key fingerprint to trust; FTPS and
 //    WebDAV over HTTPS show a certificate the system does not trust, to trust for this share
-//    (issue #197), and take an optional CA certificate file.
+//    (issue #197). Their Security section takes an optional CA certificate file and a client
+//    certificate with its key's passphrase (issue #198, which shows who it was issued to and
+//    until when); WebDAV signs in with a password or an access token.
 //  3 Folders: ShareFolderBrowser; the share is created with the first folders added, so
 //    leaving earlier keeps nothing, no password either.
 // A server and share already in the library leads to that share's "Add folders" instead
 // (`openExisting`). `backend` is the core or a test stub: discover(), shares(),
-// shareSignIn(spec, password), shareBrowse(...), shareCreate(...).
+// shareSignIn(spec, password), shareBrowse(...), shareCreate(...), and libraryCall
+// ("clientCertificate", {cert, key, passphrase}) for a client certificate (issue #198).
 FocusScope {
     id: flow
     property var backend: null
@@ -32,6 +35,8 @@ FocusScope {
     property bool implicitTls: false   // issue #197: FTPS implicit (990) instead of explicit
     property string certFingerprint: "" // a certificate trusted in the Sign in step
     property var certificate: null      // the certificate the server showed, not yet trusted
+    property bool token: false          // issue #198: WebDAV signs in with an access token
+    property var clientInfo: null       // issue #198: what the chosen client certificate says
     property bool portTyped: false  // issue #196: a port the user typed survives protocol changes
     property string portError: ""
     property var servers: []
@@ -43,7 +48,7 @@ FocusScope {
     property string hostKey: ""
     property bool busy: false
     property string status: ""
-    property var pending: ({ discover: 0, shares: 0, signIn: 0 })
+    property var pending: ({ discover: 0, shares: 0, signIn: 0, cert: 0 })
 
     readonly property var protocols: [
         { key: "smb", label: "SMB" }, { key: "nfs", label: "NFS" }, { key: "webdav", label: "WebDAV" },
@@ -62,18 +67,44 @@ FocusScope {
             host: host.trim(),
             port: port,
             share: share.trim(),
-            user: protocol === "nfs" ? "" : userField.text.trim(),
+            user: protocol === "nfs" || usesToken() ? "" : userField.text.trim(),
             tls: (protocol === "webdav" && tls) || protocol === "ftps",
             implicit_tls: protocol === "ftps" && implicitTls,
             cert_fingerprint: secure && certFingerprint !== "" ? certFingerprint : null,
             ca_file: secure && caField.text.trim() !== "" ? caField.text.trim() : null,
             key_file: protocol === "sftp" && keyField.text.trim() !== "" ? keyField.text.trim() : null,
+            client_cert: secure && clientCertField.text.trim() !== "" ? clientCertField.text.trim() : null,
+            client_key: secure && clientKeyField.visible && clientKeyField.text.trim() !== "" ? clientKeyField.text.trim() : null,
+            client_passphrase: secure && clientCertField.text.trim() !== "" ? clientPassField.text : "",
+            token: usesToken(),
             path: "",
             name: "",
             content: "video"
         }
     }
     function password() { return protocol === "nfs" ? "" : passwordField.text }
+    function usesToken() { return protocol === "webdav" && token }
+    // Issue #198: a PKCS#12 file holds its key; a PEM certificate may keep it in a file of its own.
+    function isPkcs12(path) { return /\.(p12|pfx)$/i.test(path.trim()) }
+    function describeCertificate() {
+        const cert = clientCertField.text.trim()
+        if (cert === "" || !backend) { clientInfo = null; pending.cert = 0; return }
+        pending.cert = backend.libraryCall("clientCertificate", {
+            cert: cert,
+            key: clientKeyField.visible ? clientKeyField.text.trim() : "",
+            passphrase: clientPassField.text
+        })
+    }
+    // Up and down through the visible fields of step 2.
+    function step2Move(item, delta, e) {
+        const list = [authPassword, userField, passwordField, keyField, shareField, caField,
+                      clientCertField, clientKeyField, clientPassField, connectButton].filter(i => i.visible)
+        const i = list.indexOf(item === authToken ? authPassword : item)
+        if (i + delta < 0) { upFromTop(e); return }
+        if (i + delta >= list.length) { e.accepted = false; return }
+        const to = list[i + delta]
+        ;(to === authPassword && flow.token ? authToken : to).forceActiveFocus()
+    }
     // Issue #196: the port field shows the standard port of the protocol (and HTTPS for WebDAV).
     function showStandardPort() {
         if (!portTyped) portField.text = SharePorts.text(0, coreOf(protocol), stepTls(), implicitTls)
@@ -102,7 +133,7 @@ FocusScope {
     }
     function focusStep() {
         if (step === 1) (servers.length > 0 ? serverList : protoRow).forceActiveFocus()
-        else if (step === 2) (protocol === "nfs" ? shareField : userField).forceActiveFocus()
+        else if (step === 2) (protocol === "nfs" ? shareField : protocol === "webdav" ? (token ? authToken : authPassword) : userField).forceActiveFocus()
         else folders.focusFirst()
     }
     // Up from the top of a step: the step back button, else on to the page (its Back button).
@@ -161,6 +192,14 @@ FocusScope {
             Qt.callLater(() => (d.shares.length > 0 ? shareList : userField).forceActiveFocus())
             return
         }
+        // Issue #198: a client certificate or token refused, or the key's passphrase missing.
+        if (d.refused) {
+            status = certInfo.refusalText(d.refused, d.detail)
+            const field = d.refused === "token" ? passwordField
+                        : d.refused.indexOf("passphrase") === 0 ? clientPassField : clientCertField
+            Qt.callLater(() => field.forceActiveFocus())
+            return
+        }
         // Issue #197: a certificate the system does not trust, to trust or not.
         if (d.certificate) {
             certificate = d.certificate
@@ -195,9 +234,11 @@ FocusScope {
         function onMusicDetailReady(requestId, kind, detail) {
             if (requestId === flow.pending.shares && kind === "shares") flow.known = detail.shares || []
             else if (requestId === flow.pending.signIn && kind === "shareSignIn") flow.signedIn(detail)
+            else if (requestId === flow.pending.cert && kind === "clientCertificate") flow.clientInfo = detail
         }
         function onRequestFailed(requestId, kind, message) {
             if (requestId === flow.pending.discover) { flow.searching = false; return }
+            if (requestId === flow.pending.cert) { flow.clientInfo = { refused: "certificateFile", detail: message }; return }
             if (requestId !== flow.pending.signIn) return
             flow.busy = false
             flow.status = message
@@ -449,23 +490,51 @@ FocusScope {
                 rowSpacing: 10
                 Layout.fillWidth: true
 
-                Label { visible: flow.protocol !== "nfs"; text: qsTr("User name"); color: Theme.text }
+                // Issue #198: WebDAV signs in with a password or an access token.
+                Label { visible: flow.protocol === "webdav"; text: qsTr("Sign in with"); color: Theme.text }
+                RowLayout {
+                    visible: flow.protocol === "webdav"
+                    spacing: 8
+                    FocusButton {
+                        id: authPassword
+                        objectName: "authPassword"
+                        text: qsTr("Password")
+                        primary: !flow.token
+                        Accessible.name: qsTr("Sign in with a password")
+                        Keys.onUpPressed: (e) => flow.step2Move(authPassword, -1, e)
+                        Keys.onDownPressed: (e) => flow.step2Move(authPassword, 1, e)
+                        KeyNavigation.right: authToken
+                        onClicked: flow.token = false
+                    }
+                    FocusButton {
+                        id: authToken
+                        objectName: "authToken"
+                        text: qsTr("Access token")
+                        primary: flow.token
+                        Accessible.name: qsTr("Sign in with an access token")
+                        Keys.onUpPressed: (e) => flow.step2Move(authToken, -1, e)
+                        Keys.onDownPressed: (e) => flow.step2Move(authToken, 1, e)
+                        KeyNavigation.left: authPassword
+                        onClicked: flow.token = true
+                    }
+                }
+                Label { visible: userField.visible; text: qsTr("User name"); color: Theme.text }
                 TextField {
                     id: userField
                     objectName: "userField"
-                    visible: flow.protocol !== "nfs"
+                    visible: flow.protocol !== "nfs" && !flow.usesToken()
                     Layout.fillWidth: true
                     placeholderText: flow.protocol === "smb" ? qsTr("Empty for guest access") : flow.coreProtocol === "ftp" ? qsTr("Empty for anonymous") : ""
                     Accessible.name: qsTr("User name")
                     inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                    Keys.onUpPressed: (e) => flow.upFromTop(e)
-                    KeyNavigation.down: passwordField
+                    Keys.onUpPressed: (e) => flow.step2Move(userField, -1, e)
+                    Keys.onDownPressed: (e) => flow.step2Move(userField, 1, e)
                     onTextEdited: flow.smbShares = []
                     onAccepted: passwordField.forceActiveFocus()
                 }
                 Label {
                     visible: flow.protocol !== "nfs"
-                    text: flow.protocol === "sftp" && keyField.text.trim() !== "" ? qsTr("Key passphrase") : qsTr("Password")
+                    text: flow.usesToken() ? qsTr("Access token") : flow.protocol === "sftp" && keyField.text.trim() !== "" ? qsTr("Key passphrase") : qsTr("Password")
                     color: Theme.text
                 }
                 TextField {
@@ -475,10 +544,10 @@ FocusScope {
                     Layout.fillWidth: true
                     echoMode: TextInput.Password
                     placeholderText: flow.protocol === "sftp" && keyField.text.trim() !== "" ? qsTr("Empty if the key has none") : ""
-                    Accessible.name: flow.protocol === "sftp" && keyField.text.trim() !== "" ? qsTr("Key passphrase") : qsTr("Password")
+                    Accessible.name: flow.usesToken() ? qsTr("Access token") : flow.protocol === "sftp" && keyField.text.trim() !== "" ? qsTr("Key passphrase") : qsTr("Password")
                     inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
-                    KeyNavigation.up: userField
-                    KeyNavigation.down: flow.protocol === "sftp" ? keyField : shareField.visible ? shareField : connectButton
+                    Keys.onUpPressed: (e) => flow.step2Move(passwordField, -1, e)
+                    Keys.onDownPressed: (e) => flow.step2Move(passwordField, 1, e)
                     onTextEdited: flow.smbShares = []
                     onAccepted: flow.signIn()
                 }
@@ -490,8 +559,8 @@ FocusScope {
                     placeholderText: qsTr("Log in with a key instead of a password, e.g. ~/.ssh/id_ed25519")
                     Accessible.name: qsTr("Key file")
                     inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                    KeyNavigation.up: passwordField
-                    KeyNavigation.down: shareField
+                    Keys.onUpPressed: (e) => flow.step2Move(keyField, -1, e)
+                    Keys.onDownPressed: (e) => flow.step2Move(keyField, 1, e)
                     onAccepted: flow.signIn()
                 }
                 Label {
@@ -509,10 +578,20 @@ FocusScope {
                                    : flow.protocol === "sftp" ? qsTr("e.g. /srv/media") : qsTr("e.g. /dav")
                     Accessible.name: flow.protocol === "smb" ? qsTr("Share") : flow.protocol === "nfs" ? qsTr("Export path") : qsTr("Base folder")
                     inputMethodHints: Qt.ImhNoAutoUppercase
-                    Keys.onUpPressed: (e) => { if (flow.protocol === "nfs") flow.upFromTop(e); else (flow.protocol === "sftp" ? keyField : passwordField).forceActiveFocus() }
-                    KeyNavigation.down: flow.secure ? caField : connectButton
+                    Keys.onUpPressed: (e) => flow.step2Move(shareField, -1, e)
+                    Keys.onDownPressed: (e) => flow.step2Move(shareField, 1, e)
                     onTextEdited: flow.share = text
                     onAccepted: flow.signIn()
+                }
+                // Issues #197, #198: how the server and this computer show who they are.
+                Label {
+                    visible: flow.secure
+                    Layout.columnSpan: 2
+                    Layout.topMargin: 6
+                    text: qsTr("Security")
+                    color: Theme.textDim
+                    font.bold: true
+                    Accessible.role: Accessible.Heading
                 }
                 Label { visible: flow.secure; text: qsTr("CA certificate (optional)"); color: Theme.text }
                 TextField {
@@ -523,9 +602,58 @@ FocusScope {
                     placeholderText: qsTr("For a server signed by your own authority: a PEM file, e.g. ~/nas-ca.pem")
                     Accessible.name: qsTr("CA certificate file")
                     inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                    KeyNavigation.up: shareField
-                    KeyNavigation.down: connectButton
+                    Keys.onUpPressed: (e) => flow.step2Move(caField, -1, e)
+                    Keys.onDownPressed: (e) => flow.step2Move(caField, 1, e)
                     onAccepted: flow.signIn()
+                }
+                Label { visible: flow.secure; text: qsTr("Client certificate (optional)"); color: Theme.text }
+                TextField {
+                    id: clientCertField
+                    objectName: "clientCertField"
+                    visible: flow.secure
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("For a server that asks who you are: a PEM file with its key, or .p12/.pfx")
+                    Accessible.name: qsTr("Client certificate file")
+                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                    Keys.onUpPressed: (e) => flow.step2Move(clientCertField, -1, e)
+                    Keys.onDownPressed: (e) => flow.step2Move(clientCertField, 1, e)
+                    onEditingFinished: flow.describeCertificate()
+                    onAccepted: flow.signIn()
+                }
+                Label { visible: clientKeyField.visible; text: qsTr("Key file (optional)"); color: Theme.text }
+                TextField {
+                    id: clientKeyField
+                    objectName: "clientKeyField"
+                    visible: flow.secure && clientCertField.text.trim() !== "" && !flow.isPkcs12(clientCertField.text)
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("When the key is not in the certificate's file")
+                    Accessible.name: qsTr("Client certificate key file")
+                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                    Keys.onUpPressed: (e) => flow.step2Move(clientKeyField, -1, e)
+                    Keys.onDownPressed: (e) => flow.step2Move(clientKeyField, 1, e)
+                    onEditingFinished: flow.describeCertificate()
+                    onAccepted: flow.signIn()
+                }
+                Label { visible: clientPassField.visible; text: qsTr("Passphrase"); color: Theme.text }
+                TextField {
+                    id: clientPassField
+                    objectName: "clientPassField"
+                    visible: flow.secure && clientCertField.text.trim() !== ""
+                    Layout.fillWidth: true
+                    echoMode: TextInput.Password
+                    placeholderText: qsTr("Empty if the key has none")
+                    Accessible.name: qsTr("Client certificate passphrase")
+                    inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                    Keys.onUpPressed: (e) => flow.step2Move(clientPassField, -1, e)
+                    Keys.onDownPressed: (e) => flow.step2Move(clientPassField, 1, e)
+                    onEditingFinished: flow.describeCertificate()
+                    onAccepted: flow.signIn()
+                }
+                ClientCertificateInfo {
+                    id: certInfo
+                    objectName: "clientCertInfo"
+                    Layout.columnSpan: 2
+                    info: flow.secure && clientCertField.text.trim() !== "" ? flow.clientInfo : null
                 }
             }
             RowLayout {
@@ -536,7 +664,7 @@ FocusScope {
                     primary: true
                     enabled: !flow.busy
                     text: flow.protocol === "smb" && !flow.typeShare ? qsTr("Show shares") : qsTr("Connect")
-                    KeyNavigation.up: caField.visible ? caField : shareField.visible ? shareField : passwordField
+                    Keys.onUpPressed: (e) => flow.step2Move(connectButton, -1, e)
                     Keys.onDownPressed: {
                         if (flow.smbShares.length > 0) shareList.forceActiveFocus()
                         else if (certNote.visible) certNote.focusTrust()
@@ -626,7 +754,10 @@ FocusScope {
                 wrapMode: Text.Wrap
                 color: Theme.textDim
                 font.pixelSize: Theme.fontSmall
-                text: qsTr("The password is kept in your system's keyring once the first folders are added, never in the library.")
+                text: flow.secure && clientCertField.text.trim() !== ""
+                      ? qsTr("The password and the certificate's passphrase are kept in your system's keyring once the first folders are added, never in the library. The certificate stays where it is; the share remembers its place.")
+                      : flow.usesToken() ? qsTr("The access token is kept in your system's keyring once the first folders are added, never in the library.")
+                      : qsTr("The password is kept in your system's keyring once the first folders are added, never in the library.")
             }
         }
 

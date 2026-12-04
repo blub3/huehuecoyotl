@@ -172,6 +172,10 @@ pub(crate) async fn overview(inner: &Arc<Inner>) -> CResult<Value> {
                     tls: false,
                     host_key: None,
                     key_file: None,
+                    client_cert: None,
+                    client_key: None,
+                    client_passphrase: String::new(),
+                    token: false,
                     implicit_tls: false,
                     cert_fingerprint: None,
                     ca_file: None,
@@ -205,6 +209,9 @@ pub(crate) async fn overview(inner: &Arc<Inner>) -> CResult<Value> {
                 "certFingerprint": cfg.cert_fingerprint,
                 "caFile": cfg.ca_file,
                 "keyFile": cfg.key_file,
+                "clientCert": cfg.client_cert,
+                "clientKey": cfg.client_key,
+                "token": cfg.token,
                 "url": cfg.display_url(),
                 "online": !s.folders.iter().any(|f| offline.contains(&f.source_id)),
                 "folders": folders,
@@ -346,7 +353,7 @@ pub(crate) async fn remove_share(inner: &Arc<Inner>, share: i64) -> CResult<()> 
     }
     let reference = inner.lib.write(move |c| shares::remove(c, share)).await?;
     if let Some(r) = reference {
-        let _ = tokio::task::spawn_blocking(move || secrets::delete_password(&r)).await;
+        let _ = tokio::task::spawn_blocking(move || secrets::delete_secrets(&r)).await;
     }
     inner.mark_changed();
     Ok(())
@@ -367,10 +374,7 @@ pub(crate) async fn share_connection(
     }
     let mut c: RemoteConfig = serde_json::from_str(&found.config_json)
         .map_err(|e| CoreError::new(ErrorKind::Internal, format!("share {share} settings: {e}")))?;
-    let reference = shares::credential_ref(share);
-    c.password = tokio::task::spawn_blocking(move || secrets::load_password(&reference))
-        .await
-        .unwrap_or_default();
+    crate::network::load_secrets(&mut c, shares::credential_ref(share)).await;
     crate::network::connect_config(c).await
 }
 
@@ -575,7 +579,11 @@ fn parse_folders(folders_json: &str) -> CResult<Vec<(String, String, String)>> {
 /// these settings (then its "Add folders" opens instead of a second share). A server certificate
 /// the system does not trust answers `{certificate: {issue, fingerprint, subject, issuer,
 /// notBefore, notAfter, detail}}` (issue #197); trusting it signs in again with its fingerprint
-/// as `cert_fingerprint`.
+/// as `cert_fingerprint`. A client certificate or access token the server refuses, or a
+/// certificate that cannot be used, answers `{refused, detail}` (issue #198; `refused` is
+/// `clientCertificate`, `clientCertificateMissing`, `passphraseNeeded`, `passphraseWrong`,
+/// `certificateFile` or `token`). The spec may carry `client_passphrase`, which is never stored
+/// in the settings.
 pub(crate) async fn sign_in(inner: &Arc<Inner>, spec_json: &str, password: &str) -> CResult<Value> {
     let raw: Value = serde_json::from_str(spec_json).map_err(|e| {
         CoreError::new(
@@ -637,8 +645,12 @@ pub(crate) async fn sign_in(inner: &Arc<Inner>, spec_json: &str, password: &str)
         }
         // Issue #197: a certificate the system does not trust is shown, to trust or not.
         Ok(Err(e)) => {
-            return match tls::take_refused(&host, port) {
-                Some(p) => Ok(json!({ "certificate": p })),
+            if let Some(p) = tls::take_refused(&host, port) {
+                return Ok(json!({ "certificate": p }));
+            }
+            // Issue #198: a client certificate or token refused, or a passphrase missing.
+            return match tls::take_auth_refusal(&host, port) {
+                Some((why, detail)) => Ok(json!({ "refused": why, "detail": detail })),
                 None => Err(e),
             };
         }
@@ -706,6 +718,13 @@ pub(crate) async fn create(
         if let Err(w) = stored {
             tracing::warn!("{w}");
         }
+        if !cfg.client_passphrase.is_empty() {
+            crate::network::store_passphrase(
+                shares::credential_ref(share),
+                cfg.client_passphrase.clone(),
+            )
+            .await;
+        }
     }
     match add_folders(inner, share, folders, Some(src)).await {
         Ok(_) => {
@@ -728,8 +747,9 @@ pub(crate) async fn create(
 /// nothing is saved and `missing` names them. A new password is stored only when it works. When
 /// the new settings are those of another share (one server reached under two names), saving
 /// joins that share's folders into this one; a folder both have stays once. Answers `{ok,
-/// missing, joins: {id, name} | null, saved, hostKey}`, or with `certificate` as when signing in
-/// when the server's certificate is not trusted (issue #197).
+/// missing, joins: {id, name} | null, saved, hostKey}`, or with `certificate` or `refused` as
+/// when signing in (issues #197, #198). An empty `client_passphrase` keeps the stored one; the
+/// passphrase goes when the share no longer has a client certificate.
 pub(crate) async fn edit(
     inner: &Arc<Inner>,
     share: i64,
@@ -752,14 +772,18 @@ pub(crate) async fn edit(
             .flatten()
     });
     let new_password = !password.is_empty();
+    // Issue #198: an empty passphrase keeps the stored one, as the password does.
+    let new_passphrase = !cfg.client_passphrase.is_empty();
+    let mut stored = cfg.clone();
+    crate::network::load_secrets(&mut stored, shares::credential_ref(share)).await;
     cfg.password = if new_password {
         password.to_string()
     } else {
-        let reference = shares::credential_ref(share);
-        tokio::task::spawn_blocking(move || secrets::load_password(&reference))
-            .await
-            .unwrap_or_default()
+        stored.password
     };
+    if !new_passphrase {
+        cfg.client_passphrase = stored.client_passphrase;
+    }
     // Issue #197: a certificate trusted at the old address is not trusted at a new one.
     let same_place = old.as_ref().is_some_and(|o| {
         o.protocol == cfg.protocol && o.host.eq_ignore_ascii_case(&cfg.host) && o.port == cfg.port
@@ -780,9 +804,15 @@ pub(crate) async fn edit(
             ));
         }
         Ok(Err(e)) => {
-            return match tls::take_refused(&host, port) {
-                Some(p) => Ok(json!({
+            if let Some(p) = tls::take_refused(&host, port) {
+                return Ok(json!({
                     "ok": false, "missing": [], "joins": null, "saved": false, "certificate": p,
+                }));
+            }
+            return match tls::take_auth_refusal(&host, port) {
+                Some((why, detail)) => Ok(json!({
+                    "ok": false, "missing": [], "joins": null, "saved": false,
+                    "refused": why, "detail": detail,
                 })),
                 None => Err(e),
             };
@@ -850,7 +880,7 @@ pub(crate) async fn edit(
             .await?;
         folder_ids.extend(moved);
         if let Some(r) = reference {
-            tokio::task::spawn_blocking(move || secrets::delete_password(&r))
+            tokio::task::spawn_blocking(move || secrets::delete_secrets(&r))
                 .await
                 .ok();
         }
@@ -864,6 +894,18 @@ pub(crate) async fn edit(
         if let Err(w) = stored {
             tracing::warn!("{w}");
         }
+    }
+    if cfg.client_cert.is_none() {
+        let r = secrets::cert_ref(&shares::credential_ref(share));
+        tokio::task::spawn_blocking(move || secrets::delete_password(&r))
+            .await
+            .ok();
+    } else if new_passphrase {
+        crate::network::store_passphrase(
+            shares::credential_ref(share),
+            cfg.client_passphrase.clone(),
+        )
+        .await;
     }
     for id in folder_ids {
         inner.forget_source(id);
@@ -954,6 +996,41 @@ impl Core {
             Ok(overview_event(request_id, overview(&inner).await?))
         });
     }
+}
+
+/// Issue #198: what a client certificate file says (`{subject, issuer, notBefore, notAfter,
+/// fingerprint}`), or why it cannot be used (`{refused, detail}`). `args`: `{cert, key,
+/// passphrase, share}`; with `share` and no passphrase, the share's stored one is tried.
+pub(crate) async fn client_certificate(args: &Value) -> CResult<Value> {
+    let cert = args["cert"].as_str().unwrap_or("").trim().to_string();
+    if cert.is_empty() {
+        return Err(CoreError::new(
+            ErrorKind::Unsupported,
+            "Choose a certificate file.",
+        ));
+    }
+    let key = args["key"]
+        .as_str()
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty());
+    let mut passphrase = args["passphrase"].as_str().unwrap_or("").to_string();
+    if passphrase.is_empty()
+        && let Some(share) = args["share"].as_i64()
+    {
+        let r = secrets::cert_ref(&shares::credential_ref(share));
+        passphrase = tokio::task::spawn_blocking(move || secrets::load_password(&r))
+            .await
+            .unwrap_or_default();
+    }
+    let info = tokio::task::spawn_blocking(move || {
+        tls::describe_client_cert(&cert, key.as_deref(), &passphrase)
+    })
+    .await
+    .map_err(|e| CoreError::new(ErrorKind::Internal, e.to_string()))?;
+    Ok(match info {
+        Ok(i) => serde_json::to_value(i).unwrap_or_default(),
+        Err((why, detail)) => json!({ "refused": why, "detail": detail }),
+    })
 }
 
 impl Core {

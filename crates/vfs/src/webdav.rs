@@ -1,6 +1,7 @@
 //! WebDAV over HTTP(S): PROPFIND for listings, ranged GET for reads (SPEC 6).
 //! Built on reqwest with rustls on the ring provider and the OS certificate store; over HTTPS a
 //! certificate the system does not trust can be trusted for the share (issue #197, [`crate::tls`]).
+//! A share may log in with a client certificate or an access token instead (issue #198).
 
 use std::sync::Once;
 use std::time::{Duration, UNIX_EPOCH};
@@ -52,15 +53,47 @@ impl WebdavSource {
         Ok(Self { cfg, http, base })
     }
 
-    /// A certificate refused during the handshake (issue #197) says so.
+    /// A certificate refused during the handshake (issue #197) says so, and so does a client
+    /// certificate the server did not accept (issue #198).
     fn err(&self, e: reqwest::Error) -> VfsError {
-        if self.cfg.tls
-            && e.is_connect()
-            && let Some(p) = crate::tls::refused(&self.cfg.host, self.cfg.port())
-        {
-            return VfsError::Auth(p.message());
+        if self.cfg.tls {
+            if e.is_connect()
+                && let Some(p) = crate::tls::refused(&self.cfg.host, self.cfg.port())
+            {
+                return VfsError::Auth(p.message());
+            }
+            // What rustls said is only in the causes' words (reqwest wraps it twice).
+            let mut text = String::new();
+            let mut cause: Option<&dyn std::error::Error> = std::error::Error::source(&e);
+            while let Some(c) = cause {
+                text.push_str(": ");
+                text.push_str(&c.to_string());
+                cause = c.source();
+            }
+            if let Some(refused) = crate::tls::client_cert_refusal(
+                &self.cfg.host,
+                self.cfg.port(),
+                self.cfg.client_cert.is_some(),
+                &text,
+            ) {
+                return refused;
+            }
         }
         err(e)
+    }
+
+    /// HTTP 401 or 403 at login: with an access token, the token was refused (issue #198).
+    fn unauthorized(&self, status: StatusCode) -> VfsError {
+        if self.cfg.token {
+            crate::tls::refuse_auth(
+                &self.cfg.host,
+                self.cfg.port(),
+                crate::tls::AuthRefusal::Token,
+                &format!("HTTP {status}"),
+            )
+        } else {
+            VfsError::Auth(format!("HTTP {status}"))
+        }
     }
 
     fn url(&self, path: &VPath, dir: bool) -> Url {
@@ -86,7 +119,9 @@ impl WebdavSource {
 
     fn request(&self, method: Method, url: Url) -> reqwest::RequestBuilder {
         let rb = self.http.request(method, url);
-        if self.cfg.user.is_empty() {
+        if self.cfg.token {
+            rb.bearer_auth(&self.cfg.password)
+        } else if self.cfg.user.is_empty() {
             rb
         } else {
             rb.basic_auth(&self.cfg.user, Some(&self.cfg.password))
@@ -106,7 +141,7 @@ impl WebdavSource {
         match resp.status() {
             StatusCode::MULTI_STATUS | StatusCode::OK => {}
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                return Err(VfsError::Auth(format!("HTTP {}", resp.status())));
+                return Err(self.unauthorized(resp.status()));
             }
             StatusCode::NOT_FOUND => return Err(VfsError::NotFound(path.to_string())),
             s => return Err(VfsError::Internal(format!("PROPFIND answered HTTP {s}"))),
@@ -267,7 +302,7 @@ impl Source for WebdavSource {
                 "the WebDAV server does not support range requests".into(),
             )),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                Err(VfsError::Auth(format!("HTTP {}", resp.status())))
+                Err(self.unauthorized(resp.status()))
             }
             StatusCode::NOT_FOUND => Err(VfsError::NotFound(path.to_string())),
             s => Err(VfsError::Internal(format!("GET answered HTTP {s}"))),

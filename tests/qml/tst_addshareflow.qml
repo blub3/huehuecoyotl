@@ -19,7 +19,19 @@ Item {
         property var signIns: []
         property var created: null
         property bool refuseList: false
+        property bool needCert: false   // issue #198: the FTPS server asks for a client certificate
+        property var certCalls: []
         function later(f) { Qt.callLater(f) }
+        // Issue #198: a PKCS#12 file needs the passphrase "pw".
+        function libraryCall(action, args) {
+            const id = ++next
+            certCalls = certCalls.concat([args])
+            const info = /\.p12$/.test(args.cert) && args.passphrase !== "pw"
+                ? { refused: args.passphrase === "" ? "passphraseNeeded" : "passphraseWrong", detail: "" }
+                : { subject: "CN=me", issuer: "CN=Home CA", notBefore: 1700000000, notAfter: 2000000000, fingerprint: "11:22" }
+            later(() => stub.musicDetailReady(id, "clientCertificate", info))
+            return id
+        }
         function discover() {
             const id = ++next
             later(() => stub.serversDiscovered(id, [{ name: "nas", protocol: "smb", host: "nas.local", port: 445, tls: false }]))
@@ -34,7 +46,11 @@ Item {
             const id = ++next
             signIns = signIns.concat([{ spec: spec, password: password }])
             // Issue #197: a self-signed certificate until it is trusted.
-            if (spec.tls && !spec.cert_fingerprint) {
+            if (spec.token && password !== "tok") {
+                later(() => stub.musicDetailReady(id, "shareSignIn", { refused: "token", detail: "HTTP 401" }))
+            } else if (needCert && spec.tls && spec.cert_fingerprint && !spec.client_cert) {
+                later(() => stub.musicDetailReady(id, "shareSignIn", { refused: "clientCertificateMissing", detail: "CertificateRequired" }))
+            } else if (spec.tls && !spec.cert_fingerprint) {
                 later(() => stub.musicDetailReady(id, "shareSignIn", { certificate: { issue: "unknownIssuer", fingerprint: "AB:CD:EF",
                     subject: "CN=nas", issuer: "CN=nas", notBefore: 1700000000, notAfter: 2000000000, detail: "UnknownIssuer" } }))
             } else if (spec.protocol === "smb" && spec.share === "") {
@@ -84,6 +100,8 @@ Item {
             stub.signIns = []
             stub.created = null
             stub.refuseList = false
+            stub.needCert = false
+            stub.certCalls = []
             loader.active = false
             loader.active = true
             flow = loader.item
@@ -234,6 +252,68 @@ Item {
             part("back").clicked()
             compare(flow.step, 1)
             compare(flow.spec().cert_fingerprint, null)
+        }
+        // Issue #198: a server that asks for a client certificate; the certificate described.
+        function test_clientCertificate() {
+            stub.needCert = true
+            part("protocol_ftps").clicked()
+            part("hostField").text = "nas.local"
+            part("next").clicked()
+            part("userField").text = "me"
+            part("passwordField").text = "secret"
+            verify(!part("clientKeyField").visible && !part("clientPassField").visible, "no certificate yet")
+            part("connect").clicked()
+            tryVerify(() => part("certNote").visible)
+            findChild(part("certNote"), "trustCertificate").clicked()
+            tryVerify(() => part("signInStatus").text.indexOf("asks for a client certificate") >= 0)
+            compare(flow.step, 2)
+            tryVerify(() => part("clientCertField").activeFocus, 1000, "the certificate field has focus")
+
+            part("clientCertField").text = "/home/me/me.p12"
+            verify(!part("clientKeyField").visible, "a PKCS#12 file holds its key")
+            verify(part("clientPassField").visible)
+            part("clientCertField").editingFinished()
+            tryVerify(() => part("clientCertInfo").visible && part("clientCertInfo").text.indexOf("passphrase") >= 0)
+            part("clientPassField").text = "pw"
+            part("clientPassField").editingFinished()
+            tryVerify(() => part("clientCertInfo").text.indexOf("Issued to CN=me by CN=Home CA") >= 0)
+            compare(stub.certCalls[1].passphrase, "pw")
+
+            part("connect").clicked()
+            tryCompare(flow, "step", 3)
+            const s = stub.signIns[stub.signIns.length - 1].spec
+            compare(s.client_cert, "/home/me/me.p12")
+            compare(s.client_key, null)
+            compare(s.client_passphrase, "pw")
+            compare(s.token, false)
+
+            part("back").clicked()
+            part("clientCertField").text = "/home/me/me.pem"
+            verify(part("clientKeyField").visible, "a PEM certificate may keep its key in another file")
+            part("clientKeyField").text = "/home/me/me.key"
+            compare(flow.spec().client_key, "/home/me/me.key")
+        }
+        // Issue #198: WebDAV with an access token instead of a user name and password.
+        function test_webdavToken() {
+            part("protocol_webdav").clicked()
+            part("hostField").text = "dav.local"
+            part("next").clicked()
+            compare(flow.step, 2)
+            tryVerify(() => part("authPassword").activeFocus, 1000, "the sign-in choice comes first")
+            verify(part("userField").visible)
+            verify(!part("clientCertField").visible, "no client certificate over plain HTTP")
+            part("authToken").clicked()
+            verify(!part("userField").visible, "a token needs no user name")
+            part("passwordField").text = "bad"
+            part("connect").clicked()
+            tryVerify(() => part("signInStatus").text.indexOf("Token refused") >= 0)
+            compare(stub.signIns[0].spec.token, true)
+            compare(stub.signIns[0].spec.user, "")
+            tryVerify(() => part("passwordField").activeFocus)
+            part("passwordField").text = "tok"
+            part("connect").clicked()
+            tryCompare(flow, "step", 3)
+            compare(stub.signIns[1].password, "tok")
         }
         function test_customAndInvalidPort() {
             part("protocol_sftp").clicked()

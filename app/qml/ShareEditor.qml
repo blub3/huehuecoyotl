@@ -7,13 +7,16 @@ import "SharePorts.js" as SharePorts
 // Issue #122: edit a network share. Connection: server and port, share (or export path, or
 // base folder), user, the password ("Stored in the keystore", Change… to enter a new one), the
 // key file (SFTP), HTTPS (WebDAV) and FTPS (FTP: none, explicit or implicit, issue #197) with the
-// trusted certificate (Forget) and a CA certificate file; Test connection checks that every folder is found at the
+// trusted certificate (Forget) and a CA certificate file, under Security with the client certificate
+// (issue #198: its file, key file and passphrase, and who it was issued to and until when);
+// WebDAV signs in with a password or an access token. Test connection checks that every folder is found at the
 // new place, Save connection stores it (a new password only when it works; a share that turns
 // out to be the same server is joined). Folders: what each holds (changing it rescans the folder
 // as the new type, after a confirmation), Remove… with a confirmation in the row, + Add folders.
 // Remove share… names how many folders and files go.
 // `backend` is the core or a test stub: shares(), shareEdit(share, spec, password, save),
-// shareFolderContent(source, content), removeLibrary(source), shareRemove(share).
+// shareFolderContent(source, content), removeLibrary(source), shareRemove(share),
+// libraryCall("clientCertificate", {cert, key, passphrase, share}).
 FocusScope {
     id: editor
     property var backend: null
@@ -36,13 +39,35 @@ FocusScope {
     property string certFingerprint: ""
     property var certificate: null
     property bool lastSave: false
-    property var pending: ({ load: 0, edit: 0, action: 0 })
+    // Issue #198: WebDAV with an access token; what the client certificate says.
+    property bool token: false
+    property var clientInfo: null
+    property var pending: ({ load: 0, edit: 0, action: 0, cert: 0 })
 
     readonly property var folders: info ? info.folders : []
     readonly property string protocol: info ? info.protocol : ""
     readonly property int totalFiles: folders.reduce((n, f) => n + (f.files || 0), 0)
     readonly property bool secure: (protocol === "webdav" && tlsBox.checked) || (protocol === "ftp" && ftpsMode !== "none")
     function useTls() { return protocol === "webdav" ? tlsBox.checked : protocol === "ftp" && ftpsMode !== "none" }
+    function usesToken() { return protocol === "webdav" && token }
+    function isPkcs12(path) { return /\.(p12|pfx)$/i.test(path.trim()) }
+    function describeCertificate() {
+        const cert = clientCertField.text.trim()
+        if (cert === "" || !backend) { clientInfo = null; pending.cert = 0; return }
+        pending.cert = backend.libraryCall("clientCertificate", {
+            cert: cert,
+            key: clientKeyField.visible ? clientKeyField.text.trim() : "",
+            passphrase: clientPassField.text,
+            share: shareId
+        })
+    }
+    // A password is not a token: switching asks for the new one.
+    function setToken(on) {
+        if (token === on) return
+        token = on
+        changePassword = true
+        passwordField.text = ""
+    }
     function standardPortText() { return SharePorts.text(0, protocol, useTls(), ftpsMode === "implicit") }
 
     function contentLabel(c) {
@@ -65,6 +90,12 @@ FocusScope {
         keyField.text = info.keyFile || ""
         passwordField.text = ""
         changePassword = false
+        token = !!info.token
+        clientCertField.text = info.clientCert || ""
+        clientKeyField.text = info.clientKey || ""
+        clientPassField.text = ""
+        clientInfo = null
+        describeCertificate()
     }
     function spec() {
         return {
@@ -72,12 +103,17 @@ FocusScope {
             host: hostField.text.trim(),
             port: SharePorts.parse(portField.text, protocol, useTls(), ftpsMode === "implicit").port,
             share: shareField.text.trim(),
-            user: protocol === "nfs" ? "" : userField.text.trim(),
+            user: protocol === "nfs" || usesToken() ? "" : userField.text.trim(),
             tls: useTls(),
             implicit_tls: protocol === "ftp" && ftpsMode === "implicit",
             cert_fingerprint: secure && certFingerprint !== "" ? certFingerprint : null,
             ca_file: secure && caField.text.trim() !== "" ? caField.text.trim() : null,
-            key_file: protocol === "sftp" && keyField.text.trim() !== "" ? keyField.text.trim() : null
+            key_file: protocol === "sftp" && keyField.text.trim() !== "" ? keyField.text.trim() : null,
+            client_cert: secure && clientCertField.text.trim() !== "" ? clientCertField.text.trim() : null,
+            client_key: secure && clientKeyField.visible && clientKeyField.text.trim() !== "" ? clientKeyField.text.trim() : null,
+            // Empty keeps the stored passphrase.
+            client_passphrase: secure ? clientPassField.text : "",
+            token: usesToken()
         }
     }
     function run(save) {
@@ -94,6 +130,15 @@ FocusScope {
     }
     function edited(d) {
         busy = false
+        // Issue #198: a client certificate or token refused, or the key's passphrase missing.
+        if (d.refused) {
+            statusBad = true
+            status = certInfo.refusalText(d.refused, d.detail) + " " + qsTr("Nothing was saved.")
+            const field = d.refused === "token" ? (changePassword ? passwordField : changeButton)
+                        : d.refused.indexOf("passphrase") === 0 ? clientPassField : clientCertField
+            Qt.callLater(() => field.forceActiveFocus())
+            return
+        }
         // Issue #197: a certificate the system does not trust: shown, nothing saved.
         if (d.certificate) {
             certificate = d.certificate
@@ -130,11 +175,23 @@ FocusScope {
     }
     function focusAboveTest() {
         if (protocol === "nfs") shareField.forceActiveFocus()
-        else if (secure) caField.forceActiveFocus()
+        else if (secure) lastSecurityField().forceActiveFocus()
         else if (protocol === "webdav") tlsBox.forceActiveFocus()
         else if (protocol === "ftp") focusAboveCertificate()
         else if (protocol === "sftp") keyField.forceActiveFocus()
         else (changePassword ? passwordField : changeButton).forceActiveFocus()
+    }
+    function lastSecurityField() { return clientPassField.visible ? clientPassField : clientKeyField.visible ? clientKeyField : clientCertField }
+    // The rows between the share field and the password: the WebDAV sign-in choice, the user.
+    function focusBelowShare() {
+        if (protocol === "nfs") testButton.forceActiveFocus()
+        else if (protocol === "webdav") (token ? authToken : authPassword).forceActiveFocus()
+        else userField.forceActiveFocus()
+    }
+    function focusPassword() { (changePassword ? passwordField : changeButton).forceActiveFocus() }
+    function focusAbovePassword() {
+        if (userField.visible) userField.forceActiveFocus()
+        else (token ? authToken : authPassword).forceActiveFocus()
     }
     function trustCertificate() {
         certFingerprint = certificate.fingerprint
@@ -165,6 +222,8 @@ FocusScope {
                 editor.fill()
             } else if (requestId === editor.pending.edit && kind === "shareEdit") {
                 editor.edited(detail)
+            } else if (requestId === editor.pending.cert && kind === "clientCertificate") {
+                editor.clientInfo = detail
             } else if (requestId === editor.pending.action) {
                 editor.busy = false
                 editor.load()
@@ -176,6 +235,7 @@ FocusScope {
             editor.load()
         }
         function onRequestFailed(requestId, kind, message) {
+            if (requestId === editor.pending.cert) { editor.clientInfo = { refused: "certificateFile", detail: message }; return }
             if (requestId !== editor.pending.edit && requestId !== editor.pending.action) return
             editor.busy = false
             editor.statusBad = true
@@ -270,20 +330,52 @@ FocusScope {
                     Accessible.name: editor.protocol === "smb" ? qsTr("Share") : editor.protocol === "nfs" ? qsTr("Export path") : qsTr("Base folder")
                     inputMethodHints: Qt.ImhNoAutoUppercase
                     KeyNavigation.up: hostField
-                    KeyNavigation.down: editor.protocol === "nfs" ? testButton : userField
+                    Keys.onDownPressed: editor.focusBelowShare()
                 }
-                Label { visible: editor.protocol !== "nfs"; text: qsTr("User name"); color: Theme.text }
+                // Issue #198: WebDAV signs in with a password or an access token.
+                Label { visible: editor.protocol === "webdav"; text: qsTr("Sign in with"); color: Theme.text }
+                RowLayout {
+                    visible: editor.protocol === "webdav"
+                    spacing: 8
+                    FocusButton {
+                        id: authPassword
+                        objectName: "authPassword"
+                        text: qsTr("Password")
+                        primary: !editor.token
+                        Accessible.name: qsTr("Sign in with a password")
+                        KeyNavigation.up: shareField
+                        KeyNavigation.right: authToken
+                        Keys.onDownPressed: editor.token ? editor.focusPassword() : userField.forceActiveFocus()
+                        onClicked: editor.setToken(false)
+                    }
+                    FocusButton {
+                        id: authToken
+                        objectName: "authToken"
+                        text: qsTr("Access token")
+                        primary: editor.token
+                        Accessible.name: qsTr("Sign in with an access token")
+                        KeyNavigation.up: shareField
+                        KeyNavigation.left: authPassword
+                        Keys.onDownPressed: editor.token ? editor.focusPassword() : userField.forceActiveFocus()
+                        onClicked: editor.setToken(true)
+                    }
+                }
+                Label { visible: userField.visible; text: qsTr("User name"); color: Theme.text }
                 TextField {
                     id: userField
                     objectName: "userField"
-                    visible: editor.protocol !== "nfs"
+                    visible: editor.protocol !== "nfs" && !editor.usesToken()
                     Layout.fillWidth: true
                     Accessible.name: qsTr("User name")
                     inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                    KeyNavigation.up: shareField
-                    KeyNavigation.down: editor.changePassword ? passwordField : changeButton
+                    Keys.onUpPressed: editor.protocol === "webdav" ? authPassword.forceActiveFocus() : shareField.forceActiveFocus()
+                    Keys.onDownPressed: editor.focusPassword()
                 }
-                Label { visible: editor.protocol !== "nfs"; text: editor.protocol === "sftp" && keyField.text.trim() !== "" ? qsTr("Key passphrase") : qsTr("Password"); color: Theme.text }
+                Label {
+                    visible: editor.protocol !== "nfs"
+                    text: editor.usesToken() ? qsTr("Access token") : editor.protocol === "sftp" && keyField.text.trim() !== "" ? qsTr("Key passphrase") : qsTr("Password")
+                    color: Theme.text
+                }
                 RowLayout {
                     visible: editor.protocol !== "nfs"
                     Layout.fillWidth: true
@@ -298,7 +390,7 @@ FocusScope {
                         objectName: "changePassword"
                         visible: !editor.changePassword
                         text: qsTr("Change…")
-                        KeyNavigation.up: userField
+                        Keys.onUpPressed: editor.focusAbovePassword()
                         Keys.onDownPressed: editor.focusBelowPassword()
                         onClicked: { editor.changePassword = true; passwordField.forceActiveFocus() }
                     }
@@ -308,10 +400,10 @@ FocusScope {
                         visible: editor.changePassword
                         Layout.fillWidth: true
                         echoMode: TextInput.Password
-                        placeholderText: qsTr("New password; kept only when it works")
-                        Accessible.name: qsTr("New password")
+                        placeholderText: editor.usesToken() ? qsTr("New access token; kept only when it works") : qsTr("New password; kept only when it works")
+                        Accessible.name: editor.usesToken() ? qsTr("New access token") : qsTr("New password")
                         inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
-                        KeyNavigation.up: userField
+                        Keys.onUpPressed: editor.focusAbovePassword()
                         Keys.onDownPressed: editor.focusBelowPassword()
                         onAccepted: editor.run(false)
                     }
@@ -362,7 +454,17 @@ FocusScope {
                         }
                     }
                 }
-                // The certificate trusted for this share, and a CA file.
+                // Issues #197, #198: the certificate trusted for this share, a CA file and the client
+                // certificate.
+                Label {
+                    visible: editor.secure
+                    Layout.columnSpan: 2
+                    Layout.topMargin: 6
+                    text: qsTr("Security")
+                    color: Theme.textDim
+                    font.bold: true
+                    Accessible.role: Accessible.Heading
+                }
                 Label { visible: editor.secure; text: qsTr("Certificate"); color: Theme.text }
                 RowLayout {
                     visible: editor.secure
@@ -403,7 +505,54 @@ FocusScope {
                     Accessible.name: qsTr("CA certificate file")
                     inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                     Keys.onUpPressed: forgetButton.visible ? forgetButton.forceActiveFocus() : editor.focusAboveCertificate()
+                    KeyNavigation.down: clientCertField
+                }
+                Label { visible: editor.secure; text: qsTr("Client certificate (optional)"); color: Theme.text }
+                TextField {
+                    id: clientCertField
+                    objectName: "clientCertField"
+                    visible: editor.secure
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("For a server that asks who you are: a PEM file with its key, or .p12/.pfx")
+                    Accessible.name: qsTr("Client certificate file")
+                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                    KeyNavigation.up: caField
+                    Keys.onDownPressed: (clientKeyField.visible ? clientKeyField : clientPassField.visible ? clientPassField : testButton).forceActiveFocus()
+                    onEditingFinished: editor.describeCertificate()
+                }
+                Label { visible: clientKeyField.visible; text: qsTr("Key file (optional)"); color: Theme.text }
+                TextField {
+                    id: clientKeyField
+                    objectName: "clientKeyField"
+                    visible: editor.secure && clientCertField.text.trim() !== "" && !editor.isPkcs12(clientCertField.text)
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("When the key is not in the certificate's file")
+                    Accessible.name: qsTr("Client certificate key file")
+                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                    KeyNavigation.up: clientCertField
+                    KeyNavigation.down: clientPassField
+                    onEditingFinished: editor.describeCertificate()
+                }
+                Label { visible: clientPassField.visible; text: qsTr("Passphrase"); color: Theme.text }
+                TextField {
+                    id: clientPassField
+                    objectName: "clientPassField"
+                    visible: editor.secure && clientCertField.text.trim() !== ""
+                    Layout.fillWidth: true
+                    echoMode: TextInput.Password
+                    placeholderText: editor.info && editor.info.clientCert ? qsTr("Empty keeps the stored passphrase") : qsTr("Empty if the key has none")
+                    Accessible.name: qsTr("Client certificate passphrase")
+                    inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                    Keys.onUpPressed: (clientKeyField.visible ? clientKeyField : clientCertField).forceActiveFocus()
                     KeyNavigation.down: testButton
+                    onEditingFinished: editor.describeCertificate()
+                    onAccepted: editor.run(false)
+                }
+                ClientCertificateInfo {
+                    id: certInfo
+                    objectName: "clientCertInfo"
+                    Layout.columnSpan: 2
+                    info: editor.secure && clientCertField.text.trim() !== "" ? editor.clientInfo : null
                 }
             }
             RowLayout {

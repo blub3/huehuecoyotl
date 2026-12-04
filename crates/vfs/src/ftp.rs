@@ -55,11 +55,15 @@ impl FtpSource {
     }
 
     /// A refused certificate (issue #197) says so; other TLS failures are the connection's.
-    fn tls_err(&self, e: suppaftp::FtpError) -> VfsError {
-        match crate::tls::refused(&self.cfg.host, self.cfg.port()) {
-            Some(p) => VfsError::Auth(p.message()),
-            None => err(e),
+    /// A refused server certificate (issue #197) or client certificate (issue #198) says so.
+    fn tls_err(&self, e: impl std::fmt::Display) -> VfsError {
+        let (host, port) = (self.cfg.host.as_str(), self.cfg.port());
+        if let Some(p) = crate::tls::refused(host, port) {
+            return VfsError::Auth(p.message());
         }
+        let text = e.to_string();
+        crate::tls::client_cert_refusal(host, port, self.cfg.client_cert.is_some(), &text)
+            .unwrap_or_else(|| err(text))
     }
 
     async fn connect(&self) -> Result<AsyncFtpStream> {
@@ -76,10 +80,10 @@ impl FtpSource {
             // Implicit FTPS still asks for protected data connections.
             s.custom_command("PBSZ 0", &[Status::CommandOk])
                 .await
-                .map_err(err)?;
+                .map_err(|e| self.tls_err(e))?;
             s.custom_command("PROT P", &[Status::CommandOk])
                 .await
-                .map_err(err)?;
+                .map_err(|e| self.tls_err(e))?;
             return Ok(s);
         }
         let s = AsyncFtpStream::connect(addr).await.map_err(err)?;
@@ -98,7 +102,16 @@ impl FtpSource {
         };
         s.login(user, &self.cfg.password).await.map_err(|e| {
             let m = e.to_string();
-            if m.contains("530") {
+            if self.cfg.tls
+                && let Some(refused) = crate::tls::client_cert_refusal(
+                    &self.cfg.host,
+                    self.cfg.port(),
+                    self.cfg.client_cert.is_some(),
+                    &m,
+                )
+            {
+                refused
+            } else if m.contains("530") {
                 VfsError::Auth(m)
             } else {
                 err(m)

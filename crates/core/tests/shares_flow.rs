@@ -21,7 +21,7 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
     unsafe { std::env::set_var("COYOTL_DISABLE_KEYSTORE", "1") };
     // What an earlier test left in the keystore.
     for i in 1..=8 {
-        secrets::delete_password(&format!("share:{i}"));
+        secrets::delete_secrets(&format!("share:{i}"));
         secrets::delete_password(&format!("source:{i}"));
     }
     guard
@@ -544,4 +544,141 @@ fn ftps_share_with_a_trusted_certificate() {
     let v = detail(answer(&rx, 13));
     assert_eq!(v["certificate"]["issue"], "unknownIssuer", "{v}");
     assert_eq!(v["saved"], false);
+}
+
+/// Issue #198: an FTPS share that logs in with a PKCS#12 client certificate and a WebDAV share
+/// with an access token, through the core: what is refused and why, the passphrase and token
+/// kept in the keystore (not in the settings), used again after the core is opened again, and
+/// never in the diagnostics export.
+#[test]
+fn client_certificate_and_token_shares() {
+    let _serial = serial();
+    if std::env::var_os("COYOTL_TEST_SERVERS").is_none() {
+        eprintln!("skipped: set COYOTL_TEST_SERVERS=1 with tests/servers running");
+        return;
+    }
+    let certs =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/servers/certs");
+    let path = |n: &str| certs.join(n).to_string_lossy().into_owned();
+    let d = tempfile::tempdir().unwrap();
+    let data = d.path().join("data");
+    let (core, rx) = open(&data);
+    let detail = |e: Event| match e {
+        Event::MusicDetail { json, .. } => serde_json::from_str::<Value>(&json).unwrap(),
+        e => panic!("{e:?}"),
+    };
+
+    // The certificate file, described: its passphrase is needed, then it says who it is.
+    let args = serde_json::json!({ "cert": path("client.p12") });
+    core.library_call(1, "clientCertificate", &args.to_string());
+    assert_eq!(detail(answer(&rx, 1))["refused"], "passphraseNeeded");
+    let args = serde_json::json!({ "cert": path("client.p12"), "passphrase": "coyotl-cert" });
+    core.library_call(2, "clientCertificate", &args.to_string());
+    let v = detail(answer(&rx, 2));
+    assert!(
+        v["subject"].as_str().unwrap().contains("CN=coyotl-client"),
+        "{v}"
+    );
+    assert!(v["notAfter"].as_i64().unwrap() > 1_700_000_000);
+
+    // FTPS that requires a client certificate: first the server's own certificate to trust.
+    let mut spec = serde_json::json!({
+        "protocol": "ftp", "host": "172.29.0.12", "port": 2193, "user": "coyotl", "tls": true,
+    });
+    core.share_sign_in(3, &spec.to_string(), "coyotl-test");
+    let fp = detail(answer(&rx, 3))["certificate"]["fingerprint"].clone();
+    spec["cert_fingerprint"] = fp;
+    core.share_sign_in(4, &spec.to_string(), "coyotl-test");
+    assert_eq!(
+        detail(answer(&rx, 4))["refused"],
+        "clientCertificateMissing"
+    );
+    spec["client_cert"] = path("client.p12").into();
+    core.share_sign_in(5, &spec.to_string(), "coyotl-test");
+    assert_eq!(detail(answer(&rx, 5))["refused"], "passphraseNeeded");
+    spec["client_passphrase"] = "nope".into();
+    core.share_sign_in(6, &spec.to_string(), "coyotl-test");
+    assert_eq!(detail(answer(&rx, 6))["refused"], "passphraseWrong");
+    spec["client_passphrase"] = "coyotl-cert".into();
+    core.share_sign_in(7, &spec.to_string(), "coyotl-test");
+    assert_eq!(detail(answer(&rx, 7))["connected"], true);
+    core.share_create(
+        8,
+        &spec.to_string(),
+        "coyotl-test",
+        r#"[{"path":"/Movies","content":"video"}]"#,
+    );
+    let v = detail(answer(&rx, 8));
+    let ftps = v["shares"][0].clone();
+    assert_eq!(ftps["clientCert"], path("client.p12").as_str(), "{v}");
+    let ftps_id = ftps["id"].as_i64().unwrap();
+
+    // WebDAV with an access token instead of a password.
+    let dav = serde_json::json!({
+        "protocol": "webdav", "host": "172.29.0.12", "port": 8082, "token": true,
+    });
+    core.share_sign_in(9, &dav.to_string(), "not-the-token");
+    assert_eq!(detail(answer(&rx, 9))["refused"], "token");
+    core.share_sign_in(10, &dav.to_string(), "coyotl-token");
+    assert_eq!(detail(answer(&rx, 10))["connected"], true);
+    core.share_create(
+        11,
+        &dav.to_string(),
+        "coyotl-token",
+        r#"[{"path":"/Shows","content":"video"}]"#,
+    );
+    let v = detail(answer(&rx, 11));
+    let dav_share = v["shares"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["protocol"] == "webdav")
+        .unwrap()
+        .clone();
+    assert_eq!(dav_share["token"], true);
+    let dav_id = dav_share["id"].as_i64().unwrap();
+    drop(core);
+
+    // Opened again: nothing secret is in the settings; the keystore's passphrase and token work.
+    let db = Connection::open(data.join("library.db")).unwrap();
+    let configs: Vec<String> = db
+        .prepare("SELECT config_json FROM share")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    for c in &configs {
+        assert!(
+            !c.contains("coyotl-cert") && !c.contains("coyotl-token"),
+            "{c}"
+        );
+    }
+    let (core, rx) = open(&data);
+    let mut stored = spec.clone();
+    stored.as_object_mut().unwrap().remove("client_passphrase");
+    core.share_edit(12, ftps_id, &stored.to_string(), "", false);
+    assert_eq!(detail(answer(&rx, 12))["ok"], true);
+    core.share_edit(13, dav_id, &dav.to_string(), "", false);
+    assert_eq!(detail(answer(&rx, 13))["ok"], true);
+    let args = serde_json::json!({ "cert": path("client.p12"), "share": ftps_id });
+    core.library_call(14, "clientCertificate", &args.to_string());
+    assert!(detail(answer(&rx, 14))["subject"].is_string());
+
+    // Edit share: a certificate the server does not know is refused, and says so.
+    let mut stranger = stored.clone();
+    stranger["client_cert"] = path("stranger.pem").into();
+    stranger["client_key"] = path("stranger.key").into();
+    core.share_edit(15, ftps_id, &stranger.to_string(), "", false);
+    let v = detail(answer(&rx, 15));
+    assert_eq!(v["refused"], "clientCertificate", "{v}");
+    assert_eq!(v["saved"], false);
+
+    // The diagnostics export names neither the token, the passphrase nor the files.
+    let out = d.path().join("diagnostics.txt");
+    core.export_diagnostics(&out, "test").unwrap();
+    let text = std::fs::read_to_string(&out).unwrap();
+    for secret in ["coyotl-token", "coyotl-cert", "client.p12"] {
+        assert!(!text.contains(secret), "{secret} in the diagnostics");
+    }
 }
