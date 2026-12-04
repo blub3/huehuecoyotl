@@ -1,0 +1,355 @@
+//! Archives read without unpacking (issue #202, SPEC 6, *Archives*).
+//!
+//! [`ArchiveSource`] opens an archive that lies on any [`Source`] (a local folder or a share)
+//! and offers the files inside it through the same trait, so playback, the media probe and Save
+//! work unchanged. Nothing is extracted to disk: reads go to the archive's parts on the source.
+//!
+//! - **Stored** entries map straight to offsets in the parts, across part boundaries: seeking
+//!   is as fast as in a plain file.
+//! - **Compressed** entries (Deflate in ZIP, and every entry of a `.tar.gz`) are decompressed
+//!   while reading. A window of recent output, at most [`ArchiveOptions::buffer_bytes`] per
+//!   reader, serves short seeks back; a seek before the window starts again from the
+//!   beginning of the entry (or of the gzip stream).
+//! - Entries that cannot be read yet stay listed, with the reason: encrypted ones (the
+//!   passwords come with issue #206) and unknown compression methods.
+//!
+//! Formats: ZIP and ZIP64, spanned (`.z01` … `.zip`) or cut into numbered pieces (`.zip.001`
+//! …); tar, `.tar.gz` and `.tgz`. RAR and 7z follow in #203 and #204.
+
+mod inflate;
+mod parts;
+mod tar;
+mod zip;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use bytes::Bytes;
+
+use self::inflate::{StreamAt, Window};
+use self::parts::Parts;
+pub use self::parts::{ArchiveFormat, ArchiveRole, ArchiveSet, archive_role, archive_set};
+use crate::{Caps, Entry, Result, Source, VPath, VfsError};
+
+/// Readers kept per compressed entry: playback and the media probe may read one file at once.
+const READERS_PER_ENTRY: usize = 2;
+
+#[derive(Clone, Copy, Debug)]
+pub struct ArchiveOptions {
+    /// Decompressed output kept per reader of a compressed entry, for seeks back.
+    pub buffer_bytes: usize,
+}
+
+impl Default for ArchiveOptions {
+    fn default() -> Self {
+        Self {
+            buffer_bytes: 64 << 20,
+        }
+    }
+}
+
+/// Where an entry's bytes come from.
+#[derive(Clone, Debug)]
+pub(crate) enum Data {
+    /// Stored: the entry's bytes start at this offset of the parts.
+    Stored(u64),
+    /// A ZIP entry whose data follows its local header (read when first needed).
+    ZipLocal {
+        header: u64,
+        method: u16,
+        csize: u64,
+    },
+    /// At this offset of the decompressed `.tar.gz` stream.
+    InStream(u64),
+    Locked,
+    Unsupported(String),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Item {
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub mtime: i64,
+    pub compressed: bool,
+    pub encrypted: bool,
+    pub data: Data,
+}
+
+/// An entry of an archive as the scanner and the media page see it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchiveEntry {
+    pub path: VPath,
+    pub size: u64,
+    pub compressed: bool,
+    pub encrypted: bool,
+    /// Why the entry cannot be read, if it cannot.
+    pub unsupported: Option<String>,
+}
+
+/// An archive path in canonical form (`/a/b`), or `None` for an empty name. `..` and `.` are
+/// dropped: nothing is ever written, but paths stay inside the archive.
+pub(crate) fn clean_path(name: &str) -> Option<String> {
+    let segs: Vec<&str> = name
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+        .collect();
+    (!segs.is_empty()).then(|| format!("/{}", segs.join("/")))
+}
+
+pub struct ArchiveSource {
+    parts: Arc<Parts>,
+    format: ArchiveFormat,
+    set: ArchiveSet,
+    items: BTreeMap<String, Item>,
+    dirs: BTreeSet<String>,
+    options: ArchiveOptions,
+    /// ZIP data offsets found from local headers.
+    starts: Mutex<HashMap<String, u64>>,
+    /// Readers of compressed entries (the `.tar.gz` stream under the key "").
+    windows: Mutex<HashMap<String, Vec<Window>>>,
+}
+
+impl ArchiveSource {
+    /// Open the archive whose first part is `first` on `src`, finding its other parts in the
+    /// same folder.
+    pub async fn open(
+        src: Arc<dyn Source>,
+        first: &VPath,
+        options: ArchiveOptions,
+    ) -> Result<Self> {
+        let dir = first.parent().unwrap_or_else(|| VPath::new("/"));
+        let siblings = src.list(&dir).await?;
+        let set = archive_set(first, &siblings)?;
+        Self::open_set(src, set, options).await
+    }
+
+    /// Open an archive whose parts are already known.
+    pub async fn open_set(
+        src: Arc<dyn Source>,
+        set: ArchiveSet,
+        options: ArchiveOptions,
+    ) -> Result<Self> {
+        let parts = Arc::new(Parts::open(src, set.parts.clone()).await?);
+        let list = match set.format {
+            ArchiveFormat::Zip => zip::read(&parts, set.spanned).await?,
+            ArchiveFormat::Tar => tar::read(parts.clone(), false).await?,
+            ArchiveFormat::TarGz => tar::read(parts.clone(), true).await?,
+        };
+        let mut items = BTreeMap::new();
+        let mut dirs = BTreeSet::from(["/".to_string()]);
+        for it in list {
+            let mut p = VPath::new(it.path.clone());
+            while let Some(parent) = p.parent() {
+                dirs.insert(parent.as_str().to_string());
+                p = parent;
+            }
+            if it.is_dir {
+                dirs.insert(it.path.clone());
+            } else {
+                items.insert(it.path.clone(), it);
+            }
+        }
+        Ok(Self {
+            parts,
+            format: set.format,
+            set,
+            items,
+            dirs,
+            options,
+            starts: Mutex::default(),
+            windows: Mutex::default(),
+        })
+    }
+
+    pub fn format(&self) -> ArchiveFormat {
+        self.format
+    }
+
+    /// The archive's parts, in order.
+    pub fn parts(&self) -> &[VPath] {
+        &self.set.parts
+    }
+
+    /// Every file in the archive, with what can and cannot be read.
+    pub fn entries(&self) -> Vec<ArchiveEntry> {
+        self.items
+            .values()
+            .map(|it| ArchiveEntry {
+                path: VPath::new(it.path.clone()),
+                size: it.size,
+                compressed: it.compressed,
+                encrypted: it.encrypted,
+                unsupported: match &it.data {
+                    Data::Locked => Some("encrypted".into()),
+                    Data::Unsupported(why) => Some(why.clone()),
+                    _ => None,
+                },
+            })
+            .collect()
+    }
+
+    fn item(&self, path: &VPath) -> Result<&Item> {
+        let key = clean_path(path.as_str()).unwrap_or_else(|| "/".into());
+        self.items
+            .get(&key)
+            .ok_or_else(|| VfsError::NotFound(path.to_string()))
+    }
+
+    fn entry(&self, key: &str, is_dir: bool) -> Entry {
+        let it = self.items.get(key);
+        let path = VPath::new(key);
+        Entry {
+            name: path.file_name().to_string(),
+            path,
+            is_dir,
+            size: it.map_or(0, |i| i.size),
+            mtime: it.map_or(0, |i| i.mtime),
+        }
+    }
+
+    /// Read decompressed bytes through a kept reader of `key` that can reach `off`, or a new one.
+    async fn read_compressed(
+        &self,
+        key: &str,
+        at: StreamAt,
+        off: u64,
+        len: usize,
+    ) -> Result<Vec<u8>> {
+        let mut w = {
+            let mut all = self.windows.lock().unwrap();
+            let list = all.entry(key.to_string()).or_default();
+            // The reader closest before `off`; else a new one.
+            let best = list
+                .iter()
+                .enumerate()
+                .filter(|(_, w)| w.reaches(off))
+                .max_by_key(|(_, w)| w.end().min(off))
+                .map(|(i, _)| i);
+            match best {
+                Some(i) => list.swap_remove(i),
+                None => Window::new(self.parts.clone(), at),
+            }
+        };
+        let r = w.read(off, len, self.options.buffer_bytes).await;
+        if r.is_ok() {
+            let mut all = self.windows.lock().unwrap();
+            let list = all.entry(key.to_string()).or_default();
+            if list.len() >= READERS_PER_ENTRY {
+                list.remove(0);
+            }
+            list.push(w);
+        }
+        r
+    }
+}
+
+#[async_trait]
+impl Source for ArchiveSource {
+    async fn list(&self, dir: &VPath) -> Result<Vec<Entry>> {
+        let d = clean_path(dir.as_str()).unwrap_or_else(|| "/".into());
+        if !self.dirs.contains(&d) {
+            return Err(VfsError::NotFound(dir.to_string()));
+        }
+        let child = |p: &str| {
+            let rest = if d == "/" {
+                p.strip_prefix('/')
+            } else {
+                p.strip_prefix(&d).and_then(|r| r.strip_prefix('/'))
+            };
+            rest.is_some_and(|r| !r.is_empty() && !r.contains('/'))
+        };
+        let mut out: Vec<Entry> = self
+            .dirs
+            .iter()
+            .filter(|p| child(p))
+            .map(|p| self.entry(p, true))
+            .chain(
+                self.items
+                    .keys()
+                    .filter(|p| child(p))
+                    .map(|p| self.entry(p, false)),
+            )
+            .collect();
+        out.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| crate::local::natord(&a.name, &b.name))
+        });
+        Ok(out)
+    }
+
+    async fn stat(&self, path: &VPath) -> Result<Entry> {
+        let key = clean_path(path.as_str()).unwrap_or_else(|| "/".into());
+        if self.dirs.contains(&key) {
+            return Ok(self.entry(&key, true));
+        }
+        self.item(path)?;
+        Ok(self.entry(&key, false))
+    }
+
+    async fn read_at(&self, path: &VPath, offset: u64, len: u32) -> Result<Bytes> {
+        let it = self.item(path)?;
+        if offset >= it.size {
+            return Ok(Bytes::new());
+        }
+        let len = u64::from(len).min(it.size - offset) as usize;
+        let bytes = match &it.data {
+            Data::Stored(start) => self.parts.read_exact(start + offset, len).await?,
+            Data::ZipLocal {
+                header,
+                method,
+                csize,
+            } => {
+                let known = self.starts.lock().unwrap().get(&it.path).copied();
+                let start = match known {
+                    Some(s) => s,
+                    None => {
+                        let s = zip::data_start(&self.parts, *header).await?;
+                        self.starts.lock().unwrap().insert(it.path.clone(), s);
+                        s
+                    }
+                };
+                if *method == 0 {
+                    self.parts.read_exact(start + offset, len).await?
+                } else {
+                    let at = StreamAt {
+                        start,
+                        len: Some(*csize),
+                        gzip: false,
+                    };
+                    self.read_compressed(&it.path, at, offset, len).await?
+                }
+            }
+            Data::InStream(start) => {
+                let at = StreamAt {
+                    start: 0,
+                    len: None,
+                    gzip: true,
+                };
+                self.read_compressed("", at, start + offset, len).await?
+            }
+            Data::Locked => {
+                return Err(VfsError::Auth(format!(
+                    "{path} is encrypted: a password is needed"
+                )));
+            }
+            Data::Unsupported(why) => return Err(VfsError::Unsupported(format!("{path}: {why}"))),
+        };
+        if bytes.len() < len {
+            return Err(parts::damaged("an entry ends early"));
+        }
+        Ok(Bytes::from(bytes))
+    }
+
+    fn capabilities(&self) -> Caps {
+        Caps {
+            range_reads: true,
+            ..Caps::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
