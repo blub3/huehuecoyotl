@@ -19,5 +19,5 @@ services:
     networks: { test: { ipv4_address: 172.29.0.11 } }
   rclone:
     build: { context: ., dockerfile: Dockerfile.rclone }
-    volumes: ["./fixtures:/media:ro", "./writable:/write", "./keys:/keys:ro"]
+    volumes: ["./fixtures:/media:ro", "./writable:/write", "./keys:/keys:ro", "./certs:/certs:ro"]
     networks: { test: { ipv4_address: 172.29.0.12 } }

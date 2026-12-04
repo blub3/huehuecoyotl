@@ -47,14 +47,21 @@ fn cfg(protocol: Protocol) -> RemoteConfig {
         tls: false,
         host_key: None,
         key_file: None,
+        implicit_tls: false,
+        cert_fingerprint: None,
+        ca_file: None,
     }
 }
 
 async fn check(protocol: Protocol) {
-    let name = protocol.as_str();
+    check_cfg(cfg(protocol), protocol.as_str()).await;
+}
+
+async fn check_cfg(config: RemoteConfig, name: &str) {
+    let protocol = config.protocol;
     let reference = std::fs::read(fixtures().join(MOVIE.trim_start_matches('/')))
         .expect("fixtures: run tests/servers/up.sh");
-    let src = remote::connect(cfg(protocol))
+    let src = remote::connect(config.clone())
         .await
         .unwrap_or_else(|e| panic!("{name}: connect: {e}"));
 
@@ -130,7 +137,7 @@ async fn check(protocol: Protocol) {
         "{name}: missing folder gave {missing:?}"
     );
     if protocol != Protocol::Nfs {
-        let mut bad = cfg(protocol);
+        let mut bad = config.clone();
         bad.password = "wrong".into();
         let e = remote::connect(bad)
             .await
@@ -176,8 +183,13 @@ async fn read_all(src: &dyn huehuecoyotl_vfs::Source, p: &VPath) -> Vec<u8> {
 }
 
 async fn check_writes(protocol: Protocol) {
-    let name = protocol.as_str();
-    let src = remote::connect(writable(protocol))
+    check_writes_cfg(writable(protocol), cfg(protocol), protocol.as_str()).await;
+}
+
+/// `read_only`: the same server's read-only share.
+async fn check_writes_cfg(config: RemoteConfig, read_only: RemoteConfig, name: &str) {
+    let protocol = config.protocol;
+    let src = remote::connect(config)
         .await
         .unwrap_or_else(|e| panic!("{name}: connect: {e}"));
     let dir = VPath::new(format!("/t-{name}-{}", std::process::id()));
@@ -276,7 +288,7 @@ async fn check_writes(protocol: Protocol) {
         .unwrap_or_else(|e| panic!("{name}: rmdir: {e}"));
 
     // The read-only share says so, and nothing is written.
-    let ro = remote::connect(cfg(protocol)).await.unwrap();
+    let ro = remote::connect(read_only).await.unwrap();
     let e = huehuecoyotl_vfs::write::check_writable(&*ro, &VPath::new("/"))
         .await
         .unwrap_err();
@@ -355,6 +367,155 @@ async fn webdav_conformance() {
 async fn ftp_conformance() {
     if enabled() {
         check(Protocol::Ftp).await;
+    }
+}
+
+// ---- FTPS and WebDAV over HTTPS (issue #197) ----------------------------------------------------
+
+fn certs() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/servers/certs")
+}
+
+/// The SHA-256 fingerprint of a PEM certificate made by up.sh.
+fn pem_fingerprint(name: &str) -> String {
+    let pem = std::fs::read_to_string(certs().join(name)).expect("certs: run tests/servers/up.sh");
+    let b64: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+    let der = base64_decode(&b64);
+    huehuecoyotl_vfs::tls::fingerprint(&der)
+}
+
+fn base64_decode(s: &str) -> Vec<u8> {
+    let val = |c: u8| match c {
+        b'A'..=b'Z' => c - b'A',
+        b'a'..=b'z' => c - b'a' + 26,
+        b'0'..=b'9' => c - b'0' + 52,
+        b'+' => 62,
+        _ => 63,
+    };
+    let bytes: Vec<u8> = s.bytes().filter(|&c| c != b'=').map(val).collect();
+    let mut out = Vec::new();
+    for c in bytes.chunks(4) {
+        let n = c.iter().fold(0u32, |n, &v| (n << 6) | v as u32) << (6 * (4 - c.len()));
+        out.extend_from_slice(&n.to_be_bytes()[1..c.len()]);
+    }
+    out
+}
+
+fn ftps(port: u16, implicit: bool) -> RemoteConfig {
+    let mut c = cfg(Protocol::Ftp);
+    c.tls = true;
+    c.implicit_tls = implicit;
+    c.port = Some(port);
+    c
+}
+
+/// A self-signed certificate is refused and described; trusted by its fingerprint, the share
+/// passes the whole suite, also after the setting is stored and read again (a restart).
+async fn trusted_after_refusal(c: RemoteConfig, name: &str) {
+    let e = remote::connect(c.clone())
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("{name}: self-signed certificate accepted"));
+    assert!(matches!(e, VfsError::Auth(_)), "{name}: gave {e:?}");
+    let p = huehuecoyotl_vfs::tls::take_refused(&c.host, c.port())
+        .unwrap_or_else(|| panic!("{name}: no certificate to show"));
+    assert_eq!(
+        p.issue,
+        huehuecoyotl_vfs::tls::CertIssue::UnknownIssuer,
+        "{name}: {}",
+        p.detail
+    );
+    assert_eq!(p.fingerprint, pem_fingerprint("self.pem"), "{name}");
+    assert!(
+        p.subject.contains("CN=coyotl-test"),
+        "{name}: {}",
+        p.subject
+    );
+    assert!(
+        p.not_after > p.not_before && p.not_before > 1_700_000_000,
+        "{name}"
+    );
+    let mut trusted = c;
+    trusted.cert_fingerprint = Some(p.fingerprint.clone());
+    let stored = serde_json::to_string(&trusted).unwrap();
+    let mut again: RemoteConfig = serde_json::from_str(&stored).unwrap();
+    again.password = trusted.password.clone();
+    assert_eq!(again.cert_fingerprint, trusted.cert_fingerprint);
+    check_cfg(again, name).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ftps_explicit_conformance() {
+    if enabled() {
+        trusted_after_refusal(ftps(2190, false), "ftps explicit").await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ftps_implicit_conformance() {
+    if enabled() {
+        // The standard port of implicit FTPS.
+        let mut c = ftps(990, true);
+        c.port = None;
+        assert_eq!(c.port(), 990);
+        trusted_after_refusal(c, "ftps implicit").await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn webdav_https_trust() {
+    if enabled() {
+        let mut c = cfg(Protocol::Webdav);
+        c.tls = true;
+        c.port = Some(8443);
+        trusted_after_refusal(c, "webdav https").await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ftps_writes() {
+    if enabled() {
+        let fp = Some(pem_fingerprint("self.pem"));
+        let mut c = ftps(2192, false);
+        c.cert_fingerprint = fp.clone();
+        let mut ro = ftps(2190, false);
+        ro.cert_fingerprint = fp;
+        check_writes_cfg(c, ro, "ftps").await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ftps_changed_certificate_is_refused() {
+    if enabled() {
+        let mut c = ftps(2190, false);
+        c.cert_fingerprint = Some(pem_fingerprint("other.pem"));
+        let e = remote::connect(c.clone())
+            .await
+            .err()
+            .expect("changed certificate accepted");
+        assert!(
+            matches!(&e, VfsError::Auth(m) if m.contains("changed")),
+            "{e:?}"
+        );
+        let p = huehuecoyotl_vfs::tls::take_refused(&c.host, c.port()).expect("described");
+        assert_eq!(p.issue, huehuecoyotl_vfs::tls::CertIssue::Changed);
+        assert_eq!(p.fingerprint, pem_fingerprint("self.pem"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ftps_private_ca() {
+    if enabled() {
+        let mut c = ftps(2191, false);
+        assert!(
+            remote::connect(c.clone()).await.is_err(),
+            "unknown CA accepted"
+        );
+        c.ca_file = Some(certs().join("ca.pem").to_string_lossy().into_owned());
+        let src = remote::connect(c)
+            .await
+            .expect("CA file makes the server trusted");
+        assert!(!src.list(&VPath::new("/")).await.unwrap().is_empty());
     }
 }
 

@@ -19,8 +19,13 @@ Item {
         property var calls: []
         property bool gone: false
         property var missing: []
+        property bool ftps: false   // issue #197: an FTPS share with a trusted certificate
+        property string serverCert: "AA:BB"
         function later(f) { Qt.callLater(f) }
         function overview() {
+            if (ftps) return { shares: [{ id: 3, name: "files on nas.local", protocol: "ftp", host: "nas.local", port: null, share: "", user: "me", tls: true,
+                implicitTls: false, certFingerprint: "AA:BB", caFile: null, keyFile: null, folders: [{ sourceId: 7, name: "Movies", root: "/Movies", content: "video", files: 12, scanning: false },
+                          { sourceId: 8, name: "Music", root: "/Music", content: "music", files: 30, scanning: false }] }], local: [] }
             return { shares: gone ? [] : [{ id: 3, name: "media on nas.local", protocol: "smb", host: "nas.local", port: null, share: "media", user: "me", tls: false, keyFile: null,
                 folders: [{ sourceId: 7, name: "Movies", root: "/Movies", content: "video", files: 12, scanning: false },
                           { sourceId: 8, name: "Music", root: "/Music", content: "music", files: 30, scanning: false }] }], local: [] }
@@ -29,7 +34,10 @@ Item {
         function shareEdit(share, spec, password, save) {
             const id = ++next
             calls = calls.concat([{ what: "edit", share: share, spec: spec, password: password, save: save }])
-            const d = { ok: missing.length === 0, missing: missing, joins: null, saved: save && missing.length === 0, hostKey: "" }
+            let d = { ok: missing.length === 0, missing: missing, joins: null, saved: save && missing.length === 0, hostKey: "" }
+            if (spec.tls && spec.cert_fingerprint !== serverCert)
+                d = { ok: false, missing: [], joins: null, saved: false, certificate: { issue: spec.cert_fingerprint ? "changed" : "unknownIssuer",
+                      fingerprint: serverCert, subject: "CN=nas", issuer: "CN=nas", notBefore: 1700000000, notAfter: 2000000000, detail: "" } }
             later(() => stub.musicDetailReady(id, "shareEdit", d))
             return id
         }
@@ -76,11 +84,62 @@ Item {
             stub.calls = []
             stub.gone = false
             stub.missing = []
+            stub.ftps = false
+            stub.serverCert = "AA:BB"
             root.events = []
             loader.active = false
             loader.active = true
             ed = loader.item
             tryVerify(() => ed.info !== null && part("type1") !== null)
+        }
+
+        // Issue #197: an FTPS share shows its trusted certificate; a changed one is shown and can
+        // be trusted; Forget stops trusting it; the encryption can change.
+        function test_ftpsCertificate() {
+            stub.ftps = true
+            loader.active = false
+            loader.active = true
+            ed = loader.item
+            tryVerify(() => ed.info !== null && ed.info.protocol === "ftp")
+            verify(part("ftps_explicit").primary)
+            compare(part("portField").text, "21")
+            verify(part("trustedCertificate").text.indexOf("AA:BB") >= 0)
+            verify(part("caField").visible)
+            part("test").clicked()
+            tryVerify(() => stub.calls.length === 1)
+            compare(stub.calls[0].spec.cert_fingerprint, "AA:BB")
+            verify(stub.calls[0].spec.tls && !stub.calls[0].spec.implicit_tls)
+            tryVerify(() => !ed.busy)
+            verify(!part("certNote").visible)
+
+            // The server shows another certificate now.
+            stub.serverCert = "CC:DD"
+            part("save").clicked()
+            const note = part("certNote")
+            tryVerify(() => note.visible)
+            verify(findChild(note, "certHeading").text.indexOf("changed") > 0)
+            verify(part("status").text.indexOf("Nothing was saved") >= 0)
+            findChild(note, "trustCertificate").clicked()
+            tryVerify(() => stub.calls.length === 3)
+            compare(stub.calls[2].spec.cert_fingerprint, "CC:DD")
+            compare(stub.calls[2].save, true, "trusting repeats the save")
+
+            // Forget, and implicit FTPS on its standard port.
+            part("forgetCertificate").clicked()
+            verify(part("trustedCertificate").text.indexOf("system") > 0)
+            part("ftps_implicit").clicked()
+            compare(part("portField").text, "990")
+            part("test").clicked()
+            tryVerify(() => stub.calls.length === 4)
+            compare(stub.calls[3].spec.cert_fingerprint, null)
+            verify(stub.calls[3].spec.implicit_tls)
+            compare(stub.calls[3].spec.port, 0)
+            tryVerify(() => part("certNote").visible)
+            verify(findChild(part("certNote"), "certHeading").text.indexOf("not trusted") > 0)
+            // No encryption: no certificate.
+            part("ftps_none").clicked()
+            compare(part("portField").text, "21")
+            verify(!part("caField").visible)
         }
 
         // Issue #196: a share saved with the standard port shows it; a port of its own is saved.
