@@ -23,7 +23,10 @@ Item {
         volume: { d: "M11 5 L6 9 L3 9 L3 15 L6 15 L11 19 Z M15.5 8.5 Q17.5 12 15.5 15.5 M18.5 5.5 Q22.5 12 18.5 18.5", fill: false },
         list: { d: "M4 6 L20 6 M4 12 L20 12 M4 18 L14 18", fill: false },
         skipBack: { d: "M3 12 A9 9 0 1 0 6 5.3 M3 4 L3 9 L8 9", fill: false },
-        skipAhead: { d: "M21 12 A9 9 0 1 1 18 5.3 M21 4 L21 9 L16 9", fill: false }
+        skipAhead: { d: "M21 12 A9 9 0 1 1 18 5.3 M21 4 L21 9 L16 9", fill: false },
+        // Issue #206: show and hide a password.
+        eye: { d: "M2 12 Q12 2 22 12 Q12 22 2 12 Z M12 9 A3 3 0 1 0 12 15 A3 3 0 1 0 12 9", fill: false },
+        eyeOff: { d: "M2 12 Q12 2 22 12 Q12 22 2 12 Z M12 9 A3 3 0 1 0 12 15 A3 3 0 1 0 12 9 M4 3 L20 21", fill: false }
     })
     readonly property var current: paths[name] || ({ d: "", fill: false })
 

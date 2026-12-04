@@ -142,7 +142,7 @@ FocusScope {
     // ui.ini); Nav.settings(tab) opens Settings on a given tab.
     readonly property var tabs: [
         { key: "metadata", label: qsTr("Metadata") }, { key: "matching", label: qsTr("Matching") },
-        { key: "library", label: qsTr("Library") },
+        { key: "library", label: qsTr("Library") }, { key: "archives", label: qsTr("Archives") },
         { key: "appearance", label: qsTr("Appearance") }, { key: "playback", label: qsTr("Playback") },
         { key: "audio", label: qsTr("Audio") }, { key: "storage", label: qsTr("Storage") },
         { key: "troubleshooting", label: qsTr("Troubleshooting") }, { key: "about", label: qsTr("About") }
@@ -156,6 +156,7 @@ FocusScope {
         case "metadata": (keyStatus.firstButton || (page.showKeyField ? keyField : musicOnline)).forceActiveFocus(); break
         case "matching": reviewButton.forceActiveFocus(); break
         case "library": librarySettings.focusFirst(); break
+        case "archives": archiveSettings.focusFirst(); break
         case "appearance": windowSizes.focusSelected(); break
         case "playback": versionChoice.focusSelected(); break
         case "audio": bitPerfectButton.forceActiveFocus(); break
@@ -405,6 +406,18 @@ FocusScope {
                 onLeaveLeft: Nav.focusRail()
                 onPickLocal: libraryDialog.open()
                 onAddShare: Nav.open(Qt.resolvedUrl("NetworkSharePage.qml"), {})
+                onVisibleChanged: if (visible) load()
+            }
+
+            // ---- Archives (issue #206) --------------------------------------------------------
+            ArchiveSettings {
+                id: archiveSettings
+                objectName: "archivesSection"
+                visible: page.tab === "archives"
+                Layout.fillWidth: true
+                backend: Core
+                onLeaveUp: page.focusTabs()
+                onLeaveLeft: Nav.focusRail()
                 onVisibleChanged: if (visible) load()
             }
 

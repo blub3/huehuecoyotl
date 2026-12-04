@@ -11,13 +11,14 @@ use huehuecoyotl_metadata::matching::{
 };
 use huehuecoyotl_metadata::{Candidate, MediaType, MetaError, MetadataProvider, artwork};
 use huehuecoyotl_scanner::music::{Cover, scan_music_source};
-use huehuecoyotl_scanner::scan::{ScanError, regroup_shows, scan_source};
+use huehuecoyotl_scanner::scan::{ScanError, regroup_shows};
 use huehuecoyotl_vfs::VPath;
 use serde_json::json;
 
 use crate::{Event, Inner};
 
-pub const SCAN_KINDS: &[&str] = &["scan", "tiers", "regroup"];
+/// Issue #206: trying archive passwords runs with the scans that it leads to.
+pub const SCAN_KINDS: &[&str] = &["scan", "tiers", "regroup", crate::archives::MATCH_JOB];
 pub const META_KINDS: &[&str] = &["match", "details", "artwork", "rematch_video"];
 /// Issue #11: music lookups have their own worker; MusicBrainz's pace never holds up TMDB.
 pub const MUSIC_KINDS: &[&str] = &[
@@ -104,6 +105,7 @@ async fn run(inner: &Arc<Inner>, kind: &str, payload: &str) -> Outcome {
         "scan" => scan(inner, v["source_id"].as_i64().unwrap_or(0)).await,
         "tiers" => large_tiers(inner).await,
         "regroup" => regroup(inner).await,
+        crate::archives::MATCH_JOB => crate::archives::run_matching(inner).await,
         "probe" => crate::probe::run(inner, v["file_id"].as_i64().unwrap_or(0)).await,
         "waveform" => crate::probe::waveform(inner, v["file_id"].as_i64().unwrap_or(0)).await,
         "music_match" => match crate::music::match_album(inner, item_of(payload)).await {
@@ -274,7 +276,16 @@ async fn scan(inner: &Arc<Inner>, source_id: i64) -> Result<(), String> {
         None => Arc::new(huehuecoyotl_vfs::LocalSource),
         Some(s) => s.clone(),
     };
-    let res = scan_source(&inner.lib, &shared, source_id, &VPath::new(root)).await;
+    // Issue #206: archives open with the passwords they remember.
+    let passwords = inner.remembered_passwords(source_id).await;
+    let res = huehuecoyotl_scanner::scan::scan_source_with(
+        &inner.lib,
+        &shared,
+        source_id,
+        &VPath::new(root),
+        &passwords,
+    )
+    .await;
     // Issue #205: archives whose parts changed are opened again at their next read.
     inner.forget_archives(source_id);
     if let Err(ScanError::Vfs(huehuecoyotl_vfs::VfsError::Unreachable(_))) = &res {
@@ -284,6 +295,10 @@ async fn scan(inner: &Arc<Inner>, source_id: i64) -> Result<(), String> {
     let (message, out) = match res {
         Ok(r) => {
             let new = r.new_items.clone();
+            // Issue #206: locked archives try the stored passwords.
+            if r.archives_attention > 0 {
+                crate::archives::enqueue_matching(inner).await;
+            }
             let queued = inner
                 .lib
                 .write(move |c| {

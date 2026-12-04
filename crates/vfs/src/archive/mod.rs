@@ -315,6 +315,56 @@ impl ArchiveSource {
     }
 }
 
+/// Whether the first bytes fit a video file's name: `None` where the format has no fixed start.
+fn fits_container(name: &str, head: &[u8]) -> Option<bool> {
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "mkv" | "webm" | "mka" => head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]),
+        "mp4" | "m4v" | "mov" => head.get(4..8) == Some(b"ftyp"),
+        "avi" => head.starts_with(b"RIFF") && head.get(8..11) == Some(b"AVI"),
+        "ts" => head.first() == Some(&0x47),
+        "m2ts" | "mts" => head.get(4) == Some(&0x47),
+        "mpg" | "mpeg" | "vob" => head.starts_with(&[0, 0, 1, 0xba]),
+        _ => return None,
+    })
+}
+
+/// Issue #206: whether `password` opens the archive whose parts are `set`. Formats with a
+/// password check (RAR 5, encrypted RAR 4 and 7z headers) refuse a wrong one when opening; then
+/// the start of the largest encrypted file is read and must decode, and for a video its first
+/// bytes must fit its container, since RAR 4 and 7z have no check for file data alone.
+pub async fn password_opens(src: Arc<dyn Source>, set: ArchiveSet, password: &str) -> Result<bool> {
+    let options = ArchiveOptions {
+        password: Some(password.to_string()),
+        buffer_bytes: 1 << 20,
+        ..ArchiveOptions::default()
+    };
+    let a = match ArchiveSource::open_set(src, set, options).await {
+        Ok(a) => a,
+        Err(VfsError::Auth(_)) => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let entries = a.entries();
+    if entries
+        .iter()
+        .any(|e| e.unsupported.as_deref() == Some("encrypted"))
+    {
+        return Ok(false);
+    }
+    let Some(e) = entries
+        .iter()
+        .filter(|e| e.encrypted && e.unsupported.is_none() && e.size > 0)
+        .max_by_key(|e| e.size)
+    else {
+        return Ok(true); // only the headers were encrypted, and they opened
+    };
+    match a.read_at(&e.path, 0, 4096).await {
+        Ok(head) => Ok(fits_container(e.path.file_name(), &head).unwrap_or(true)),
+        Err(VfsError::Auth(_) | VfsError::Internal(_)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 #[async_trait]
 impl Source for ArchiveSource {
     async fn list(&self, dir: &VPath) -> Result<Vec<Entry>> {

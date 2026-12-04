@@ -79,6 +79,7 @@ qt_add_qml_module(coyotl
     qml/CodecNotice.qml
     qml/OnlineChoiceDialog.qml
     qml/LibrarySettings.qml
+    qml/ArchiveSettings.qml
     qml/LibraryOnlyNote.qml
     qml/AddToLibrarySheet.qml
     qml/ImportsPanel.qml

@@ -127,6 +127,7 @@ fn row(a: &Found, set: Option<&ArchiveSet>, fp: &[u8], now: i64) -> ArchiveRow {
         missing: Vec::new(),
         fingerprint: fp.to_vec(),
         checked_at: now,
+        password_id: None,
     }
 }
 
@@ -139,6 +140,7 @@ pub(crate) async fn scan(
     prior: &HashMap<String, ArchiveRow>,
     thorough: bool,
     skip_damaged: bool,
+    passwords: &HashMap<i64, String>,
 ) -> Outcome {
     let now = crate::scan::now_ms() / 1000;
     let mut out = Outcome::default();
@@ -179,8 +181,15 @@ pub(crate) async fn scan(
             out.rows.push(r);
             continue;
         }
+        // Issue #206: the password that opened it before (found by the matching job).
+        let remembered = prior
+            .get(&a.rel)
+            .and_then(|p| p.password_id)
+            .and_then(|id| passwords.get(&id).map(|pw| (id, pw.clone())));
+        r.password_id = remembered.as_ref().map(|(id, _)| *id);
         let options = ArchiveOptions {
             first_part_only: !thorough,
+            password: remembered.map(|(_, pw)| pw),
             ..ArchiveOptions::default()
         };
         match ArchiveSource::open_set(src.clone(), set.clone(), options).await {
@@ -203,6 +212,7 @@ pub(crate) async fn scan(
                 if locked {
                     r.state = State::Locked;
                     r.reason = Some("a password is needed".into());
+                    r.password_id = None;
                 }
                 layer.insert(a.first.clone(), archive);
             }
@@ -223,6 +233,7 @@ pub(crate) async fn scan(
                 Some(ArchiveProblem::Locked(why)) => {
                     r.state = State::Locked;
                     r.reason = Some(why);
+                    r.password_id = None;
                 }
                 None => {
                     // The source, not the archive: keep what the library has and check later.

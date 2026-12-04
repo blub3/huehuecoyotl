@@ -639,6 +639,198 @@
     </message>
 </context>
 <context>
+    <name>ArchiveSettings</name>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="102"/>
+        <source>Passwords</source>
+        <translation>Passwörter</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="107"/>
+        <source>Encrypted archives open with these passwords. Each one is tried on locked archives in the background, and the one that fits is remembered. The passwords are kept in your system&apos;s keystore.</source>
+        <translation>Verschlüsselte Archive öffnen sich mit diesen Passwörtern. Jedes wird im Hintergrund an gesperrten Archiven ausprobiert, und das passende wird gemerkt. Die Passwörter liegen im Schlüsselbund deines Systems.</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="115"/>
+        <source>No passwords yet.</source>
+        <translation>Noch keine Passwörter.</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="131"/>
+        <source>Password %1</source>
+        <translation>Passwort %1</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="143"/>
+        <source>Hidden password</source>
+        <translation>Verborgenes Passwort</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="150"/>
+        <source>Hide password</source>
+        <translation>Passwort verbergen</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="150"/>
+        <source>Show password</source>
+        <translation>Passwort zeigen</translation>
+    </message>
+    <message numerus="yes">
+        <location filename="../qml/ArchiveSettings.qml" line="168"/>
+        <source>opens %n archive(s)</source>
+        <translation>
+            <numerusform>öffnet %n Archiv</numerusform>
+            <numerusform>öffnet %n Archive</numerusform>
+        </translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="172"/>
+        <source>Edit</source>
+        <translation>Bearbeiten</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="173"/>
+        <location filename="../qml/ArchiveSettings.qml" line="369"/>
+        <source>Remove</source>
+        <translation>Entfernen</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="176"/>
+        <source>Add password…</source>
+        <translation>Passwort hinzufügen…</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="195"/>
+        <source>Reading archives</source>
+        <translation>Archive lesen</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="198"/>
+        <source>Buffer for compressed archives</source>
+        <translation>Puffer für komprimierte Archive</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="207"/>
+        <source>Buffer for compressed archives in MB</source>
+        <translation>Puffer für komprimierte Archive in MB</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="210"/>
+        <source>MB</source>
+        <translation>MB</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="217"/>
+        <source>More makes seeking back in a compressed archive faster and uses more memory.</source>
+        <translation>Mehr macht das Zurückspulen in komprimierten Archiven schneller und braucht mehr Arbeitsspeicher.</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="219"/>
+        <source>Checking archives during a scan</source>
+        <translation>Archive beim Durchsuchen prüfen</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="224"/>
+        <source>Quick</source>
+        <translation>Schnell</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="232"/>
+        <source>Thorough</source>
+        <translation>Gründlich</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="245"/>
+        <source>Every part of a split archive is read, so a damaged or short part is found during the scan.</source>
+        <translation>Jeder Teil eines geteilten Archivs wird gelesen, so fällt ein beschädigter oder zu kurzer Teil schon beim Durchsuchen auf.</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="246"/>
+        <source>Only the first part is read, and the other parts are checked by name and size. Faster on large shares.</source>
+        <translation>Nur der erste Teil wird gelesen, die anderen Teile werden an Name und Größe geprüft. Schneller bei großen Freigaben.</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="250"/>
+        <source>Skip damaged archives until they change</source>
+        <translation>Beschädigte Archive überspringen, bis sie sich ändern</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="279"/>
+        <source>Add a password</source>
+        <translation>Passwort hinzufügen</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="279"/>
+        <source>Edit password</source>
+        <translation>Passwort bearbeiten</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="284"/>
+        <source>Name (optional)</source>
+        <translation>Name (optional)</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="285"/>
+        <source>Name</source>
+        <translation>Name</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="293"/>
+        <location filename="../qml/ArchiveSettings.qml" line="294"/>
+        <source>Password</source>
+        <translation>Passwort</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="293"/>
+        <source>New password (empty keeps the old one)</source>
+        <translation>Neues Passwort (leer lässt das alte)</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="303"/>
+        <source>Cancel</source>
+        <translation>Abbrechen</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="308"/>
+        <source>Save</source>
+        <translation>Speichern</translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="339"/>
+        <source>Remove this password?</source>
+        <translation>Dieses Passwort entfernen?</translation>
+    </message>
+    <message numerus="yes">
+        <location filename="../qml/ArchiveSettings.qml" line="350"/>
+        <source>It opens %n archive(s). These can no longer play until the password is added again:</source>
+        <translation>
+            <numerusform>Es öffnet %n Archiv. Das hier lässt sich erst wieder abspielen, wenn das Passwort wieder hinzugefügt wird:</numerusform>
+            <numerusform>Es öffnet %n Archive. Diese lassen sich erst wieder abspielen, wenn das Passwort wieder hinzugefügt wird:</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <location filename="../qml/ArchiveSettings.qml" line="351"/>
+        <source>It opens %n archive(s). They are locked again until the password is added again.</source>
+        <translation>
+            <numerusform>Es öffnet %n Archiv. Es ist wieder gesperrt, bis das Passwort wieder hinzugefügt wird.</numerusform>
+            <numerusform>Es öffnet %n Archive. Sie sind wieder gesperrt, bis das Passwort wieder hinzugefügt wird.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <location filename="../qml/ArchiveSettings.qml" line="360"/>
+        <source>and %n more</source>
+        <translation>
+            <numerusform>und %n weiteres</numerusform>
+            <numerusform>und %n weitere</numerusform>
+        </translation>
+    </message>
+    <message>
+        <location filename="../qml/ArchiveSettings.qml" line="365"/>
+        <source>Keep</source>
+        <translation>Behalten</translation>
+    </message>
+</context>
+<context>
     <name>ArtistMergeDialog</name>
     <message>
         <location filename="../qml/ArtistMergeDialog.qml" line="140"/>
@@ -5882,7 +6074,7 @@
     <name>SettingsPage</name>
     <message>
         <location filename="../qml/SettingsPage.qml" line="13"/>
-        <location filename="../qml/SettingsPage.qml" line="232"/>
+        <location filename="../qml/SettingsPage.qml" line="233"/>
         <source>Settings</source>
         <translation>Einstellungen</translation>
     </message>
@@ -5892,62 +6084,62 @@
         <translation>Metadaten</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="275"/>
+        <location filename="../qml/SettingsPage.qml" line="276"/>
         <source>Posters, descriptions and episode titles come from The Movie Database (TMDB). TMDB needs a free personal API key: create an account at themoviedb.org, open Settings → API, request a key for personal use, and paste the “API Key” or the “API Read Access Token” here. Without a key the app still plays everything and shows titles from the file names.</source>
         <translation>Poster, Beschreibungen und Folgentitel kommen von The Movie Database (TMDB). TMDB braucht einen kostenlosen persönlichen API-Schlüssel: Lege ein Konto auf themoviedb.org an, öffne Einstellungen → API, beantrage einen Schlüssel für die private Nutzung und füge hier den „API Key“ oder das „API Read Access Token“ ein. Ohne Schlüssel spielt die App trotzdem alles ab und zeigt die Titel aus den Dateinamen.</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="290"/>
+        <location filename="../qml/SettingsPage.qml" line="291"/>
         <source>TMDB API key or read access token</source>
         <translation>TMDB-API-Schlüssel oder Read Access Token</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="294"/>
+        <location filename="../qml/SettingsPage.qml" line="295"/>
         <source>TMDB API key</source>
         <translation>TMDB-API-Schlüssel</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="310"/>
+        <location filename="../qml/SettingsPage.qml" line="311"/>
         <source>Checking…</source>
         <translation>Wird geprüft …</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="310"/>
+        <location filename="../qml/SettingsPage.qml" line="311"/>
         <source>Check and save</source>
         <translation>Prüfen und speichern</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="191"/>
+        <location filename="../qml/SettingsPage.qml" line="192"/>
         <source>TMDB accepted the key.</source>
         <translation>TMDB hat den Schlüssel akzeptiert.</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="274"/>
+        <location filename="../qml/SettingsPage.qml" line="275"/>
         <source>Enter the new key. The stored key stays until TMDB accepts the new one.</source>
         <translation>Gib den neuen Schlüssel ein. Der gespeicherte bleibt, bis TMDB den neuen akzeptiert.</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="322"/>
+        <location filename="../qml/SettingsPage.qml" line="323"/>
         <source>Cancel</source>
         <translation>Abbrechen</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="430"/>
+        <location filename="../qml/SettingsPage.qml" line="443"/>
         <source>Review matches</source>
         <translation>Zuordnungen prüfen</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="437"/>
+        <location filename="../qml/SettingsPage.qml" line="450"/>
         <source>%1 tasks queued</source>
         <translation>%1 Aufgaben in der Warteschlange</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="442"/>
+        <location filename="../qml/SettingsPage.qml" line="455"/>
         <source>%1 failed (see the log)</source>
         <translation>%1 fehlgeschlagen (siehe Protokoll)</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="340"/>
+        <location filename="../qml/SettingsPage.qml" line="341"/>
         <source>Music and book information online: on</source>
         <translation>Musik- und Buchinformationen online: an</translation>
     </message>
@@ -5972,32 +6164,32 @@
         <translation>Hörbücher</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="340"/>
+        <location filename="../qml/SettingsPage.qml" line="341"/>
         <source>Music and book information online: off</source>
         <translation>Musik- und Buchinformationen online: aus</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="354"/>
+        <location filename="../qml/SettingsPage.qml" line="355"/>
         <source>Album and artist names from your music are sent to MusicBrainz to find release types, dates and ids, and covers come from the Cover Art Archive. Titles, authors and ISBNs of your audiobooks are sent to Open Library for descriptions, years and covers. Your own metadata is never replaced. No account or key is needed.</source>
         <translation>Album- und Künstlernamen deiner Musik werden an MusicBrainz geschickt, um Veröffentlichungsart, Datum und IDs zu finden; Cover kommen aus dem Cover Art Archive. Titel, Autoren und ISBNs deiner Hörbücher werden an Open Library geschickt, für Beschreibungen, Jahre und Cover. Deine eigenen Metadaten werden nie ersetzt. Ein Konto oder Schlüssel ist nicht nötig.</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="355"/>
+        <location filename="../qml/SettingsPage.qml" line="356"/>
         <source>Music and book information comes from your files, their tags and metadata files only; nothing is sent.</source>
         <translation>Musik- und Buchinformationen kommen nur aus deinen Dateien, ihren Tags und Metadatendateien; nichts wird gesendet.</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="366"/>
+        <location filename="../qml/SettingsPage.qml" line="367"/>
         <source>Optional: with your own key, artist images, backgrounds, logos and biographies, and covers for albums without one, come from TheAudioDB and Fanart.tv. Artist and album ids from MusicBrainz are sent to them. Keys stay in the system keystore.</source>
         <translation>Optional: Mit deinem eigenen Schlüssel kommen Künstlerbilder, Hintergründe, Logos und Biografien sowie Cover für Alben ohne Cover von TheAudioDB und Fanart.tv. Dabei werden Künstler- und Album-IDs von MusicBrainz an sie gesendet. Schlüssel bleiben im Schlüsselspeicher des Systems.</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="375"/>
+        <location filename="../qml/SettingsPage.qml" line="376"/>
         <source>TheAudioDB gives an API key to supporters on their profile page.</source>
         <translation>TheAudioDB gibt Unterstützern einen API-Schlüssel auf ihrer Profilseite.</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="389"/>
+        <location filename="../qml/SettingsPage.qml" line="390"/>
         <source>Create an account at fanart.tv and request an API key on your profile.</source>
         <translation>Lege ein Konto bei fanart.tv an und fordere in deinem Profil einen API-Schlüssel an.</translation>
     </message>
@@ -6007,17 +6199,17 @@
         <translation>Zuordnung</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="423"/>
+        <location filename="../qml/SettingsPage.qml" line="436"/>
         <source>Look up a whole library again, for example after a provider fixed its data or after you renamed many files. Your own metadata from tags, NFO and OPF files is never replaced. Items with several possible matches wait under Review matches.</source>
         <translation>Schlage eine ganze Bibliothek neu nach, etwa wenn ein Anbieter seine Daten korrigiert hat oder du viele Dateien umbenannt hast. Deine eigenen Metadaten aus Tags, NFO- und OPF-Dateien werden nie ersetzt. Einträge mit mehreren möglichen Zuordnungen warten unter „Zuordnungen prüfen“.</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="430"/>
+        <location filename="../qml/SettingsPage.qml" line="443"/>
         <source>Review matches (%1)</source>
         <translation>Zuordnungen prüfen (%1)</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="469"/>
+        <location filename="../qml/SettingsPage.qml" line="482"/>
         <source>One library at a time; the others wait in line. Playing and browsing go on while it runs, and it continues after a restart.</source>
         <translation>Immer eine Bibliothek; die anderen warten. Abspielen und Stöbern gehen währenddessen weiter, und nach einem Neustart geht es weiter.</translation>
     </message>
@@ -6027,12 +6219,12 @@
         <translation>Darstellung</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="483"/>
+        <location filename="../qml/SettingsPage.qml" line="496"/>
         <source>Cover size in window</source>
         <translation>Covergröße im Fenster</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="491"/>
+        <location filename="../qml/SettingsPage.qml" line="504"/>
         <source>Cover size in fullscreen</source>
         <translation>Covergröße im Vollbild</translation>
     </message>
@@ -6047,83 +6239,88 @@
         <translation>Bibliothek</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="508"/>
+        <location filename="../qml/SettingsPage.qml" line="145"/>
+        <source>Archives</source>
+        <translation>Archive</translation>
+    </message>
+    <message>
+        <location filename="../qml/SettingsPage.qml" line="521"/>
         <source>Preferred version</source>
         <translation>Bevorzugte Version</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="509"/>
+        <location filename="../qml/SettingsPage.qml" line="522"/>
         <source>Highest quality</source>
         <translation>Höchste Qualität</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="509"/>
+        <location filename="../qml/SettingsPage.qml" line="522"/>
         <source>Smallest file</source>
         <translation>Kleinste Datei</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="510"/>
+        <location filename="../qml/SettingsPage.qml" line="523"/>
         <source>Lossless only</source>
         <translation>Nur verlustfrei</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="521"/>
+        <location filename="../qml/SettingsPage.qml" line="534"/>
         <source>When a movie or an album exists in several versions and none was played yet. “Smallest file” helps on slow networks. For music, “Highest quality” prefers lossless, then bit depth, then sample rate; “Lossless only” never picks a lossy copy when a lossless one can play (for films it means the highest quality).</source>
         <translation>Wenn ein Film oder ein Album in mehreren Versionen vorliegt und noch keine abgespielt wurde. „Kleinste Datei“ hilft bei langsamen Netzwerken. Bei Musik bevorzugt „Höchste Qualität“ verlustfreie Dateien, dann die Bittiefe, dann die Abtastrate; „Nur verlustfrei“ wählt nie eine verlustbehaftete Kopie, wenn eine verlustfreie spielbar ist (bei Filmen bedeutet es höchste Qualität).</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="526"/>
+        <location filename="../qml/SettingsPage.qml" line="539"/>
         <source>ReplayGain</source>
         <translation>ReplayGain</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="527"/>
+        <location filename="../qml/SettingsPage.qml" line="540"/>
         <source>Off</source>
         <translation>Aus</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="527"/>
+        <location filename="../qml/SettingsPage.qml" line="540"/>
         <source>Track</source>
         <translation>Titel</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="527"/>
+        <location filename="../qml/SettingsPage.qml" line="540"/>
         <source>Album</source>
         <translation>Album</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="538"/>
+        <location filename="../qml/SettingsPage.qml" line="551"/>
         <source>Evens out the loudness of music from the ReplayGain tags in the files: per track, or per album so an album keeps its own dynamics.</source>
         <translation>Gleicht die Lautstärke von Musik mit den ReplayGain-Angaben in den Dateien an: pro Titel, oder pro Album, damit ein Album seine eigene Dynamik behält.</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="543"/>
+        <location filename="../qml/SettingsPage.qml" line="556"/>
         <source>Audiobook speed</source>
         <translation>Hörbuch-Tempo</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="552"/>
+        <location filename="../qml/SettingsPage.qml" line="565"/>
         <source>Skip back</source>
         <translation>Zurückspringen</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="553"/>
-        <location filename="../qml/SettingsPage.qml" line="562"/>
+        <location filename="../qml/SettingsPage.qml" line="566"/>
+        <location filename="../qml/SettingsPage.qml" line="575"/>
         <source>%1 s</source>
         <translation>%1 s</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="561"/>
+        <location filename="../qml/SettingsPage.qml" line="574"/>
         <source>Skip forward</source>
         <translation>Vorspringen</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="572"/>
+        <location filename="../qml/SettingsPage.qml" line="585"/>
         <source>Books you set a speed for keep their own. The pitch stays the same at every speed.</source>
         <translation>Bücher, für die du ein Tempo gewählt hast, behalten ihres. Die Tonhöhe bleibt bei jedem Tempo gleich.</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="751"/>
+        <location filename="../qml/SettingsPage.qml" line="764"/>
         <source>Huehuecoyotl %1 · Apache License 2.0. Playback by libmpv and FFmpeg, interface by Qt. Their licences, and those of any codec extension, are under Third-party licences.</source>
         <translation>Huehuecoyotl %1 · Apache-Lizenz 2.0. Wiedergabe mit libmpv und FFmpeg, Oberfläche mit Qt. Deren Lizenzen und die einer Codec-Erweiterung stehen unter „Lizenzen von Drittanbietern“.</translation>
     </message>
@@ -6133,42 +6330,42 @@
         <translation>Audio</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="590"/>
+        <location filename="../qml/SettingsPage.qml" line="603"/>
         <source>Bit-perfect music: on</source>
         <translation>Bit-perfekte Musik: an</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="590"/>
+        <location filename="../qml/SettingsPage.qml" line="603"/>
         <source>Bit-perfect music: off</source>
         <translation>Bit-perfekte Musik: aus</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="603"/>
+        <location filename="../qml/SettingsPage.qml" line="616"/>
         <source>Music goes to the device as it is in the file: no resampling by the app, no ReplayGain, volume fixed at 100 %, and exclusive access where the device allows it (an ALSA hardware device). Through PipeWire the system mixer has the last word; Now Playing shows what happens.</source>
         <translation>Musik geht so zum Gerät, wie sie in der Datei steht: keine Umrechnung durch die App, kein ReplayGain, Lautstärke fest auf 100 % und exklusiver Zugriff, wo das Gerät ihn erlaubt (ein ALSA-Hardwaregerät). Über PipeWire hat der Mixer des Systems das letzte Wort; „Läuft gerade“ zeigt, was passiert.</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="612"/>
+        <location filename="../qml/SettingsPage.qml" line="625"/>
         <source>Music output: %1</source>
         <translation>Musikausgabe: %1</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="612"/>
+        <location filename="../qml/SettingsPage.qml" line="625"/>
         <source>system default</source>
         <translation>Standard des Systems</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="618"/>
+        <location filename="../qml/SettingsPage.qml" line="631"/>
         <source>System default</source>
         <translation>Standard des Systems</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="619"/>
+        <location filename="../qml/SettingsPage.qml" line="632"/>
         <source>direct</source>
         <translation>direkt</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="627"/>
+        <location filename="../qml/SettingsPage.qml" line="640"/>
         <source>Devices marked “direct” are the hardware itself; in bit-perfect mode the app uses them exclusively. Videos always use the system default.</source>
         <translation>Mit „direkt“ markierte Geräte sind die Hardware selbst; im bit-perfekten Modus nutzt die App sie exklusiv. Videos nutzen immer den Standard des Systems.</translation>
     </message>
@@ -6178,33 +6375,33 @@
         <translation>Speicher</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="649"/>
+        <location filename="../qml/SettingsPage.qml" line="662"/>
         <source>Saved copies go to %1</source>
         <translation>Gespeicherte Kopien liegen in %1</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="655"/>
+        <location filename="../qml/SettingsPage.qml" line="668"/>
         <source>Space used by saved copies: %1</source>
         <translation>Von gespeicherten Kopien belegt: %1</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="661"/>
+        <location filename="../qml/SettingsPage.qml" line="674"/>
         <source>Change location…</source>
         <translation>Ort ändern …</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="662"/>
+        <location filename="../qml/SettingsPage.qml" line="675"/>
         <source>New saved copies go to the chosen folder; existing ones stay where they are.</source>
         <translation>Neue Kopien landen im gewählten Ordner; vorhandene bleiben, wo sie sind.</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="671"/>
+        <location filename="../qml/SettingsPage.qml" line="684"/>
         <source>Use default</source>
         <translation>Standard verwenden</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="681"/>
-        <location filename="../qml/SettingsPage.qml" line="867"/>
+        <location filename="../qml/SettingsPage.qml" line="694"/>
+        <location filename="../qml/SettingsPage.qml" line="880"/>
         <source>Delete all saved copies</source>
         <translation>Alle gespeicherten Kopien löschen</translation>
     </message>
@@ -6214,22 +6411,22 @@
         <translation>Fehlerbehebung</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="708"/>
+        <location filename="../qml/SettingsPage.qml" line="721"/>
         <source>If something does not work, export a diagnostics file and attach it to a bug report. It contains the app&apos;s log and version information. Server names, user names, addresses, keys and your home folder are removed.</source>
         <translation>Wenn etwas nicht funktioniert, exportiere eine Diagnosedatei und hänge sie an einen Fehlerbericht an. Sie enthält das Protokoll der App und Versionsangaben. Servernamen, Benutzernamen, Adressen, Schlüssel und dein Benutzerordner werden entfernt.</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="714"/>
+        <location filename="../qml/SettingsPage.qml" line="727"/>
         <source>Export diagnostics</source>
         <translation>Diagnose exportieren</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="720"/>
+        <location filename="../qml/SettingsPage.qml" line="733"/>
         <source>Saved to %1</source>
         <translation>Gespeichert unter %1</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="721"/>
+        <location filename="../qml/SettingsPage.qml" line="734"/>
         <source>Export failed: %1</source>
         <translation>Export fehlgeschlagen: %1</translation>
     </message>
@@ -6239,62 +6436,62 @@
         <translation>Über</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="752"/>
+        <location filename="../qml/SettingsPage.qml" line="765"/>
         <source>%1 (development build %2)</source>
         <translation>%1 (Entwicklungsversion %2)</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="757"/>
+        <location filename="../qml/SettingsPage.qml" line="770"/>
         <source>Third-party licences</source>
         <translation>Lizenzen von Drittanbietern</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="773"/>
+        <location filename="../qml/SettingsPage.qml" line="786"/>
         <source>TMDB logo</source>
         <translation>TMDB-Logo</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="779"/>
+        <location filename="../qml/SettingsPage.qml" line="792"/>
         <source>This product uses the TMDB API but is not endorsed or certified by TMDB.</source>
         <translation>Dieses Produkt nutzt die TMDB-API, ist aber nicht von TMDB unterstützt oder zertifiziert.</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="787"/>
+        <location filename="../qml/SettingsPage.qml" line="800"/>
         <source>Music information from MusicBrainz (musicbrainz.org, data under CC0). Album covers from the Cover Art Archive (coverartarchive.org), a joint project of the Internet Archive and MusicBrainz.</source>
         <translation>Musikinformationen von MusicBrainz (musicbrainz.org, Daten unter CC0). Albumcover aus dem Cover Art Archive (coverartarchive.org), einem gemeinsamen Projekt des Internet Archive und von MusicBrainz.</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="794"/>
+        <location filename="../qml/SettingsPage.qml" line="807"/>
         <source>Book information and covers from Open Library (openlibrary.org), a project of the Internet Archive.</source>
         <translation>Buchinformationen und Cover von Open Library (openlibrary.org), einem Projekt des Internet Archive.</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="802"/>
+        <location filename="../qml/SettingsPage.qml" line="815"/>
         <source>Artist images, biographies and album art from TheAudioDB (theaudiodb.com), contributed by its community.</source>
         <translation>Künstlerbilder, Biografien und Albumbilder von TheAudioDB (theaudiodb.com), beigetragen von dessen Community.</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="809"/>
+        <location filename="../qml/SettingsPage.qml" line="822"/>
         <source>Artist images, logos and album art from Fanart.tv (fanart.tv), contributed by its community.</source>
         <translation>Künstlerbilder, Logos und Albumbilder von Fanart.tv (fanart.tv), beigetragen von dessen Community.</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="819"/>
+        <location filename="../qml/SettingsPage.qml" line="832"/>
         <source>Your library folder</source>
         <translation>Dein Bibliotheksordner</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="826"/>
+        <location filename="../qml/SettingsPage.qml" line="839"/>
         <source>Where saved copies go</source>
         <translation>Ordner für gespeicherte Kopien</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="854"/>
+        <location filename="../qml/SettingsPage.qml" line="867"/>
         <source>Delete every saved copy from this computer (%1)? The files on your servers stay, and everything can be streamed or saved again.</source>
         <translation>Alle gespeicherten Kopien von diesem Computer löschen (%1)? Die Dateien auf deinen Servern bleiben erhalten, und alles kann weiter gestreamt oder erneut gespeichert werden.</translation>
     </message>
     <message>
-        <location filename="../qml/SettingsPage.qml" line="860"/>
+        <location filename="../qml/SettingsPage.qml" line="873"/>
         <source>Keep</source>
         <translation>Behalten</translation>
     </message>

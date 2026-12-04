@@ -238,6 +238,9 @@ UPDATE item SET files_title = title WHERE kind = 'artist';
     // 19 (3.1, issue #205): archives in library folders and their state after the last scan.
     // Files inside an archive are stored as the archive's path, `//` and the path inside it.
     Migration::Sql(crate::archives::SCHEMA),
+    // 20 (3.1, issue #206): passwords for archives (the passwords themselves are in the system
+    // keystore), and the one that opened each archive.
+    Migration::Sql(crate::archives::PASSWORDS_SCHEMA),
 ];
 
 /// The old and new kind constraint of `item`.
