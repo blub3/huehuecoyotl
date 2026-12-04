@@ -95,6 +95,10 @@ pub struct RemoteConfig {
     /// `password` field then holds the key's passphrase, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_file: Option<String>,
+    /// Issue #200, SFTP: an OpenSSH user certificate for the key (`id_ed25519-cert.pub`). None:
+    /// the one next to the key file (`<key_file>-cert.pub`) when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_cert: Option<String>,
     /// Issue #198, FTPS and WebDAV: a client certificate (mutual TLS), a PEM file with its key or
     /// a PKCS#12 file (`.p12`, `.pfx`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -306,6 +310,7 @@ mod tests {
             tls: true,
             host_key: None,
             key_file: None,
+            ssh_cert: None,
             client_cert: None,
             client_key: None,
             client_passphrase: String::new(),

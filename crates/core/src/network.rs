@@ -61,6 +61,7 @@ impl NetworkSpec {
             &mut s.cfg.client_cert,
             &mut s.cfg.client_key,
             &mut s.cfg.ca_file,
+            &mut s.cfg.ssh_cert,
         ] {
             *f = f
                 .take()
@@ -69,6 +70,10 @@ impl NetworkSpec {
         }
         if s.cfg.client_cert.is_none() {
             s.cfg.client_key = None;
+        }
+        // Issue #200: an OpenSSH certificate goes with an SFTP key.
+        if s.cfg.protocol != Protocol::Sftp || s.cfg.key_file.is_none() {
+            s.cfg.ssh_cert = None;
         }
         s.cfg.client_passphrase = std::mem::take(&mut s.client_passphrase);
         if s.cfg.protocol != Protocol::Webdav {
@@ -678,6 +683,15 @@ mod tests {
         );
         assert!(NetworkSpec::parse(r#"{"protocol":"s3","host":"h","user":"k"}"#).is_err());
         assert!(NetworkSpec::parse(r#"{"protocol":"s3","host":"h","share":"b"}"#).is_err());
+        // Issue #200: an OpenSSH certificate only with an SFTP key.
+        let sftp = NetworkSpec::parse(
+            r#"{"protocol":"sftp","host":"h","key_file":"k","ssh_cert":" k-cert.pub "}"#,
+        )
+        .unwrap();
+        assert_eq!(sftp.cfg.ssh_cert.as_deref(), Some("k-cert.pub"));
+        let no_key =
+            NetworkSpec::parse(r#"{"protocol":"sftp","host":"h","ssh_cert":"c"}"#).unwrap();
+        assert_eq!(no_key.cfg.ssh_cert, None);
         let dav = NetworkSpec::parse(
             r#"{"protocol":"webdav","host":"h","region":"r","path_style":true}"#,
         )

@@ -53,6 +53,7 @@ fn cfg(protocol: Protocol) -> RemoteConfig {
         tls: false,
         host_key: None,
         key_file: None,
+        ssh_cert: None,
         client_cert: None,
         client_key: None,
         client_passphrase: String::new(),

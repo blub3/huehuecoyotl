@@ -7,7 +7,8 @@ import "SharePorts.js" as SharePorts
 // Issue #121: adding a network share in three steps.
 //  1 Server: the servers found on the network (a note on those already added), or a protocol
 //    and a server typed by hand.
-//  2 Sign in: user and password (SFTP: or a key; empty for a guest); an SMB server then lists
+//  2 Sign in: user and password (SFTP: or a key, Ed25519, ECDSA or RSA, with an optional OpenSSH
+//    certificate, found next to the key or chosen, issue #200; empty for a guest); an SMB server then lists
 //    its shares, NFS asks for the export path, the others take an optional base folder. The
 //    connection is tested here. SFTP shows the server's key fingerprint to trust; FTPS and
 //    WebDAV over HTTPS show a certificate the system does not trust, to trust for this share
@@ -39,6 +40,7 @@ FocusScope {
     property var certificate: null      // the certificate the server showed, not yet trusted
     property bool token: false          // issue #198: WebDAV signs in with an access token
     property var clientInfo: null       // issue #198: what the chosen client certificate says
+    property var sshInfo: null          // issue #200: the SFTP key's OpenSSH certificate
     property bool portTyped: false  // issue #196: a port the user typed survives protocol changes
     property string portError: ""
     property var servers: []
@@ -51,7 +53,7 @@ FocusScope {
     property string hostKey: ""
     property bool busy: false
     property string status: ""
-    property var pending: ({ discover: 0, shares: 0, signIn: 0, cert: 0 })
+    property var pending: ({ discover: 0, shares: 0, signIn: 0, cert: 0, ssh: 0 })
 
     readonly property var protocols: [
         { key: "smb", label: "SMB" }, { key: "nfs", label: "NFS" }, { key: "webdav", label: "WebDAV" },
@@ -85,6 +87,7 @@ FocusScope {
             cert_fingerprint: secure && certFingerprint !== "" ? certFingerprint : null,
             ca_file: secure && caField.text.trim() !== "" ? caField.text.trim() : null,
             key_file: protocol === "sftp" && keyField.text.trim() !== "" ? keyField.text.trim() : null,
+            ssh_cert: protocol === "sftp" && keyField.text.trim() !== "" && sshCertField.text.trim() !== "" ? sshCertField.text.trim() : null,
             client_cert: secure && clientCertField.text.trim() !== "" ? clientCertField.text.trim() : null,
             client_key: secure && clientKeyField.visible && clientKeyField.text.trim() !== "" ? clientKeyField.text.trim() : null,
             client_passphrase: secure && clientCertField.text.trim() !== "" ? clientPassField.text : "",
@@ -112,9 +115,15 @@ FocusScope {
             passphrase: clientPassField.text
         })
     }
+    // Issue #200: the OpenSSH certificate the key would log in with (chosen, or next to the key).
+    function describeSshCertificate() {
+        const key = keyField.text.trim()
+        if (protocol !== "sftp" || key === "" || !backend) { sshInfo = null; pending.ssh = 0; return }
+        pending.ssh = backend.libraryCall("sshCertificate", { key: key, cert: sshCertField.text.trim() })
+    }
     // Up and down through the visible fields of step 2.
     function step2Move(item, delta, e) {
-        const list = [authPassword, userField, passwordField, keyField, bucketField, shareField, regionField, pathStyleBox, caField,
+        const list = [authPassword, userField, passwordField, keyField, sshCertField, bucketField, shareField, regionField, pathStyleBox, caField,
                       clientCertField, clientKeyField, clientPassField, connectButton].filter(i => i.visible)
         const i = list.indexOf(item === authToken ? authPassword : item)
         if (i + delta < 0) { upFromTop(e); return }
@@ -257,10 +266,12 @@ FocusScope {
             if (requestId === flow.pending.shares && kind === "shares") flow.known = detail.shares || []
             else if (requestId === flow.pending.signIn && kind === "shareSignIn") flow.signedIn(detail)
             else if (requestId === flow.pending.cert && kind === "clientCertificate") flow.clientInfo = detail
+            else if (requestId === flow.pending.ssh && kind === "sshCertificate") flow.sshInfo = detail
         }
         function onRequestFailed(requestId, kind, message) {
             if (requestId === flow.pending.discover) { flow.searching = false; return }
             if (requestId === flow.pending.cert) { flow.clientInfo = { refused: "certificateFile", detail: message }; return }
+            if (requestId === flow.pending.ssh) { flow.sshInfo = { refused: "certificateFile", detail: message }; return }
             if (requestId !== flow.pending.signIn) return
             flow.busy = false
             flow.status = message
@@ -576,6 +587,7 @@ FocusScope {
                 Label { visible: flow.protocol === "sftp"; text: qsTr("Key file (optional)"); color: Theme.text }
                 TextField {
                     id: keyField
+                    objectName: "keyField"
                     visible: flow.protocol === "sftp"
                     Layout.fillWidth: true
                     placeholderText: qsTr("Log in with a key instead of a password, e.g. ~/.ssh/id_ed25519")
@@ -583,7 +595,29 @@ FocusScope {
                     inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                     Keys.onUpPressed: (e) => flow.step2Move(keyField, -1, e)
                     Keys.onDownPressed: (e) => flow.step2Move(keyField, 1, e)
+                    onEditingFinished: flow.describeSshCertificate()
                     onAccepted: flow.signIn()
+                }
+                // Issue #200: an OpenSSH user certificate for the key.
+                Label { visible: sshCertField.visible; text: qsTr("Certificate (optional)"); color: Theme.text }
+                TextField {
+                    id: sshCertField
+                    objectName: "sshCertField"
+                    visible: flow.protocol === "sftp" && keyField.text.trim() !== ""
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("The key's -cert.pub next to it is used by itself; or choose one")
+                    Accessible.name: qsTr("SSH certificate file")
+                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                    Keys.onUpPressed: (e) => flow.step2Move(sshCertField, -1, e)
+                    Keys.onDownPressed: (e) => flow.step2Move(sshCertField, 1, e)
+                    onEditingFinished: flow.describeSshCertificate()
+                    onAccepted: flow.signIn()
+                }
+                ClientCertificateInfo {
+                    objectName: "sshCertInfo"
+                    Layout.columnSpan: 2
+                    info: sshCertField.visible ? flow.sshInfo : null
+                    chosen: sshCertField.text.trim() !== ""
                 }
                 // Issue #199: S3, the bucket.
                 Label { visible: bucketField.visible; text: qsTr("Bucket"); color: Theme.text }

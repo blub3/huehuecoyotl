@@ -13,9 +13,13 @@ huehuecoyotl-vfs = { path = "../vfs", default-features = false }
 async-trait = "0.1"
 bytes = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "io-util", "macros", "net", "time"] }
-# ring backend and no RSA: avoids aws-lc (CMake/NASM on Windows) and the `rsa` timing advisory.
-russh = { version = "0.65", default-features = false, features = ["ring", "flate2"] }
+# ring backend: avoids aws-lc (CMake/NASM on Windows). RSA keys (issue #200) use `rsa` 0.10, the
+# series with the constant-time fix for RUSTSEC-2023-0071, already in the build through SMB; SFTP
+# only signs with it, never decrypts.
+russh = { version = "0.65", default-features = false, features = ["ring", "flate2", "rsa"] }
 russh-sftp = "3"
+# Issue #200: signing for RSA certificates with SHA-2 (russh names them with SHA-1 otherwise).
+signature = { version = "3", default-features = false }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
