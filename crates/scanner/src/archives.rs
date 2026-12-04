@@ -47,6 +47,7 @@ fn format_name(f: ArchiveFormat) -> &'static str {
         ArchiveFormat::Tar => "tar",
         ArchiveFormat::TarGz => "tar.gz",
         ArchiveFormat::Rar => "rar",
+        ArchiveFormat::SevenZ => "7z",
     }
 }
 
@@ -91,7 +92,7 @@ pub(crate) fn parse_name(rel: &str) -> String {
         let Some((head, ext)) = lower.rsplit_once('.') else {
             break;
         };
-        let archive_ext = matches!(ext, "rar" | "zip" | "tar" | "gz" | "tgz")
+        let archive_ext = matches!(ext, "rar" | "zip" | "7z" | "tar" | "gz" | "tgz")
             || (ext.len() == 3 && ext.bytes().all(|b| b.is_ascii_digit()))
             || ext
                 .strip_prefix("part")
@@ -258,6 +259,10 @@ mod tests {
         );
         assert_eq!(parse_name("a/b.tar.gz//c/d.mkv"), "a/b/c/d.mkv");
         assert_eq!(parse_name("Ronin.1998.zip.001//x.mkv"), "Ronin.1998/x.mkv");
+        assert_eq!(
+            parse_name("Ronin (1998).7z.001//x.mkv"),
+            "Ronin (1998)/x.mkv"
+        );
         assert_eq!(parse_name("Movies/Alien.mkv"), "Movies/Alien.mkv");
         assert_eq!(
             parse_name("Movies/Release.2026.1080p-GRP/grp-rls-1080p.rar//grp-rls-1080p.mkv"),

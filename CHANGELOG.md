@@ -4,6 +4,7 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 
 ## Unreleased
 
+- Archives (#204): 7z archives, also cut into `.7z.001` …, stored or compressed with LZMA or LZMA2, solid, and encrypted with AES-256 (also their headers), are read without unpacking and scanned like the other archives. In solid archives seeking back is slow.
 - Archives in the library (#205): videos inside ZIP, tar and stored RAR archives in your folders become library items and play without unpacking, also from folders on this computer; Save and Save as write the video file itself, not the archive. A split set counts once. Sets with missing parts (named), parts shorter than their headers, broken headers or a password are noted on their folder in Sources ("N archives need attention") and, by default, not opened again until one of their files changes. Schema 19.
 - Archives (#203): RAR 4 and RAR 5 archives stored without compression, also split (`.part1.rar` …, `.rar` + `.r00` …) and encrypted (file data and headers), are read without unpacking; compressed RAR is listed as not supported.
 - Archives (#202): a reader for ZIP (also ZIP64, spanned `.z01` … `.zip` and pieces `.zip.001` …), tar, `.tar.gz` and `.tgz` that offers the files inside an archive like a folder, on local disks and shares, without unpacking.

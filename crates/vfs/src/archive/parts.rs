@@ -102,6 +102,8 @@ pub enum ArchiveFormat {
     Tar,
     TarGz,
     Rar,
+    /// 7z (issue #204).
+    SevenZ,
 }
 
 /// What a file name is: the file an archive is opened by, another part of one, or neither.
@@ -124,6 +126,8 @@ fn format_of(name: &str) -> Option<ArchiveFormat> {
         Some(ArchiveFormat::TarGz)
     } else if name.ends_with(".rar") {
         Some(ArchiveFormat::Rar)
+    } else if name.ends_with(".7z") {
+        Some(ArchiveFormat::SevenZ)
     } else {
         None
     }
@@ -457,6 +461,9 @@ mod tests {
         assert_eq!(archive_role("film.r00"), ArchiveRole::Part);
         assert_eq!(archive_role("film.s12"), ArchiveRole::Part);
         assert_eq!(archive_role("film.raw"), ArchiveRole::None);
+        assert_eq!(archive_role("Film.7z"), ArchiveRole::First(SevenZ));
+        assert_eq!(archive_role("Film.7z.001"), ArchiveRole::First(SevenZ));
+        assert_eq!(archive_role("Film.7z.002"), ArchiveRole::Part);
     }
 
     #[test]
