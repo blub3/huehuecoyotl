@@ -11,7 +11,7 @@ use super::*;
 use crate::LocalSource;
 
 /// Bytes that compress somewhat and differ everywhere.
-fn sample(len: usize, seed: u32) -> Vec<u8> {
+pub(super) fn sample(len: usize, seed: u32) -> Vec<u8> {
     let mut x = seed.wrapping_mul(2_654_435_761).wrapping_add(1);
     (0..len)
         .map(|i| {
@@ -31,9 +31,18 @@ fn crc(data: &[u8]) -> u32 {
     c.sum()
 }
 
+/// How [`ZipW`] encrypts an entry (issue #215).
+#[derive(Clone, Copy)]
+pub(super) enum Enc<'a> {
+    None,
+    ZipCrypto(&'a str),
+    /// Password, strength (1 to 3), AE version (1 or 2).
+    Aes(&'a str, u8, u16),
+}
+
 /// A minimal ZIP writer: stored or Deflate entries, optionally ZIP64 records, optionally
 /// spanned over parts of `split` bytes (offsets then count per part).
-struct ZipW {
+pub(super) struct ZipW {
     out: Vec<u8>,
     cd: Vec<u8>,
     count: u16,
@@ -42,7 +51,7 @@ struct ZipW {
 }
 
 impl ZipW {
-    fn new(zip64: bool, split: Option<u64>) -> Self {
+    pub(super) fn new(zip64: bool, split: Option<u64>) -> Self {
         Self {
             out: Vec::new(),
             cd: Vec::new(),
@@ -57,14 +66,61 @@ impl ZipW {
             None => (0, off),
         }
     }
-    fn add(&mut self, name: &str, data: &[u8], method: u16, flags: u16) {
-        let body = if method == 8 {
+    pub(super) fn add(&mut self, name: &str, data: &[u8], method: u16, flags: u16) {
+        self.add_enc(name, data, method, flags, Enc::None);
+    }
+    pub(super) fn add_enc(&mut self, name: &str, data: &[u8], method: u16, flags: u16, enc: Enc) {
+        use super::zipcrypt::{ZipKeys, aes_keys};
+        use hmac::Mac;
+        const TIME: u16 = 0x6000; // 12:00
+        let mut body = if method == 8 {
             let mut e = DeflateEncoder::new(Vec::new(), Compression::default());
             e.write_all(data).unwrap();
             e.finish().unwrap()
         } else {
             data.to_vec()
         };
+        let (mut flags, mut field_method, mut field_crc) = (flags, method, crc(data));
+        let mut aes_extra = Vec::new();
+        match enc {
+            Enc::None => {}
+            Enc::ZipCrypto(pw) => {
+                flags |= 1;
+                let mut head: Vec<u8> = (0..12u8).map(|i| i.wrapping_mul(37) ^ 0x5a).collect();
+                head[11] = if flags & 8 != 0 {
+                    (TIME >> 8) as u8
+                } else {
+                    (field_crc >> 24) as u8
+                };
+                head.extend_from_slice(&body);
+                ZipKeys::new(pw.as_bytes()).encrypt(&mut head);
+                body = head;
+            }
+            Enc::Aes(pw, strength, version) => {
+                flags |= 1;
+                let key_len = 8 + 8 * usize::from(strength);
+                let salt: Vec<u8> = (0..key_len as u8 / 2).map(|i| i ^ 0xa5).collect();
+                let (key, mut mac, check) = aes_keys(pw, &salt, key_len);
+                key.ctr(0, &mut body);
+                mac.update(&body);
+                let code = mac.finalize().into_bytes();
+                let mut all = salt;
+                all.extend_from_slice(&check);
+                all.extend_from_slice(&body);
+                all.extend_from_slice(&code[..10]);
+                body = all;
+                aes_extra.extend_from_slice(&0x9901u16.to_le_bytes());
+                aes_extra.extend_from_slice(&7u16.to_le_bytes());
+                aes_extra.extend_from_slice(&version.to_le_bytes());
+                aes_extra.extend_from_slice(b"AE");
+                aes_extra.push(strength);
+                aes_extra.extend_from_slice(&method.to_le_bytes());
+                field_method = 99;
+                if version == 2 {
+                    field_crc = 0;
+                }
+            }
+        }
         let (disk, rel) = self.at(self.out.len() as u64);
         let wide = |v: u64| if self.zip64 { 0xFFFF_FFFFu32 } else { v as u32 };
         let mut z64 = Vec::new();
@@ -75,12 +131,13 @@ impl ZipW {
             z64.extend_from_slice(&(body.len() as u64).to_le_bytes());
             z64.extend_from_slice(&rel.to_le_bytes());
         }
+        z64.extend_from_slice(&aes_extra);
         let common = |v: &mut Vec<u8>| {
             v.extend_from_slice(&flags.to_le_bytes());
-            v.extend_from_slice(&method.to_le_bytes());
-            v.extend_from_slice(&0x6000u16.to_le_bytes()); // 12:00
+            v.extend_from_slice(&field_method.to_le_bytes());
+            v.extend_from_slice(&TIME.to_le_bytes());
             v.extend_from_slice(&(((2024 - 1980) << 9) | (5 << 5) | 1u16).to_le_bytes());
-            v.extend_from_slice(&crc(data).to_le_bytes());
+            v.extend_from_slice(&field_crc.to_le_bytes());
             v.extend_from_slice(&wide(body.len() as u64).to_le_bytes());
             v.extend_from_slice(&wide(data.len() as u64).to_le_bytes());
             v.extend_from_slice(&(name.len() as u16).to_le_bytes());
@@ -108,7 +165,7 @@ impl ZipW {
         self.cd.extend_from_slice(&z64);
         self.count += 1;
     }
-    fn finish(mut self) -> Vec<u8> {
+    pub(super) fn finish(mut self) -> Vec<u8> {
         let cd_start = self.out.len() as u64;
         let (cd_disk, cd_rel) = self.at(cd_start);
         let cd = std::mem::take(&mut self.cd);
@@ -175,12 +232,12 @@ fn tar_entry(out: &mut Vec<u8>, name: &str, data: &[u8], kind: u8, prefix: &str)
     out.resize(out.len().div_ceil(512) * 512, 0);
 }
 
-fn write(dir: &Path, name: &str, data: &[u8]) -> VPath {
+pub(super) fn write(dir: &Path, name: &str, data: &[u8]) -> VPath {
     std::fs::write(dir.join(name), data).unwrap();
     VPath::new(dir.join(name).to_string_lossy())
 }
 
-async fn open(first: &VPath, buffer: usize) -> Result<ArchiveSource> {
+pub(super) async fn open(first: &VPath, buffer: usize) -> Result<ArchiveSource> {
     ArchiveSource::open(
         Arc::new(LocalSource),
         first,
@@ -193,7 +250,12 @@ async fn open(first: &VPath, buffer: usize) -> Result<ArchiveSource> {
 }
 
 /// Read `path` from `src` at these offsets and compare with `want`.
-async fn check_reads(src: &ArchiveSource, path: &str, want: &[u8], reads: &[(u64, u32)]) {
+pub(super) async fn check_reads(
+    src: &ArchiveSource,
+    path: &str,
+    want: &[u8],
+    reads: &[(u64, u32)],
+) {
     for &(off, len) in reads {
         let got = src.read_at(&VPath::new(path), off, len).await.unwrap();
         let end = (off as usize + len as usize).min(want.len());
@@ -202,7 +264,7 @@ async fn check_reads(src: &ArchiveSource, path: &str, want: &[u8], reads: &[(u64
 }
 
 /// Read the whole file in chunks of `step`.
-async fn read_all(src: &ArchiveSource, path: &str, step: u32) -> Vec<u8> {
+pub(super) async fn read_all(src: &ArchiveSource, path: &str, step: u32) -> Vec<u8> {
     let mut out = Vec::new();
     loop {
         let b = src
