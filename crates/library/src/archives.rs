@@ -25,9 +25,23 @@ CREATE TABLE archive (id INTEGER PRIMARY KEY,
                       UNIQUE (source_id, path));
 "#;
 
-/// The `setting` keys of the archive options (their tab in Settings comes with issue #206).
+/// Issue #206: the passwords tried on locked archives. The password itself is in the system
+/// keystore under `credential_ref`; an archive remembers the one that opened it.
+pub const PASSWORDS_SCHEMA: &str = r#"
+CREATE TABLE archive_password (id INTEGER PRIMARY KEY,
+                               label TEXT NOT NULL DEFAULT '',
+                               credential_ref TEXT NOT NULL DEFAULT '',
+                               added_at INTEGER NOT NULL);
+ALTER TABLE archive ADD COLUMN password_id INTEGER REFERENCES archive_password(id) ON DELETE SET NULL;
+"#;
+
+/// The `setting` keys of the archive options (Settings → Archives, issue #206).
 pub const SCAN_DEPTH: &str = "archive_scan_depth";
 pub const SKIP_DAMAGED: &str = "archive_skip_damaged";
+/// Decompressed output kept per reader of a compressed entry, in MB (16 to 1024, default 64).
+pub const BUFFER_MB: &str = "archive_buffer_mb";
+pub const BUFFER_MB_DEFAULT: u32 = 64;
+pub const BUFFER_MB_RANGE: std::ops::RangeInclusive<u32> = 16..=1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -73,11 +87,21 @@ pub struct ArchiveRow {
     pub fingerprint: Vec<u8>,
     /// Seconds since the Unix epoch.
     pub checked_at: i64,
+    /// Issue #206: the stored password that opened it.
+    pub password_id: Option<i64>,
 }
 
 /// Scan depth Thorough (the default): the headers of every part are read.
 pub fn thorough(c: &Connection) -> Result<bool> {
     Ok(crate::copies::setting(c, SCAN_DEPTH)?.as_deref() != Some("quick"))
+}
+
+/// The buffer per reader of a compressed entry, in MB.
+pub fn buffer_mb(c: &Connection) -> Result<u32> {
+    Ok(crate::copies::setting(c, BUFFER_MB)?
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|v| BUFFER_MB_RANGE.contains(v))
+        .unwrap_or(BUFFER_MB_DEFAULT))
 }
 
 /// Skip damaged archives (default on).
@@ -88,7 +112,7 @@ pub fn skip_damaged(c: &Connection) -> Result<bool> {
 /// The archives of a library folder, by path.
 pub fn of_source(c: &Connection, source: i64) -> Result<HashMap<String, ArchiveRow>> {
     let mut st = c.prepare(
-        "SELECT path, format, state, reason, parts, missing, fingerprint, checked_at
+        "SELECT path, format, state, reason, parts, missing, fingerprint, checked_at, password_id
          FROM archive WHERE source_id = ?1",
     )?;
     let rows = st.query_map([source], |r| {
@@ -104,6 +128,7 @@ pub fn of_source(c: &Connection, source: i64) -> Result<HashMap<String, ArchiveR
                 .unwrap_or_default(),
             fingerprint: r.get(6)?,
             checked_at: r.get(7)?,
+            password_id: r.get(8)?,
         })
     })?;
     let mut out = HashMap::new();
@@ -118,8 +143,8 @@ pub fn of_source(c: &Connection, source: i64) -> Result<HashMap<String, ArchiveR
 pub fn replace(c: &Connection, source: i64, rows: &[ArchiveRow]) -> Result<()> {
     c.execute("DELETE FROM archive WHERE source_id = ?1", [source])?;
     let mut st = c.prepare(
-        "INSERT INTO archive(source_id, path, format, state, reason, parts, missing, fingerprint, checked_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO archive(source_id, path, format, state, reason, parts, missing, fingerprint, checked_at, password_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )?;
     for a in rows {
         let missing = (!a.missing.is_empty()).then(|| a.missing.join("\n"));
@@ -132,7 +157,8 @@ pub fn replace(c: &Connection, source: i64, rows: &[ArchiveRow]) -> Result<()> {
             a.parts,
             missing,
             a.fingerprint,
-            a.checked_at
+            a.checked_at,
+            a.password_id
         ])?;
     }
     Ok(())
@@ -146,6 +172,147 @@ pub fn attention(c: &Connection, source: i64) -> Result<Vec<ArchiveRow>> {
         .collect();
     rows.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(rows)
+}
+
+// ---- passwords (issue #206) ----------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PasswordRow {
+    pub id: i64,
+    pub label: String,
+    pub credential_ref: String,
+    /// Archives it opened.
+    pub opens: u32,
+}
+
+/// The keystore entry of a password.
+pub fn credential_ref(id: i64) -> String {
+    format!("archive-password:{id}")
+}
+
+pub fn passwords(c: &Connection) -> Result<Vec<PasswordRow>> {
+    let mut st = c.prepare(
+        "SELECT p.id, p.label, p.credential_ref,
+                (SELECT count(*) FROM archive a WHERE a.password_id = p.id)
+         FROM archive_password p ORDER BY p.id",
+    )?;
+    let rows = st.query_map([], |r| {
+        Ok(PasswordRow {
+            id: r.get(0)?,
+            label: r.get(1)?,
+            credential_ref: r.get(2)?,
+            opens: r.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// A new password row; its keystore entry is the caller's.
+pub fn add_password(c: &Connection, label: &str, now: i64) -> Result<PasswordRow> {
+    c.execute(
+        "INSERT INTO archive_password(label, added_at) VALUES (?1, ?2)",
+        params![label, now],
+    )?;
+    let id = c.last_insert_rowid();
+    let reference = credential_ref(id);
+    c.execute(
+        "UPDATE archive_password SET credential_ref = ?2 WHERE id = ?1",
+        params![id, reference],
+    )?;
+    Ok(PasswordRow {
+        id,
+        label: label.into(),
+        credential_ref: reference,
+        opens: 0,
+    })
+}
+
+pub fn set_label(c: &Connection, id: i64, label: &str) -> Result<()> {
+    c.execute(
+        "UPDATE archive_password SET label = ?2 WHERE id = ?1",
+        params![id, label],
+    )?;
+    Ok(())
+}
+
+/// Forget a password. The archives it opened lose it and are checked again at the next scan
+/// (their sources are returned).
+pub fn remove_password(c: &Connection, id: i64) -> Result<Vec<i64>> {
+    let sources = forget_password(c, id)?;
+    c.execute("DELETE FROM archive_password WHERE id = ?1", [id])?;
+    Ok(sources)
+}
+
+/// The archives a password opened lose it and are checked again at the next scan; their
+/// sources, to scan.
+pub fn forget_password(c: &Connection, id: i64) -> Result<Vec<i64>> {
+    let mut st = c.prepare("SELECT DISTINCT source_id FROM archive WHERE password_id = ?1")?;
+    let sources = st
+        .query_map([id], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    c.execute(
+        "UPDATE archive SET password_id = NULL, fingerprint = x'' WHERE password_id = ?1",
+        [id],
+    )?;
+    Ok(sources)
+}
+
+/// What a password opened, by title: the items whose files are inside those archives.
+pub fn opened_items(c: &Connection, id: i64) -> Result<Vec<String>> {
+    let mut st = c.prepare(
+        "SELECT DISTINCT coalesce(i.title, f.path) FROM archive a
+         JOIN file f ON f.source_id = a.source_id AND substr(f.path, 1, length(a.path) + 2) = a.path || '//'
+         LEFT JOIN item i ON i.id = f.item_id
+         WHERE a.password_id = ?1 ORDER BY 1",
+    )?;
+    let rows = st.query_map([id], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// A locked archive waiting for a password.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Locked {
+    pub source_id: i64,
+    /// Relative to the folder.
+    pub path: String,
+    /// The folder's root.
+    pub root: String,
+    pub kind: String,
+}
+
+pub fn locked(c: &Connection) -> Result<Vec<Locked>> {
+    let mut st = c.prepare(
+        "SELECT a.source_id, a.path, coalesce(s.root, ''), s.kind FROM archive a
+         JOIN source s ON s.id = a.source_id
+         WHERE a.state = 'locked' AND a.password_id IS NULL ORDER BY a.source_id, a.path",
+    )?;
+    let rows = st.query_map([], |r| {
+        Ok(Locked {
+            source_id: r.get(0)?,
+            path: r.get(1)?,
+            root: r.get(2)?,
+            kind: r.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// A password opened the archive: remember it, and have the next scan open the archive again.
+pub fn opened_with(c: &Connection, source: i64, path: &str, password: i64) -> Result<()> {
+    c.execute(
+        "UPDATE archive SET password_id = ?3, fingerprint = x'' WHERE source_id = ?1 AND path = ?2",
+        params![source, path, password],
+    )?;
+    Ok(())
+}
+
+/// The passwords the archives of a folder remember: (archive path, password id).
+pub fn remembered(c: &Connection, source: i64) -> Result<Vec<(String, i64)>> {
+    let mut st = c.prepare(
+        "SELECT path, password_id FROM archive WHERE source_id = ?1 AND password_id IS NOT NULL",
+    )?;
+    let rows = st.query_map([source], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 #[cfg(test)]
@@ -167,6 +334,7 @@ mod tests {
             },
             fingerprint: vec![1, 2, 3],
             checked_at: 42,
+            password_id: None,
         }
     }
 

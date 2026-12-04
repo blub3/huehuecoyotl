@@ -75,6 +75,41 @@
     </message>
 </context>
 <context>
+    <name>ArchiveSettings</name>
+    <message numerus="yes">
+        <location filename="../qml/ArchiveSettings.qml" line="168"/>
+        <source>opens %n archive(s)</source>
+        <translation>
+            <numerusform>opens %n archive</numerusform>
+            <numerusform>opens %n archives</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <location filename="../qml/ArchiveSettings.qml" line="350"/>
+        <source>It opens %n archive(s). These can no longer play until the password is added again:</source>
+        <translation>
+            <numerusform>It opens %n archive. This can no longer play until the password is added again:</numerusform>
+            <numerusform>It opens %n archives. These can no longer play until the password is added again:</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <location filename="../qml/ArchiveSettings.qml" line="351"/>
+        <source>It opens %n archive(s). They are locked again until the password is added again.</source>
+        <translation>
+            <numerusform>It opens %n archive. It is locked again until the password is added again.</numerusform>
+            <numerusform>It opens %n archives. They are locked again until the password is added again.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <location filename="../qml/ArchiveSettings.qml" line="360"/>
+        <source>and %n more</source>
+        <translation>
+            <numerusform>and %n more</numerusform>
+            <numerusform>and %n more</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>ArtistMergeDialog</name>
     <message numerus="yes">
         <location filename="../qml/ArtistMergeDialog.qml" line="142"/>

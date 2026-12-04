@@ -60,6 +60,8 @@ pub struct ArchiveLayer {
     options: ArchiveOptions,
     /// Open archives, the most recently used last.
     open: Mutex<Vec<(VPath, Arc<ArchiveSource>)>>,
+    /// Issue #206: the passwords of encrypted archives, by the file they open by.
+    passwords: Mutex<std::collections::HashMap<VPath, String>>,
     /// One archive is opened at a time, so readers arriving together share one opening.
     opening: tokio::sync::Mutex<()>,
 }
@@ -70,6 +72,7 @@ impl ArchiveLayer {
             src,
             options,
             open: Mutex::default(),
+            passwords: Mutex::default(),
             opening: tokio::sync::Mutex::new(()),
         }
     }
@@ -97,13 +100,30 @@ impl ArchiveLayer {
         if let Some(a) = self.cached(first) {
             return Ok(a);
         }
-        let a = Arc::new(ArchiveSource::open(self.src.clone(), first, self.options.clone()).await?);
+        let mut options = self.options.clone();
+        if let Some(pw) = self.passwords.lock().unwrap().get(first) {
+            options.password = Some(pw.clone());
+        }
+        let a = Arc::new(ArchiveSource::open(self.src.clone(), first, options).await?);
         let mut open = self.open.lock().unwrap();
         if open.len() >= KEEP_OPEN {
             open.remove(0);
         }
         open.push((first.clone(), a.clone()));
         Ok(a)
+    }
+
+    /// The password to open an archive with (issue #206); `None` forgets it. The archive is
+    /// opened again at its next read.
+    pub fn set_password(&self, first: &VPath, password: Option<String>) {
+        {
+            let mut pw = self.passwords.lock().unwrap();
+            match password {
+                Some(p) => pw.insert(first.clone(), p),
+                None => pw.remove(first),
+            };
+        }
+        self.forget(first);
     }
 
     /// Keep an archive opened elsewhere (the scan's), so it is not opened again.

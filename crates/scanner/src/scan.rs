@@ -224,6 +224,17 @@ pub async fn scan_source(
     source_id: i64,
     root: &VPath,
 ) -> Result<ScanReport, ScanError> {
+    scan_source_with(lib, src, source_id, root, &HashMap::new()).await
+}
+
+/// [`scan_source`] with the archive passwords the archives remember (issue #206), by id.
+pub async fn scan_source_with(
+    lib: &Library,
+    src: &Arc<dyn Source>,
+    source_id: i64,
+    root: &VPath,
+    passwords: &HashMap<i64, String>,
+) -> Result<ScanReport, ScanError> {
     let (mut walked, found) = walk(&**src, root).await?;
     let (prior, thorough, skip_damaged) = lib
         .read(move |c| {
@@ -268,7 +279,16 @@ pub async fn scan_source(
     // Issue #205: archives are looked into like folders. Reads of new files inside them go
     // through the layer, which keeps the archives opened here.
     let layer = ArchiveLayer::new(src.clone(), ArchiveOptions::default());
-    let arch = archives::scan(src, &layer, &found, &prior, thorough, skip_damaged).await;
+    let arch = archives::scan(
+        src,
+        &layer,
+        &found,
+        &prior,
+        thorough,
+        skip_damaged,
+        passwords,
+    )
+    .await;
     let prefix = format!("{}/", root.as_str().trim_end_matches('/'));
     for (rel, e) in &existing {
         if arch.keep.iter().any(|k| rel.starts_with(k.as_str())) {

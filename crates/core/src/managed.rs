@@ -564,12 +564,15 @@ impl Core {
                     Some(answer) => answer,
                     None => match crate::tag_edit::action(&inner, other, &args).await? {
                         Some(answer) => answer,
-                        None => {
-                            return Err(CoreError::new(
-                                ErrorKind::Unsupported,
-                                format!("unknown library action {other}"),
-                            ));
-                        }
+                        None => match crate::archives::action(&inner, other, &args).await? {
+                            Some(answer) => answer,
+                            None => {
+                                return Err(CoreError::new(
+                                    ErrorKind::Unsupported,
+                                    format!("unknown library action {other}"),
+                                ));
+                            }
+                        },
                     },
                 },
             };

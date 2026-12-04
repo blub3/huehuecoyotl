@@ -273,3 +273,24 @@ async fn archives_from_7zip() {
         check(&src, &fs).await;
     }
 }
+
+/// Issue #206: the layer opens an archive with the password set for it, and forgets it again.
+#[tokio::test]
+async fn layer_uses_its_password() {
+    let fs = files();
+    let d = tempfile::tempdir().unwrap();
+    let first = put(
+        d.path(),
+        "h.7z",
+        &write7z(&fs, vec![aes(), EncoderMethod::LZMA2.into()], false, true),
+        None,
+    );
+    let layer = ArchiveLayer::new(Arc::new(LocalSource), ArchiveOptions::default());
+    let film = archive_path(&first, &VPath::new("/Film (2019)/film.mkv"));
+    assert!(layer.stat(&film).await.is_err());
+    layer.set_password(&first, Some(PW.into()));
+    let b = layer.read_at(&film, 0, 1000).await.unwrap();
+    assert!(b[..] == fs[0].1[..1000]);
+    layer.set_password(&first, None);
+    assert!(layer.stat(&film).await.is_err());
+}
