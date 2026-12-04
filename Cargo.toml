@@ -7,7 +7,7 @@ version = "3.0.1"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/blub3/huehuecoyotl"
-rust-version = "1.89"
+rust-version = "1.93"
 
 [workspace.dependencies]
 huehuecoyotl-core = { path = "crates/core" }
@@ -39,10 +39,3 @@ unsafe_op_in_unsafe_fn = "deny"
 [profile.release]
 debug = 1
 panic = "unwind"   # the bridge catches panics (SPEC 8, rule 7)
-
-# smb 0.12.1 pins sspi 0.21.3, which pins pre-release RustCrypto crates that clash with russh
-# (SFTP). third_party/smb is the published crate with only sspi raised to 0.23.1, as in the
-# unmerged upstream fix afiffon/smb-rs#189. tools/check-smb-patch.sh verifies that in CI.
-# Remove this once smb releases with the newer sspi.
-[patch.crates-io]
-smb = { path = "third_party/smb" }

@@ -5,9 +5,13 @@
 //! On S3 (issue #199) the rename is a server-side copy and a delete, so it is not atomic: the
 //! new file only appears once the copy is complete, and the old one stays readable until then,
 //! but a connection lost between copy and delete can leave the temporary file behind (hidden,
-//! and removed by the next write that fails or by hand). The check for a file changed on the
+//! and removed by the next write into that folder, see below, or by hand).
+//!
+//! A temporary file that cannot be removed after a failed write (the connection is down) is
+//! remembered, and the next write into the same folder removes it. The check for a file changed on the
 //! server cannot close the gap between its last look and the copy either.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::Bytes;
@@ -26,6 +30,26 @@ pub struct Expected {
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// Temporary files of failed writes that could not be removed then. Their names are unique
+/// (process, time, counter), so a path alone identifies one, whichever source it is on.
+static LEFT_BEHIND: Mutex<Vec<VPath>> = Mutex::new(Vec::new());
+
+/// Remove the remembered temporary files in `dir`; those still there stay remembered.
+async fn remove_left_behind<S: Source + ?Sized>(src: &S, dir: &VPath) {
+    let here: Vec<VPath> = LEFT_BEHIND
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|p| p.parent().as_ref() == Some(dir))
+        .cloned()
+        .collect();
+    for p in here {
+        if matches!(src.remove(&p).await, Ok(()) | Err(VfsError::NotFound(_))) {
+            LEFT_BEHIND.lock().unwrap().retain(|x| *x != p);
+        }
+    }
+}
 
 /// A hidden name next to `path`, which listings and scans skip.
 pub fn temp_path(path: &VPath) -> Result<VPath> {
@@ -64,8 +88,11 @@ pub async fn safe_write<S: Source + ?Sized>(
     data: Chunks,
     expected: Option<Expected>,
 ) -> Result<u64> {
-    check_unchanged(src, path, expected).await?;
     let tmp = temp_path(path)?;
+    if let Some(dir) = tmp.parent() {
+        remove_left_behind(src, &dir).await;
+    }
+    check_unchanged(src, path, expected).await?;
     let result = async {
         let written = src.put(&tmp, data).await?;
         let on_server = src.size_of(&tmp).await?;
@@ -80,8 +107,11 @@ pub async fn safe_write<S: Source + ?Sized>(
         Ok(written)
     }
     .await;
-    if result.is_err() {
-        let _ = src.remove(&tmp).await;
+    if result.is_err()
+        && let Err(e) = src.remove(&tmp).await
+        && !matches!(e, VfsError::NotFound(_))
+    {
+        LEFT_BEHIND.lock().unwrap().push(tmp);
     }
     result
 }
@@ -205,6 +235,57 @@ mod tests {
         check_writable(&src, &VPath::new(d.path().to_string_lossy()))
             .await
             .unwrap();
+        assert_eq!(only_the_file(d.path()), ["a.bin"]);
+    }
+
+    /// A local folder whose removals fail while `down` is set, like a share that dropped.
+    struct Flaky {
+        down: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl Source for Flaky {
+        async fn list(&self, dir: &VPath) -> Result<Vec<crate::Entry>> {
+            LocalSource.list(dir).await
+        }
+        async fn stat(&self, path: &VPath) -> Result<crate::Entry> {
+            LocalSource.stat(path).await
+        }
+        async fn read_at(&self, path: &VPath, offset: u64, len: u32) -> Result<Bytes> {
+            LocalSource.read_at(path, offset, len).await
+        }
+        fn capabilities(&self) -> crate::Caps {
+            LocalSource.capabilities()
+        }
+        async fn put(&self, path: &VPath, data: Chunks) -> Result<u64> {
+            LocalSource.put(path, data).await
+        }
+        async fn rename(&self, from: &VPath, to: &VPath) -> Result<()> {
+            LocalSource.rename(from, to).await
+        }
+        async fn remove(&self, path: &VPath) -> Result<()> {
+            if self.down.load(Ordering::SeqCst) {
+                return Err(VfsError::Unreachable("down".into()));
+            }
+            LocalSource.remove(path).await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_temporary_file_left_by_a_lost_connection_goes_with_the_next_write() {
+        let d = tempfile::tempdir().unwrap();
+        let src = Flaky { down: true.into() };
+        let path = VPath::new(d.path().join("a.bin").to_string_lossy());
+        let rx = chunks(vec![
+            Ok(Bytes::from_static(b"half")),
+            Err(VfsError::Unreachable("gone".into())),
+        ])
+        .await;
+        assert!(safe_write(&src, &path, rx, None).await.is_err());
+        assert_eq!(only_the_file(d.path()).len(), 1, "the temporary file stays");
+        src.down.store(false, Ordering::SeqCst);
+        let rx = chunks(vec![Ok(Bytes::from_static(b"whole"))]).await;
+        assert_eq!(safe_write(&src, &path, rx, None).await.unwrap(), 5);
         assert_eq!(only_the_file(d.path()), ["a.bin"]);
     }
 }

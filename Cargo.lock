@@ -4281,7 +4281,9 @@ checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
 
 [[package]]
 name = "smb"
-version = "0.12.1"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee7eed9de51a35a41e2643c6e74ada18b5921f5710a3df120858ed4208abe896"
 dependencies = [
  "aead",
  "aes 0.9.2",
@@ -4318,9 +4320,9 @@ dependencies = [
 
 [[package]]
 name = "smb-dtyp"
-version = "0.12.1"
+version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92502e77499d69673784f91d85596152bc7ba45dc082825d4953759eae5d5771"
+checksum = "06e694dd9cac587993e07f4a74a193579bea345993683a2823fceecb029e45be"
 dependencies = [
  "binrw",
  "modular-bitfield",
@@ -4332,9 +4334,9 @@ dependencies = [
 
 [[package]]
 name = "smb-dtyp-derive"
-version = "0.12.1"
+version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "276beaa2393a73476905239b003bbcc5f4fc3dfd2578e8155fcd50402a46c6e5"
+checksum = "c6835c28742b257ccb3fdb49628ef1c7f6f10b95d560bb7246b07c8bf7802de0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4343,9 +4345,9 @@ dependencies = [
 
 [[package]]
 name = "smb-fscc"
-version = "0.12.1"
+version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c77dc73fc27e86482a11a11df1e4ec90867dc997b4235340e4764a2e2f29d51f"
+checksum = "c2ebcec94325fe70d27bdbb6da730aef4c2c704740b5183d7ffeb0f9ac265d32"
 dependencies = [
  "binrw",
  "modular-bitfield",
@@ -4357,9 +4359,9 @@ dependencies = [
 
 [[package]]
 name = "smb-msg"
-version = "0.12.1"
+version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aea26464714b7955b2e3ace3fb994dcdd4d3bf725a29dcd72294d6309d16bc52"
+checksum = "30a40b3b43e1f75ecee8fe649088edb9da0a1d8866d1d7a0b580e16c44608699"
 dependencies = [
  "binrw",
  "modular-bitfield",
@@ -4373,9 +4375,9 @@ dependencies = [
 
 [[package]]
 name = "smb-msg-derive"
-version = "0.12.1"
+version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7273e51fa7d3604e06d9b8ac87f76079ca91758457bb85c4b2f624892ac3ff35"
+checksum = "105f934ff9ec22585a9ca4c53bb806c2abcb5a541a89930030eee759cb856421"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4384,9 +4386,9 @@ dependencies = [
 
 [[package]]
 name = "smb-rpc"
-version = "0.12.1"
+version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a98946409c5803cb728189023303c9bc3a2379864f6aed7a36d2b79d3d7607d"
+checksum = "2c20806507932ec15f7b73868224ab5757bb56201accc53753a4c157dbe88d4a"
 dependencies = [
  "binrw",
  "maybe-async",
@@ -4399,9 +4401,9 @@ dependencies = [
 
 [[package]]
 name = "smb-transport"
-version = "0.12.1"
+version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8613e6249599435bf3459e2ae17fda8de8d1bfd303d45d92021d5249e95c920c"
+checksum = "4d8c4fcb576298b46d8f4730155cc95d31b282366dfc930dd3172582cb3ef08c"
 dependencies = [
  "binrw",
  "futures-core",

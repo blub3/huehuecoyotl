@@ -34,9 +34,9 @@ yanked = "deny"
 # zbus 5) are reported but do not fail the build; our direct dependencies must be maintained.
 unmaintained = "workspace"
 ignore = [
-  # Marvin attack (timing of RSA *decryption with a private key*) in `rsa`, pulled in by sspi
-  # through smb. No fixed release exists. As an SMB client we never decrypt with an RSA private
-  # key (NTLM does not use RSA). Revisit when smb/sspi update. Reviewed 2026-11-11.
+  # Marvin attack (timing of RSA *decryption with a private key*) in `rsa`, pulled in by sspi 0.23.1
+  # (through picky) from smb 0.12.3. No fixed release exists. As an SMB client we never decrypt with
+  # an RSA private key (NTLM does not use RSA). Revisit when smb/sspi update. Reviewed 2026-12-04.
   # SFTP (issue #200) signs with RSA keys through the same `rsa` 0.10 release candidate, the series
   # with the constant-time mitigations; it never decrypts with them. Reviewed 2026-12-04.
   { id = "RUSTSEC-2023-0071", reason = "no fix; not reachable from SMB client use; SFTP only signs" },
