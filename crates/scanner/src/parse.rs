@@ -308,6 +308,11 @@ fn find_episode(w: &str) -> Option<EpisodeMatch> {
                             if n1 == n0 || n1 - n0 > 4 {
                                 break;
                             }
+                            // "s06e01-1080p": a number glued to more letters is not an
+                            // episode (issue #212).
+                            if n1 < b.len() && b[n1].is_ascii_alphanumeric() {
+                                break;
+                            }
                             let last = *eps.last().unwrap();
                             let n = num(&lower[n0..n1])?;
                             if n <= last {
@@ -389,15 +394,16 @@ fn season_folder(name: &str) -> Option<u16> {
 /// A folder that holds one season or one episode rather than a whole show: "Season 1",
 /// "Specials", a release folder ("Show.S01.2160p.WEB-DL", "Show Season 2 1080p") or a
 /// per-episode folder ("Show.S02E01.Title.1080p"). Returns the title and year in front of the
-/// season or episode marker (empty when there is none) and the season number.
-fn season_or_episode_folder(name: &str) -> Option<(String, Option<u16>, Option<u16>)> {
+/// season or episode marker (empty when there is none), the season number and, for a
+/// per-episode folder, its episodes.
+fn season_or_episode_folder(name: &str) -> Option<FolderMarks> {
     if let Some(s) = season_folder(name) {
-        return Some((String::new(), None, Some(s)));
+        return Some((String::new(), None, Some(s), Vec::new()));
     }
     let w = words(name);
     if let Some(m) = find_episode(&w) {
         let (t, y) = title_and_year(&w[..m.start]);
-        return Some((t, y, m.season));
+        return Some((t, y, m.season, m.episodes));
     }
     let toks: Vec<&str> = w.split(' ').collect();
     let short_season = |t: &str| {
@@ -422,10 +428,21 @@ fn season_or_episode_folder(name: &str) -> Option<(String, Option<u16>, Option<u
             } else {
                 title_and_year(&toks[..i].join(" "))
             };
-            return Some((t, y, Some(s)));
+            return Some((t, y, Some(s), Vec::new()));
         }
     }
     None
+}
+
+/// Title, year, season and episodes a folder name carries.
+type FolderMarks = (String, Option<u16>, Option<u16>, Vec<u16>);
+
+/// A scene release's short file name: lower case with a group prefix joined by a hyphen
+/// ("grp-show"), so it names no usable show (issue #212).
+fn is_scene_name(title: &str) -> bool {
+    title.contains('-')
+        && title.chars().any(char::is_alphabetic)
+        && !title.chars().any(char::is_uppercase)
 }
 
 /// Two titles share a word (ignoring articles): "Star Wars Andor" and "Andor" do, a category
@@ -614,8 +631,13 @@ pub fn parse(relative_path: &str) -> Parsed {
     let mut folder_season = None;
     let mut release: Option<(String, Option<u16>)> = None;
     let mut show_folder: Option<&str> = None;
-    for f in folders.iter().rev() {
-        if let Some((t, y, s)) = season_or_episode_folder(f) {
+    // The episodes of the folder right above the file, when it is a per-episode folder.
+    let mut parent_episodes: Vec<u16> = Vec::new();
+    for (depth, f) in folders.iter().rev().enumerate() {
+        if let Some((t, y, s, eps)) = season_or_episode_folder(f) {
+            if depth == 0 {
+                parent_episodes = eps;
+            }
             folder_season = folder_season.or(s);
             if release.is_none() && !t.is_empty() {
                 release = Some((t, y));
@@ -639,9 +661,21 @@ pub fn parse(relative_path: &str) -> Parsed {
         p.kind = Kind::Episode;
         p.season = Some(s);
         p.episodes = vec![e];
+    } else if !parent_episodes.is_empty() && is_scene_name(&title_and_year(&w).0) {
+        // "Show.S06E01.Title-GRP/grp-show-1080p.mkv": the release folder names the episode.
+        p.kind = Kind::Episode;
+        p.season = folder_season;
+        p.episodes = parent_episodes;
     }
 
     if p.kind == Kind::Episode {
+        // A scene file name ("grp-show") yields to the release folder's title (issue #212).
+        if let Some((t, y)) = &release
+            && is_scene_name(&p.title)
+        {
+            p.title = t.clone();
+            p.year = p.year.or(*y);
+        }
         let folder = show_folder.map(|f| title_and_year(&words(f)));
         // A folder that shares no word with the episode's own title is a category ("Kids").
         let named = (!p.title.is_empty())

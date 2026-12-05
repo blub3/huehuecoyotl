@@ -1263,6 +1263,60 @@ mod tests {
         assert_eq!(title, "Prey");
     }
 
+    /// Issue #212: a scene-named episode joins its show, and an earlier wrong movie for it is
+    /// regrouped on the next scan.
+    #[tokio::test]
+    async fn scene_episode_joins_its_show() {
+        let (d, lib, sid, root) = setup().await;
+        let m = d.path().join("media");
+        touch(&m, "TV-Shows/Show/Season 06/Show.S06E02.1080p.mkv", 10);
+        let scene = "TV-Shows/Show.S06E01.Episode.Title.German.DL.1080p.BluRay.x264-GRP/grp-show.s06e01-1080p.mkv";
+        touch(&m, scene, 20);
+        scan_source(&lib, &local(), sid, &root).await.unwrap();
+        let shows = "SELECT count(DISTINCT sh.id) FROM item e
+                     JOIN item se ON se.id = e.parent_id
+                     JOIN item sh ON sh.id = se.parent_id
+                     WHERE e.kind = 'episode' AND sh.title = 'Show'";
+        assert_eq!(count(&lib, shows).await, 1, "one show");
+        assert_eq!(
+            count(&lib, "SELECT count(*) FROM item WHERE kind = 'episode'").await,
+            2
+        );
+        assert_eq!(
+            count(&lib, "SELECT count(*) FROM item WHERE kind = 'movie'").await,
+            0
+        );
+
+        // Rows from the older parser: the scene file was a movie of its own.
+        lib.write(|c| {
+            c.execute_batch(
+                "INSERT INTO item(id, kind, title, group_key)
+                   VALUES (900, 'movie', 'grp-show s06e01-1080p', 'grp-show s06e01-1080p|');
+                 UPDATE file SET item_id = 900 WHERE path LIKE '%grp-show%';",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let r = scan_source(&lib, &local(), sid, &root).await.unwrap();
+        assert_eq!(r.regrouped, 1);
+        assert_eq!(
+            count(&lib, "SELECT count(*) FROM item WHERE kind = 'movie'").await,
+            0,
+            "the wrong movie is gone"
+        );
+        assert_eq!(count(&lib, shows).await, 1);
+        assert_eq!(
+            count(
+                &lib,
+                "SELECT count(*) FROM file f JOIN item e ON e.id = f.item_id
+                 WHERE f.path LIKE '%grp-show%' AND e.kind = 'episode' AND e.episode_no = 1"
+            )
+            .await,
+            1
+        );
+    }
+
     #[tokio::test]
     async fn unreachable_root_keeps_everything() {
         let (d, lib, sid, root) = setup().await;
