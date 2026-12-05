@@ -2,7 +2,7 @@
 
 All notable changes are listed here. The format follows Keep a Changelog; versions follow SemVer.
 
-## Unreleased
+## 3.1.0 – 2026-12-05 (Linux and Windows)
 
 - Music and audiobooks in archives (#225): albums and audiobooks inside ZIP, tar, RAR and 7z archives are scanned like folders, with their tags, covers and `metadata.opf`, and play without unpacking. A tag-less album or book is named after its archive. Locked archives try your archive passwords. Edit tags leaves files inside archives as they are and says why.
 - Archives (#194): archive passwords are hidden in the diagnostics export like share passwords, should one ever reach a log. Split, encrypted RAR sets are now tested on every kind of share (SMB, NFS, WebDAV, FTP, S3, SFTP).

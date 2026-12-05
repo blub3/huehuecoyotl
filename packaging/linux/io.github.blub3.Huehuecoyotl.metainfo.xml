@@ -93,6 +93,11 @@
     <keyword>mpv</keyword>
   </keywords>
   <releases>
+    <release version="3.1.0" date="2026-12-05" type="stable">
+      <description>
+        <p>Movies, episodes, music and audiobooks inside ZIP, tar, RAR and 7z archives, also split and encrypted ones, are scanned into the library and play without unpacking. Archive passwords are kept in your system's keyring. Network shares gain FTPS, S3-compatible storage, client certificates, access tokens, and SFTP with RSA keys and OpenSSH certificates, and the port field shows each protocol's standard port.</p>
+      </description>
+    </release>
     <release version="3.0.1" date="2026-11-23" type="stable">
       <description>
         <p>In the full-screen Now Playing view, the Back bar now fades out with the other controls when idle and returns when you move the mouse or press a key. F11 enters and leaves this view again.</p>
