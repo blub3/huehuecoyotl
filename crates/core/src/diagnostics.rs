@@ -272,11 +272,15 @@ impl crate::Core {
     pub fn export_diagnostics(&self, dest: &Path, app_info: &str) -> crate::CResult<u64> {
         use huehuecoyotl_library::{catalog, jobs};
         let inner = self.inner.clone();
-        let (libs, stats, shares) = self.rt.block_on(async {
+        let (libs, stats, shares, archive_passwords) = self.rt.block_on(async {
             let libs = inner.lib.read(catalog::libraries).await?;
             let stats = inner.lib.read(jobs::stats).await?;
             let shares = inner.lib.read(huehuecoyotl_library::shares::list).await?;
-            Ok::<_, crate::CoreError>((libs, stats, shares))
+            let archive_passwords = inner
+                .lib
+                .read(huehuecoyotl_library::archives::passwords)
+                .await?;
+            Ok::<_, crate::CoreError>((libs, stats, shares, archive_passwords))
         })?;
         let offline = inner.offline.lock().unwrap().clone();
 
@@ -324,6 +328,13 @@ impl crate::Core {
                 if secret.len() >= 4 {
                     secrets.push((secret, format!("<share-{}-{label}>", i + 1)));
                 }
+            }
+        }
+        // Issue #194: archive passwords, should any reach a log.
+        for (i, p) in archive_passwords.iter().enumerate() {
+            let secret = crate::secrets::load_password(&p.credential_ref);
+            if secret.len() >= 4 {
+                secrets.push((secret, format!("<archive-password-{}>", i + 1)));
             }
         }
         if let crate::secrets::KeyLoad::Found(key, _) = crate::secrets::load_tmdb_key() {

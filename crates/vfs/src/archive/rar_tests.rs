@@ -448,6 +448,40 @@ async fn check_all(src: &ArchiveSource, fs: &[File]) {
     }
 }
 
+/// Issue #194: the RAR set the share conformance suites upload (`tests/fixtures/rar`, read by
+/// `tests/common/archive_share.rs`): stored, in three parts, with encrypted data and headers.
+/// `COYOTL_WRITE_FIXTURES=1` writes it again.
+#[test]
+fn share_fixtures_are_current() {
+    let d = tempfile::tempdir().unwrap();
+    let fs = vec![file("Heat (1995)/Heat.1995.1080p.mkv", sample(100_000, 11))];
+    let o = Opts {
+        encrypt: true,
+        headers: true,
+        per_part: 40_000,
+    };
+    let names = write_rar5(d.path(), "heat", &fs, o);
+    assert_eq!(
+        names,
+        ["heat.part1.rar", "heat.part2.rar", "heat.part3.rar"]
+    );
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rar");
+    if std::env::var_os("COYOTL_WRITE_FIXTURES").is_some() {
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in &names {
+            std::fs::copy(d.path().join(n), dir.join(n)).unwrap();
+        }
+    }
+    for n in &names {
+        let fresh = std::fs::read(d.path().join(n)).unwrap();
+        let kept = std::fs::read(dir.join(n)).unwrap_or_default();
+        assert!(
+            fresh == kept,
+            "{n} differs from the writer's: run with COYOTL_WRITE_FIXTURES=1"
+        );
+    }
+}
+
 #[tokio::test]
 async fn rar5_stored_split_encrypted() {
     let fs = files();

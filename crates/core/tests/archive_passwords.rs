@@ -356,6 +356,25 @@ fn passwords_open_locked_archives() {
     );
     t.until_movies(&["Collateral", "Heat", "Ronin"]);
 
+    // Issue #194: the password is in no file of the data folder, and the diagnostics export
+    // hides it even where a log line carried it.
+    let data = d.path().join("data");
+    for f in walk(&data) {
+        let text = String::from_utf8_lossy(&std::fs::read(&f).unwrap()).into_owned();
+        assert!(!text.contains(RIGHT), "the password is in {}", f.display());
+    }
+    std::fs::create_dir_all(data.join("logs")).unwrap();
+    std::fs::write(
+        data.join("logs/coyotl.log"),
+        format!("a line that should never be: password {RIGHT}\n"),
+    )
+    .unwrap();
+    let export = d.path().join("diagnostics.txt");
+    t.core.export_diagnostics(&export, "test").unwrap();
+    let text = std::fs::read_to_string(&export).unwrap();
+    assert!(!text.contains(RIGHT), "the password is in the export");
+    assert!(text.contains("password <archive-password-"), "{text}");
+
     // The options.
     let v = t.call(
         "archiveSettings",
@@ -381,4 +400,18 @@ fn passwords_open_locked_archives() {
         "refused",
         |e| matches!(e, Event::Error { request_id, .. } if *request_id == rid),
     );
+}
+
+/// Every file under `dir`.
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(walk(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
 }

@@ -16,6 +16,9 @@ use huehuecoyotl_vfs::{Protocol, RemoteConfig, VPath, VfsError, remote};
 use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, TcpStream};
 
+#[path = "common/archive_share.rs"]
+mod archive_share;
+
 const MOVIE: &str = "/Movies/Alien (1979)/Alien.1979.1080p.mkv";
 
 fn enabled() -> bool {
@@ -945,4 +948,47 @@ async fn smb_lists_its_shares() {
     assert_eq!(shares, ["media", "write", "write-ro"], "{shares:?}");
     c.password = "wrong".into();
     assert!(huehuecoyotl_vfs::smb_shares(&c).await.is_err());
+}
+
+/// Issue #194: a split, encrypted RAR set on each share, read without unpacking.
+async fn check_archive(protocol: Protocol) {
+    let src = remote::connect(writable(protocol))
+        .await
+        .unwrap_or_else(|e| panic!("{}: connect: {e}", protocol.as_str()));
+    archive_share::check(src, protocol.as_str()).await;
+}
+
+#[tokio::test]
+async fn smb_archive() {
+    if enabled() {
+        check_archive(Protocol::Smb).await;
+    }
+}
+
+#[tokio::test]
+async fn nfs_archive() {
+    if enabled() {
+        check_archive(Protocol::Nfs).await;
+    }
+}
+
+#[tokio::test]
+async fn webdav_archive() {
+    if enabled() {
+        check_archive(Protocol::Webdav).await;
+    }
+}
+
+#[tokio::test]
+async fn ftp_archive() {
+    if enabled() {
+        check_archive(Protocol::Ftp).await;
+    }
+}
+
+#[tokio::test]
+async fn s3_archive() {
+    if enabled() {
+        check_archive(Protocol::S3).await;
+    }
 }

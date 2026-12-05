@@ -5,6 +5,9 @@
 use huehuecoyotl_vfs::{Protocol, RemoteConfig, RemoteSource, Source, VPath, VfsError};
 use huehuecoyotl_vfs_sftp::SftpSource;
 
+#[path = "../../vfs/tests/common/archive_share.rs"]
+mod archive_share;
+
 const MOVIE: &str = "/Movies/Alien (1979)/Alien.1979.1080p.mkv";
 
 fn cfg() -> RemoteConfig {
@@ -358,4 +361,15 @@ async fn sftp_writes() {
         matches!(e, VfsError::ReadOnly(_)),
         "read-only server gave {e:?}"
     );
+}
+
+/// Issue #194: a split, encrypted RAR set on the share, read without unpacking.
+#[tokio::test(flavor = "multi_thread")]
+async fn sftp_archive() {
+    if std::env::var_os("COYOTL_TEST_SERVERS").is_none() {
+        return;
+    }
+    let mut c = cfg();
+    c.port = Some(2023);
+    archive_share::check(std::sync::Arc::new(SftpSource::new(c)), "sftp").await;
 }
