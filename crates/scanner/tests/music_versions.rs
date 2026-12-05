@@ -8,7 +8,9 @@ mod common;
 use huehuecoyotl_library::versions::{self, Choice};
 use huehuecoyotl_library::{Library, rusqlite};
 use huehuecoyotl_scanner::music::scan_music_source;
-use huehuecoyotl_vfs::{LocalSource, VPath};
+use std::sync::Arc;
+
+use huehuecoyotl_vfs::{LocalSource, Source, VPath};
 
 fn tagged(
     album: &str,
@@ -189,10 +191,10 @@ async fn copies_become_versions() {
     })
     .await
     .unwrap();
-    scan_music_source(&lib, &LocalSource, 2, &VPath::new(a.to_string_lossy()))
+    scan_music_source(&lib, &local(), 2, &VPath::new(a.to_string_lossy()))
         .await
         .unwrap();
-    scan_music_source(&lib, &LocalSource, 3, &VPath::new(b.to_string_lossy()))
+    scan_music_source(&lib, &local(), 3, &VPath::new(b.to_string_lossy()))
         .await
         .unwrap();
 
@@ -373,10 +375,10 @@ async fn copies_become_versions() {
     );
 
     // A rescan changes nothing.
-    scan_music_source(&lib, &LocalSource, 2, &VPath::new(a.to_string_lossy()))
+    scan_music_source(&lib, &local(), 2, &VPath::new(a.to_string_lossy()))
         .await
         .unwrap();
-    scan_music_source(&lib, &LocalSource, 3, &VPath::new(b.to_string_lossy()))
+    scan_music_source(&lib, &local(), 3, &VPath::new(b.to_string_lossy()))
         .await
         .unwrap();
     let again = rows(
@@ -393,7 +395,7 @@ async fn copies_become_versions() {
         .write(move |c| versions::split_version(c, mp3v, 2))
         .await
         .unwrap();
-    scan_music_source(&lib, &LocalSource, 2, &VPath::new(a.to_string_lossy()))
+    scan_music_source(&lib, &local(), 2, &VPath::new(a.to_string_lossy()))
         .await
         .unwrap();
     let after = rows(
@@ -435,4 +437,8 @@ async fn copies_become_versions() {
         .await
         .unwrap();
     assert!(parents.iter().all(|p| *p == split));
+}
+
+fn local() -> Arc<dyn Source> {
+    Arc::new(LocalSource)
 }

@@ -5,9 +5,15 @@
 
 use std::collections::{HashMap, HashSet};
 
+use std::sync::Arc;
+
 use huehuecoyotl_library::rusqlite::{self, OptionalExtension, Transaction, params};
 use huehuecoyotl_library::{Library, versions};
-use huehuecoyotl_vfs::{Source, VPath, VfsError};
+use huehuecoyotl_vfs::{
+    ArchiveLayer, ArchiveOptions, ArchiveRole, Source, VPath, VfsError, archive_role,
+};
+
+use crate::archives;
 
 use crate::scan::{ScanError, fingerprint_with_data, normalize, sort_title};
 use crate::tags::{self, Credit, TrackTags};
@@ -40,6 +46,11 @@ pub fn is_audio(name: &str) -> bool {
     ext(name).is_some_and(|e| AUDIO_EXT.contains(&e.as_str()))
 }
 
+/// A sidecar cover image (`cover.jpg`, `folder.png` …).
+pub fn is_cover(name: &str) -> bool {
+    cover_rank(name).is_some()
+}
+
 /// The rank of a sidecar cover (lower is better), `None` for other files.
 fn cover_rank(name: &str) -> Option<usize> {
     let (stem, e) = name.rsplit_once('.')?;
@@ -67,6 +78,9 @@ pub enum Cover {
 #[derive(Debug, Default)]
 pub struct MusicReport {
     pub files_seen: usize,
+    /// Issue #225: archives found, and those Incomplete, Damaged or Locked.
+    pub archives: usize,
+    pub archives_attention: usize,
     pub added: usize,
     pub changed: usize,
     pub removed: usize,
@@ -86,11 +100,24 @@ struct Walked {
     mtime: i64,
 }
 
-/// Audio files, and the best sidecar cover of each folder (by relative folder).
+/// The best sidecar cover of each folder (by relative folder), with its rank.
+type Covers = HashMap<String, (usize, VPath)>;
+
+fn add_cover(covers: &mut Covers, rel: &str, name: &str, path: &VPath) {
+    if let Some(rank) = cover_rank(name) {
+        let folder = parent(rel).to_string();
+        if covers.get(&folder).is_none_or(|(r, _)| rank < *r) {
+            covers.insert(folder, (rank, path.clone()));
+        }
+    }
+}
+
+/// Audio files, the sidecar covers, and the archives to look into (issue #225); other parts of
+/// split archives are left to their first part.
 async fn walk(
     src: &dyn Source,
     root: &VPath,
-) -> Result<(Vec<Walked>, HashMap<String, VPath>), VfsError> {
+) -> Result<(Vec<Walked>, Covers, Vec<archives::Found>), VfsError> {
     let prefix = format!("{}/", root.as_str().trim_end_matches('/'));
     let rel = |p: &VPath| {
         p.as_str()
@@ -99,41 +126,42 @@ async fn walk(
             .to_string()
     };
     let mut files = Vec::new();
-    let mut covers: HashMap<String, (usize, VPath)> = HashMap::new();
+    let mut covers: Covers = HashMap::new();
+    let mut found = Vec::new();
     let mut stack = vec![root.clone()];
     while let Some(dir) = stack.pop() {
         let entries = match src.list(&dir).await {
-            Ok(e) => e,
+            Ok(e) => Arc::new(e),
             Err(e) if dir == *root => return Err(e),
             Err(e) => {
                 tracing::warn!(%dir, "skipping unreadable folder: {e}");
                 continue;
             }
         };
-        for e in entries {
+        for e in entries.iter() {
             if e.is_dir {
                 if !SKIP_DIRS.contains(&e.name.to_lowercase().as_str()) {
-                    stack.push(e.path);
+                    stack.push(e.path.clone());
                 }
             } else if is_audio(&e.name) {
                 files.push(Walked {
                     rel: rel(&e.path),
-                    path: e.path,
+                    path: e.path.clone(),
                     size: e.size,
                     mtime: e.mtime,
                 });
-            } else if let Some(rank) = cover_rank(&e.name) {
-                let folder = parent(&rel(&e.path)).to_string();
-                if covers.get(&folder).is_none_or(|(r, _)| rank < *r) {
-                    covers.insert(folder, (rank, e.path));
-                }
+            } else if let ArchiveRole::First(_) = archive_role(&e.name) {
+                found.push(archives::Found {
+                    rel: rel(&e.path),
+                    first: e.path.clone(),
+                    siblings: entries.clone(),
+                });
+            } else {
+                add_cover(&mut covers, &rel(&e.path), &e.name, &e.path);
             }
         }
     }
-    Ok((
-        files,
-        covers.into_iter().map(|(k, (_, p))| (k, p)).collect(),
-    ))
+    Ok((files, covers, found))
 }
 
 fn parent(rel: &str) -> &str {
@@ -310,7 +338,8 @@ pub fn from_path(rel: &str) -> TrackInput {
 
 /// Tags where they exist, the path for what they lack.
 pub fn input(rel: &str, tags: Option<TrackTags>) -> TrackInput {
-    let path = from_path(rel);
+    // Issue #225: an archive's name stands for a folder.
+    let path = from_path(&archives::parse_name(rel));
     let Some(t) = tags else {
         return path;
     };
@@ -358,11 +387,22 @@ type Read = (String, u64, i64, Option<Vec<u8>>, Option<TrackTags>);
 
 pub async fn scan_music_source(
     lib: &Library,
-    src: &dyn Source,
+    src: &Arc<dyn Source>,
     source_id: i64,
     root: &VPath,
 ) -> Result<MusicReport, ScanError> {
-    let (walked, sidecars) = walk(src, root).await?;
+    scan_music_source_with(lib, src, source_id, root, &HashMap::new()).await
+}
+
+/// [`scan_music_source`] with the archive passwords the archives remember (issue #206), by id.
+pub async fn scan_music_source_with(
+    lib: &Library,
+    src: &Arc<dyn Source>,
+    source_id: i64,
+    root: &VPath,
+    passwords: &HashMap<i64, String>,
+) -> Result<MusicReport, ScanError> {
+    let (mut walked, mut covers, found) = walk(&**src, root).await?;
     let existing: HashMap<String, Known> = lib
         .read(move |c| {
             let mut st = c.prepare(
@@ -374,11 +414,59 @@ pub async fn scan_music_source(
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
         .await?;
-    if walked.is_empty() && !existing.is_empty() {
+    if walked.is_empty() && found.is_empty() && !existing.is_empty() {
         return Err(ScanError::LooksUnreachable);
     }
+    // Issue #225: archives are looked into like folders, as in video folders (issue #205).
+    // Tags and covers inside them are read through the layer, which keeps them opened.
+    let layer = ArchiveLayer::new(src.clone(), ArchiveOptions::default());
+    let archive_rows = if found.is_empty() {
+        Vec::new()
+    } else {
+        let known = archives::Known::load(lib, source_id).await?;
+        let arch = archives::scan(
+            src,
+            &layer,
+            &found,
+            &known,
+            passwords,
+            archives::Want::Music,
+        )
+        .await;
+        let prefix = format!("{}/", root.as_str().trim_end_matches('/'));
+        for (rel, (_, size, mtime, _)) in &existing {
+            if arch.keep.iter().any(|k| rel.starts_with(k.as_str())) {
+                walked.push(Walked {
+                    rel: rel.clone(),
+                    path: VPath::new(format!("{prefix}{rel}")),
+                    size: (*size).max(0) as u64,
+                    mtime: *mtime,
+                });
+            }
+        }
+        for i in arch.inside {
+            let name = i.path.file_name().to_string();
+            if is_audio(&name) {
+                walked.push(Walked {
+                    rel: i.rel,
+                    path: i.path,
+                    size: i.size,
+                    mtime: i.mtime,
+                });
+            } else {
+                add_cover(&mut covers, &i.rel, &name, &i.path);
+            }
+        }
+        arch.rows
+    };
+    let sidecars: HashMap<String, VPath> = covers.into_iter().map(|(k, (_, p))| (k, p)).collect();
     let mut report = MusicReport {
         files_seen: walked.len(),
+        archives: found.len(),
+        archives_attention: archive_rows
+            .iter()
+            .filter(|a| a.state != huehuecoyotl_library::archives::State::Ok)
+            .count(),
         ..Default::default()
     };
     let mut unchanged = Vec::new();
@@ -397,7 +485,7 @@ pub async fn scan_music_source(
     // Read tags (and fingerprints of new files), a few files at a time.
     let mut reads: Vec<(Option<i64>, Read)> = Vec::with_capacity(to_read.len());
     for chunk in to_read.chunks(READ_AHEAD) {
-        let batch = chunk.iter().map(|(w, id)| read_one(src, w, *id));
+        let batch = chunk.iter().map(|(w, id)| read_one(&layer, w, *id));
         reads.extend(futures_util::future::join_all(batch).await);
     }
     report.unreadable = reads.iter().filter(|(_, r)| r.4.is_none()).count();
@@ -407,7 +495,6 @@ pub async fn scan_music_source(
         .map(|(p, (id, _, _, fp))| (p.clone(), *id, fp.clone()))
         .collect();
     let scan_id = now_ms();
-    let sidecars: HashMap<String, VPath> = sidecars;
     let (new_albums, covers, counts) = lib
         .write(move |c| {
             let tx = c.transaction()?;
@@ -418,6 +505,7 @@ pub async fn scan_music_source(
             for id in &unchanged {
                 tx.execute("UPDATE file SET last_seen_scan = ?2 WHERE id = ?1", params![id, scan_id])?;
             }
+            huehuecoyotl_library::archives::replace(&tx, source_id, &archive_rows)?;
             // Moves: a new path with the fingerprint of a missing file keeps that file (and with
             // it the track, its play count and offline copies).
             let mut moved_from = HashSet::new();

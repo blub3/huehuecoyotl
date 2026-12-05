@@ -236,16 +236,7 @@ pub async fn scan_source_with(
     passwords: &HashMap<i64, String>,
 ) -> Result<ScanReport, ScanError> {
     let (mut walked, found) = walk(&**src, root).await?;
-    let (prior, thorough, skip_damaged) = lib
-        .read(move |c| {
-            use huehuecoyotl_library::archives;
-            Ok((
-                archives::of_source(c, source_id)?,
-                archives::thorough(c)?,
-                archives::skip_damaged(c)?,
-            ))
-        })
-        .await?;
+    let known = archives::Known::load(lib, source_id).await?;
     let existing: HashMap<String, Existing> = lib
         .read(move |c| {
             let mut st = c.prepare(
@@ -283,10 +274,9 @@ pub async fn scan_source_with(
         src,
         &layer,
         &found,
-        &prior,
-        thorough,
-        skip_damaged,
+        &known,
         passwords,
+        archives::Want::Video,
     )
     .await;
     let prefix = format!("{}/", root.as_str().trim_end_matches('/'));

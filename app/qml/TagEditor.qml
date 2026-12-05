@@ -96,7 +96,8 @@ Popup {
     }
     function reasonText(r) {
         return r === "changed" ? qsTr("the file changed while it was written, so it was left as it was")
-             : r === "gone" ? qsTr("the file is gone") : r
+             : r === "gone" ? qsTr("the file is gone")
+             : r === "archive" ? qsTr("the file is inside an archive, which cannot be changed") : r
     }
 
     parent: Overlay.overlay
@@ -277,14 +278,15 @@ Popup {
             }
             Label {
                 objectName: "previewSkips"
-                visible: !!editor.previewData && (editor.previewData.readOnly > 0 || editor.previewData.offline > 0)
+                visible: !!editor.previewData && (editor.previewData.readOnly > 0 || editor.previewData.offline > 0 || editor.previewData.inArchive > 0)
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 color: Theme.accent
                 font.pixelSize: Theme.fontSmall
                 text: editor.previewData ? [
                     editor.previewData.readOnly > 0 ? qsTr("%1 read-only: %2").arg(editor.previewData.readOnly).arg(editor.previewData.readOnlyNames.join(", ")) : "",
-                    editor.previewData.offline > 0 ? qsTr("%1 not reachable: %2").arg(editor.previewData.offline).arg(editor.previewData.offlineNames.join(", ")) : ""
+                    editor.previewData.offline > 0 ? qsTr("%1 not reachable: %2").arg(editor.previewData.offline).arg(editor.previewData.offlineNames.join(", ")) : "",
+                    editor.previewData.inArchive > 0 ? qsTr("%1 inside archives, not changed").arg(editor.previewData.inArchive) : ""
                 ].filter(x => x).join("  ·  ") : ""
             }
             RowLayout {

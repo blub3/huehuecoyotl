@@ -412,10 +412,17 @@ impl Core {
             for f in files {
                 let (url, network) = if let Some(s) = f.saved {
                     (s, false)
-                } else if f.kind == "local" {
+                } else if f.kind == "local"
+                    && huehuecoyotl_vfs::archive::split_archive_path(&huehuecoyotl_vfs::VPath::new(
+                        &f.path,
+                    ))
+                    .is_none()
+                {
                     (f.path.clone(), false)
                 } else {
-                    if checked.insert(f.source_id) {
+                    // Issue #225: a file inside an archive plays through the stream, also on
+                    // this computer.
+                    if f.kind != "local" && checked.insert(f.source_id) {
                         inner.remote_source(f.source_id).await?;
                     }
                     (

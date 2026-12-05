@@ -94,13 +94,24 @@ async fn grants(inner: &Arc<Inner>) -> CResult<Value> {
         .unwrap_or_else(|| json!({})))
 }
 
+/// Issue #225: a file inside an archive. Its tags are read, never written: archives are
+/// read-only.
+fn in_archive(f: &EditFile) -> bool {
+    f.path.contains(huehuecoyotl_vfs::archive::ARCHIVE_SEP)
+}
+
 /// The file through the connection that may write it (a folder the portal granted, if any).
+/// A file inside an archive is read through the folder's archive layer.
 async fn place(
     inner: &Arc<Inner>,
     f: &EditFile,
     root: &(String, VPath, String),
     granted: &Value,
 ) -> CResult<(Arc<dyn Source>, VPath)> {
+    if in_archive(f) {
+        let src: Arc<dyn Source> = inner.archive_source(f.source).await?;
+        return Ok((src, root.1.join(&f.path)));
+    }
     if root.0 == "local" {
         let base = granted[f.source.to_string()]
             .as_str()
@@ -241,7 +252,7 @@ async fn preview(inner: &Arc<Inner>, args: &Value) -> CResult<Value> {
     let rows = read_all(inner, &files).await?;
     let known_ro = inner.read_only_sources.lock().unwrap().clone();
     let mut changes = Vec::new();
-    let (mut will, mut same, mut ro, mut off) = (0, 0, 0, 0);
+    let (mut will, mut same, mut ro, mut off, mut packed) = (0, 0, 0, 0, 0);
     let mut ro_names = HashSet::new();
     let mut off_names = HashSet::new();
     for (f, before) in &rows {
@@ -259,6 +270,10 @@ async fn preview(inner: &Arc<Inner>, args: &Value) -> CResult<Value> {
                 (a != was).then_some((*k, was, a))
             })
             .collect();
+        if in_archive(f) {
+            packed += 1;
+            continue;
+        }
         if known_ro.contains(&f.source) {
             ro += 1;
             ro_names.insert(name);
@@ -279,7 +294,7 @@ async fn preview(inner: &Arc<Inner>, args: &Value) -> CResult<Value> {
         "scope": scope, "id": id, "files": rows.len(), "willChange": will, "same": same,
         "readOnly": ro, "readOnlyNames": ro_names.into_iter().collect::<Vec<_>>(),
         "offline": off, "offlineNames": off_names.into_iter().collect::<Vec<_>>(),
-        "rows": changes,
+        "inArchive": packed, "rows": changes,
     }))
 }
 
@@ -416,6 +431,10 @@ async fn write(inner: &Arc<Inner>, args: &Value) -> CResult<Value> {
             offline.push(json!({ "file": f.path, "source": "" }));
             continue;
         };
+        if in_archive(f) {
+            failed.push(json!({ "fileId": f.file, "file": f.path, "reason": "archive" }));
+            continue;
+        }
         // Nothing to do for a file that already has these values.
         let current = match place(inner, f, root, &granted).await {
             Ok((src, p)) => tags::read(&*src, &p, f.size as u64)

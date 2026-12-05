@@ -4,6 +4,7 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 
 ## Unreleased
 
+- Music and audiobooks in archives (#225): albums and audiobooks inside ZIP, tar, RAR and 7z archives are scanned like folders, with their tags, covers and `metadata.opf`, and play without unpacking. A tag-less album or book is named after its archive. Locked archives try your archive passwords. Edit tags leaves files inside archives as they are and says why.
 - Archives (#194): archive passwords are hidden in the diagnostics export like share passwords, should one ever reach a log. Split, encrypted RAR sets are now tested on every kind of share (SMB, NFS, WebDAV, FTP, S3, SFTP).
 - Scene-named episodes (#212): a short, lower-case file name in a release folder, such as `Show.S06E01.Title-GRP/grp-show.s06e01-1080p.mkv`, is now an episode of its show instead of a movie, also inside an archive. Items grouped wrongly before are corrected at the next scan while they are unmatched and unplayed.
 - SMB: the published `smb` 0.12.3 replaces the patched copy in `third_party/smb`. It fixes a connection that could stall for good after many slow requests (credits granted on pending replies were lost) and folder listings that could hang or keep the folder open when stopped early. A hidden temporary file left on a share by a copy that a dropped connection cut off is now removed by the next write into that folder. Building needs Rust 1.93.
