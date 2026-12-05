@@ -9,7 +9,7 @@ The name honours Huehuecoyotl, the dancing coyote of the Nahua tradition, patron
 dance and storytelling. The command and config folder use the short form `coyotl`.
 
 **Status:** version 3.1 (media inside archives, and more ways to reach network shares) is released for Linux (Flatpak)
-and, as a portable zip, for Windows. See the [user guide](docs/user/README.md), the
+and, as a portable zip, for Windows. See the [3.1 manual](docs/MANUAL.md), the [user guide](docs/user/README.md), the
 [architecture specification](docs/SPEC.md) and the [M4 status](docs/milestones/M4.md).
 
 ## Features so far (M1–M4)
