@@ -6,10 +6,16 @@
 //! a whole file). A book is read again only when one of its files or metadata files changed.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use huehuecoyotl_library::books::{self, BookInput, FileInput};
 use huehuecoyotl_library::{Library, copies, rusqlite::params};
-use huehuecoyotl_vfs::{Source, VPath, VfsError};
+use huehuecoyotl_vfs::{
+    ArchiveLayer, ArchiveOptions, ArchiveRole, Source, VPath, VfsError, archive_role,
+};
+
+use crate::archives;
+use huehuecoyotl_vfs::archive::ARCHIVE_SEP;
 
 use crate::music::Cover;
 use crate::scan::{ScanError, fingerprint_with_data};
@@ -46,6 +52,17 @@ fn base(rel: &str) -> &str {
 
 fn stem(name: &str) -> &str {
     name.rsplit_once('.').map_or(name, |(s, _)| s)
+}
+
+/// A book's metadata file: `metadata.opf`, `desc.txt`, `reader.txt`, an `.nfo` or a cover image.
+pub fn is_meta_file(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower == "metadata.opf"
+        || lower == "desc.txt"
+        || lower == "reader.txt"
+        || lower.ends_with(".nfo")
+        || (COVERS.contains(&stem(&lower))
+            && matches!(ext(&lower).as_str(), "jpg" | "jpeg" | "png"))
 }
 
 /// `CD1`, `Disc 2`, `Disk 03`, `Part 1`, `Teil 2`.
@@ -499,7 +516,11 @@ struct Plan {
     meta: Vec<Walked>,
 }
 
-async fn walk(src: &dyn Source, root: &VPath) -> Result<(Vec<Walked>, Vec<Walked>), VfsError> {
+/// Audio files, metadata files and the archives to look into (issue #225); other parts of
+/// split archives are left to their first part.
+type WalkOut = (Vec<Walked>, Vec<Walked>, Vec<archives::Found>);
+
+async fn walk(src: &dyn Source, root: &VPath) -> Result<WalkOut, VfsError> {
     let prefix = format!("{}/", root.as_str().trim_end_matches('/'));
     let rel = |p: &VPath| {
         p.as_str()
@@ -507,18 +528,18 @@ async fn walk(src: &dyn Source, root: &VPath) -> Result<(Vec<Walked>, Vec<Walked
             .unwrap_or(p.as_str())
             .to_string()
     };
-    let (mut audio, mut meta) = (Vec::new(), Vec::new());
+    let (mut audio, mut meta, mut found) = (Vec::new(), Vec::new(), Vec::new());
     let mut stack = vec![root.clone()];
     while let Some(dir) = stack.pop() {
         let entries = match src.list(&dir).await {
-            Ok(e) => e,
+            Ok(e) => Arc::new(e),
             Err(e) if dir == *root => return Err(e),
             Err(e) => {
                 tracing::warn!(%dir, "skipping unreadable folder: {e}");
                 continue;
             }
         };
-        for e in entries {
+        for e in entries.iter() {
             let lower = e.name.to_lowercase();
             let w = || Walked {
                 rel: rel(&e.path),
@@ -532,18 +553,18 @@ async fn walk(src: &dyn Source, root: &VPath) -> Result<(Vec<Walked>, Vec<Walked
                 }
             } else if is_book_audio(&e.name) {
                 audio.push(w());
-            } else if lower == "metadata.opf"
-                || lower == "desc.txt"
-                || lower == "reader.txt"
-                || lower.ends_with(".nfo")
-                || (COVERS.contains(&stem(&lower))
-                    && matches!(ext(&lower).as_str(), "jpg" | "jpeg" | "png"))
-            {
+            } else if is_meta_file(&e.name) {
                 meta.push(w());
+            } else if let ArchiveRole::First(_) = archive_role(&e.name) {
+                found.push(archives::Found {
+                    rel: rel(&e.path),
+                    first: e.path.clone(),
+                    siblings: entries.clone(),
+                });
             }
         }
     }
-    Ok((audio, meta))
+    Ok((audio, meta, found))
 }
 
 /// Files into books (SPEC 7, scan step 1): files directly in the library folder are one book
@@ -618,6 +639,9 @@ fn disc_of(rel: &str, book_dir: &str) -> u64 {
 #[derive(Debug, Default)]
 pub struct BookReport {
     pub files_seen: usize,
+    /// Issue #225: archives found, and those Incomplete, Damaged or Locked.
+    pub archives: usize,
+    pub archives_attention: usize,
     pub books: usize,
     pub read: usize,
     pub removed: usize,
@@ -630,10 +654,12 @@ pub struct BookReport {
 
 /// The signature of a book's files and metadata files: when it is unchanged, the book is not
 /// read again.
+/// Metadata files inside an archive are left out: an archive that did not change is not opened
+/// again (issue #225), so they are not listed then.
 fn signature(p: &Plan) -> String {
     p.files
         .iter()
-        .chain(p.meta.iter())
+        .chain(p.meta.iter().filter(|m| !m.rel.contains(ARCHIVE_SEP)))
         .map(|w| format!("{}:{}:{}", w.rel, w.size, w.mtime))
         .collect::<Vec<_>>()
         .join("\n")
@@ -653,23 +679,87 @@ async fn read_text(src: &dyn Source, w: &Walked) -> Option<String> {
 
 pub async fn scan_audiobook_source(
     lib: &Library,
-    src: &dyn Source,
+    src: &Arc<dyn Source>,
     source_id: i64,
     root: &VPath,
 ) -> Result<BookReport, ScanError> {
-    let (audio, meta) = walk(src, root).await?;
-    let existing: HashMap<String, i64> = lib
+    scan_audiobook_source_with(lib, src, source_id, root, &HashMap::new()).await
+}
+
+/// [`scan_audiobook_source`] with the archive passwords the archives remember (issue #206), by
+/// id.
+pub async fn scan_audiobook_source_with(
+    lib: &Library,
+    src: &Arc<dyn Source>,
+    source_id: i64,
+    root: &VPath,
+    passwords: &HashMap<i64, String>,
+) -> Result<BookReport, ScanError> {
+    let (mut audio, mut meta, found) = walk(&**src, root).await?;
+    // Path to (id, size, mtime).
+    let existing: HashMap<String, (i64, i64, i64)> = lib
         .read(move |c| {
-            let mut st = c.prepare("SELECT path, id FROM file WHERE source_id = ?1")?;
-            let rows = st.query_map([source_id], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?;
+            let mut st = c.prepare(
+                "SELECT path, id, COALESCE(size, -1), COALESCE(mtime, -1) FROM file WHERE source_id = ?1",
+            )?;
+            let rows = st.query_map([source_id], |r| {
+                Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
+            })?;
             Ok(rows.collect::<huehuecoyotl_library::rusqlite::Result<_>>()?)
         })
         .await?;
-    if audio.is_empty() && !existing.is_empty() {
+    if audio.is_empty() && found.is_empty() && !existing.is_empty() {
         return Err(ScanError::LooksUnreachable);
     }
+    // Issue #225: archives are looked into like folders, as in video folders (issue #205). Tags,
+    // metadata files and covers inside them are read through the layer.
+    let layer = ArchiveLayer::new(src.clone(), ArchiveOptions::default());
+    let archive_rows = if found.is_empty() {
+        Vec::new()
+    } else {
+        let known = archives::Known::load(lib, source_id).await?;
+        let arch = archives::scan(
+            src,
+            &layer,
+            &found,
+            &known,
+            passwords,
+            archives::Want::Books,
+        )
+        .await;
+        let prefix = format!("{}/", root.as_str().trim_end_matches('/'));
+        for (rel, (_, size, mtime)) in &existing {
+            if arch.keep.iter().any(|k| rel.starts_with(k.as_str())) {
+                audio.push(Walked {
+                    rel: rel.clone(),
+                    path: VPath::new(format!("{prefix}{rel}")),
+                    size: (*size).max(0) as u64,
+                    mtime: *mtime,
+                });
+            }
+        }
+        for i in arch.inside {
+            let w = Walked {
+                rel: i.rel,
+                path: i.path,
+                size: i.size,
+                mtime: i.mtime,
+            };
+            if is_book_audio(w.path.file_name()) {
+                audio.push(w);
+            } else {
+                meta.push(w);
+            }
+        }
+        arch.rows
+    };
     let mut report = BookReport {
         files_seen: audio.len(),
+        archives: found.len(),
+        archives_attention: archive_rows
+            .iter()
+            .filter(|a| a.state != huehuecoyotl_library::archives::State::Ok)
+            .count(),
         ..Default::default()
     };
     let plans = plan(audio, &meta);
@@ -712,7 +802,7 @@ pub async fn scan_audiobook_source(
             continue;
         }
         report.read += 1;
-        let book = read_book(src, p, source_id, key).await;
+        let book = read_book(&layer, p, source_id, key).await;
         let (input, cover, sig) = (book.0, book.1, sig.clone());
         let files: Vec<(String, u64, i64, Option<Vec<u8>>)> = book.2;
         let key = key.clone();
@@ -753,7 +843,7 @@ pub async fn scan_audiobook_source(
     let gone: Vec<i64> = existing
         .iter()
         .filter(|(p, _)| !seen_paths.contains(p))
-        .map(|(_, id)| *id)
+        .map(|(_, (id, _, _))| *id)
         .collect();
     report.removed = gone.len();
     let live: std::collections::HashSet<String> =
@@ -780,6 +870,7 @@ pub async fn scan_audiobook_source(
         for k in stale {
             copies::set_setting(&tx, &k, None)?;
         }
+        huehuecoyotl_library::archives::replace(&tx, source_id, &archive_rows)?;
         books::prune(&tx)?;
         tx.execute(
             "UPDATE source SET last_scan = ?2 WHERE id = ?1",
@@ -890,7 +981,14 @@ async fn read_book(
     if let Some(t) = &first {
         m.fill(from_tags(t));
     }
-    let n = names(&p.rel, p.single);
+    // Issue #225: an archive's name stands for a folder. Files right inside an archive have
+    // the folder `Name.zip/`, whose separator `parse_name` looks for.
+    let in_root = if p.rel.ends_with('/') && !p.rel.ends_with(ARCHIVE_SEP) {
+        format!("{}/", p.rel)
+    } else {
+        p.rel.clone()
+    };
+    let n = names(&archives::parse_name(&in_root), p.single);
     m.fill(Meta {
         title: Some(n.title.clone()),
         authors: n.author.clone().into_iter().collect(),

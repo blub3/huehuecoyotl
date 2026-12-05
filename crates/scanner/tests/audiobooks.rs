@@ -224,10 +224,10 @@ async fn audiobook_folders_become_books() {
     .await
     .unwrap();
     let read = Arc::new(AtomicU64::new(0));
-    let src = Counting {
+    let src: Arc<dyn Source> = Arc::new(Counting {
         inner: LocalSource,
         read: read.clone(),
-    };
+    });
     let r = scan_audiobook_source(&lib, &src, 2, &VPath::new(b.to_string_lossy()))
         .await
         .unwrap();

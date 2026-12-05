@@ -2,6 +2,7 @@
 //! failures back off, rate limits wait for the server's Retry-After, and metadata jobs wait
 //! while no API key is configured.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ use huehuecoyotl_metadata::matching::{
     Decision, PLAUSIBLE, decide, filter_country, fits_structure, search_queries, split_country,
 };
 use huehuecoyotl_metadata::{Candidate, MediaType, MetaError, MetadataProvider, artwork};
-use huehuecoyotl_scanner::music::{Cover, scan_music_source};
+use huehuecoyotl_scanner::music::{Cover, scan_music_source_with};
 use huehuecoyotl_scanner::scan::{ScanError, regroup_shows};
 use huehuecoyotl_vfs::VPath;
 use serde_json::json;
@@ -262,22 +263,18 @@ async fn scan(inner: &Arc<Inner>, source_id: i64) -> Result<(), String> {
         Some(_) if root.is_empty() => "/".to_string(),
         _ => root,
     };
-    let src: &dyn huehuecoyotl_vfs::Source = match &remote {
-        None => &inner.local,
-        Some(s) => &**s,
-    };
-    if content == "music" {
-        return scan_music(inner, src, source_id, &VPath::new(root)).await;
-    }
-    if content == "audiobooks" {
-        return scan_books(inner, src, source_id, &VPath::new(root)).await;
-    }
     let shared: Arc<dyn huehuecoyotl_vfs::Source> = match &remote {
         None => Arc::new(huehuecoyotl_vfs::LocalSource),
         Some(s) => s.clone(),
     };
     // Issue #206: archives open with the passwords they remember.
     let passwords = inner.remembered_passwords(source_id).await;
+    if content == "music" {
+        return scan_music(inner, &shared, source_id, &VPath::new(root), &passwords).await;
+    }
+    if content == "audiobooks" {
+        return scan_books(inner, &shared, source_id, &VPath::new(root), &passwords).await;
+    }
     let res = huehuecoyotl_scanner::scan::scan_source_with(
         &inner.lib,
         &shared,
@@ -349,19 +346,27 @@ async fn scan(inner: &Arc<Inner>, source_id: i64) -> Result<(), String> {
 /// A music folder (issue #7): tags, albums and artists, then the albums' covers.
 async fn scan_music(
     inner: &Arc<Inner>,
-    src: &dyn huehuecoyotl_vfs::Source,
+    src: &Arc<dyn huehuecoyotl_vfs::Source>,
     source_id: i64,
     root: &VPath,
+    passwords: &HashMap<i64, String>,
 ) -> Result<(), String> {
-    let res = scan_music_source(&inner.lib, src, source_id, root).await;
+    let res = scan_music_source_with(&inner.lib, src, source_id, root, passwords).await;
+    // Issue #225: archives whose parts changed are opened again at their next read.
+    inner.forget_archives(source_id);
     if let Err(ScanError::Vfs(huehuecoyotl_vfs::VfsError::Unreachable(_))) = &res {
         inner.set_online(source_id, false);
     }
     inner.scanning.lock().unwrap().remove(&source_id);
     let (message, out) = match res {
         Ok(r) => {
+            if r.archives_attention > 0 {
+                crate::archives::enqueue_matching(inner).await;
+            }
+            // Covers inside archives are read through the source's archive layer.
+            let reader = cover_reader(inner, src, source_id, &r.covers).await;
             for (album, cover) in r.covers {
-                write_cover(inner, src, album, cover).await;
+                write_cover(inner, &*reader, album, cover).await;
             }
             crate::music::enqueue_lookups(inner, &r.new_albums).await;
             inner.mark_changed();
@@ -389,21 +394,28 @@ async fn scan_music(
 /// Issue #65: an audiobook folder.
 async fn scan_books(
     inner: &Arc<Inner>,
-    src: &dyn huehuecoyotl_vfs::Source,
+    src: &Arc<dyn huehuecoyotl_vfs::Source>,
     source_id: i64,
     root: &VPath,
+    passwords: &HashMap<i64, String>,
 ) -> Result<(), String> {
-    let res =
-        huehuecoyotl_scanner::audiobooks::scan_audiobook_source(&inner.lib, src, source_id, root)
-            .await;
+    let res = huehuecoyotl_scanner::audiobooks::scan_audiobook_source_with(
+        &inner.lib, src, source_id, root, passwords,
+    )
+    .await;
+    inner.forget_archives(source_id);
     if let Err(ScanError::Vfs(huehuecoyotl_vfs::VfsError::Unreachable(_))) = &res {
         inner.set_online(source_id, false);
     }
     inner.scanning.lock().unwrap().remove(&source_id);
     let (message, out) = match res {
         Ok(r) => {
+            if r.archives_attention > 0 {
+                crate::archives::enqueue_matching(inner).await;
+            }
+            let reader = cover_reader(inner, src, source_id, &r.covers).await;
             for (book, cover) in r.covers {
-                write_cover(inner, src, book, cover).await;
+                write_cover(inner, &*reader, book, cover).await;
                 crate::books::keep_ratio(inner, book).await;
             }
             // Embedded chapters come from the probe (single files, M4B).
@@ -458,6 +470,23 @@ async fn scan_books(
 
 /// An album's cover from its tags or a sidecar image, in the tiers posters have: the full image
 /// (`poster`, at most 1000 px) and the two grid tiers. Failures are logged and skipped.
+/// Where sidecar covers are read: the source's archive layer when one lies inside an archive
+/// (issue #225), else the source itself.
+async fn cover_reader(
+    inner: &Arc<Inner>,
+    src: &Arc<dyn huehuecoyotl_vfs::Source>,
+    source_id: i64,
+    covers: &[(i64, Cover)],
+) -> Arc<dyn huehuecoyotl_vfs::Source> {
+    let inside = covers.iter().any(|(_, c)| {
+        matches!(c, Cover::Sidecar(p) if p.as_str().contains(huehuecoyotl_vfs::archive::ARCHIVE_SEP))
+    });
+    if inside && let Ok(layer) = inner.archive_source(source_id).await {
+        return layer;
+    }
+    src.clone()
+}
+
 pub(crate) async fn write_cover(
     inner: &Arc<Inner>,
     src: &dyn huehuecoyotl_vfs::Source,

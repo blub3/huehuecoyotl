@@ -1,6 +1,7 @@
-//! Archives in video folders (issue #205, SPEC 6, *Archives*): the scanner looks into them as
-//! into folders, checks split sets for missing and broken parts, and remembers each archive's
-//! state so a damaged set is not opened again until one of its files changes.
+//! Archives in library folders (issue #205, SPEC 6, *Archives*; music and audiobook folders since
+//! issue #225): the scanner looks into them as into folders, checks split sets for missing and
+//! broken parts, and remembers each archive's state so a damaged set is not opened again until
+//! one of its files changes.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -22,7 +23,38 @@ pub(crate) struct Found {
     pub siblings: Arc<Vec<Entry>>,
 }
 
-/// A video inside an archive, as the scan sees it.
+/// Which files of an archive a scan takes: by the folder's content type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Want {
+    Video,
+    /// Audio files and sidecar covers.
+    Music,
+    /// Audio files, covers and the metadata files of audiobooks.
+    Books,
+}
+
+impl Want {
+    fn takes(self, name: &str) -> bool {
+        match self {
+            Want::Video => media_kind(name) == MediaKind::Video,
+            Want::Music => crate::music::is_audio(name) || crate::music::is_cover(name),
+            Want::Books => {
+                crate::audiobooks::is_book_audio(name) || crate::audiobooks::is_meta_file(name)
+            }
+        }
+    }
+
+    /// The files the folder plays, as opposed to covers and metadata.
+    fn plays(self, name: &str) -> bool {
+        match self {
+            Want::Video => media_kind(name) == MediaKind::Video,
+            Want::Music => crate::music::is_audio(name),
+            Want::Books => crate::audiobooks::is_book_audio(name),
+        }
+    }
+}
+
+/// A file inside an archive that the scan takes, as the scan sees it.
 pub(crate) struct Inside {
     /// `archive rel` + `//` + the path inside, relative to the library folder.
     pub rel: String,
@@ -131,17 +163,42 @@ fn row(a: &Found, set: Option<&ArchiveSet>, fp: &[u8], now: i64) -> ArchiveRow {
     }
 }
 
+/// What the last scan knew of a folder's archives, and the archive settings.
+pub(crate) struct Known {
+    prior: HashMap<String, ArchiveRow>,
+    thorough: bool,
+    skip_damaged: bool,
+}
+
+impl Known {
+    pub(crate) async fn load(
+        lib: &huehuecoyotl_library::Library,
+        source_id: i64,
+    ) -> Result<Self, crate::scan::ScanError> {
+        Ok(lib
+            .read(move |c| {
+                use huehuecoyotl_library::archives as a;
+                Ok(Known {
+                    prior: a::of_source(c, source_id)?,
+                    thorough: a::thorough(c)?,
+                    skip_damaged: a::skip_damaged(c)?,
+                })
+            })
+            .await?)
+    }
+}
+
 /// Look into the archives found. `layer` keeps the archives opened here, so new files can be
 /// fingerprinted without opening them again.
 pub(crate) async fn scan(
     src: &Arc<dyn Source>,
     layer: &ArchiveLayer,
     found: &[Found],
-    prior: &HashMap<String, ArchiveRow>,
-    thorough: bool,
-    skip_damaged: bool,
+    known: &Known,
     passwords: &HashMap<i64, String>,
+    want: Want,
 ) -> Outcome {
+    let (prior, thorough, skip_damaged) = (&known.prior, known.thorough, known.skip_damaged);
     let now = crate::scan::now_ms() / 1000;
     let mut out = Outcome::default();
     for a in found {
@@ -197,10 +254,13 @@ pub(crate) async fn scan(
                 let archive = Arc::new(archive);
                 let mut locked = false;
                 for e in archive.entries() {
-                    if media_kind(e.path.file_name()) != MediaKind::Video {
+                    if !want.takes(e.path.file_name()) {
                         continue;
                     }
-                    locked |= e.unsupported.as_deref() == Some("encrypted");
+                    // Only what the folder plays decides Locked: an encrypted cover alone
+                    // does not.
+                    locked |= want.plays(e.path.file_name())
+                        && e.unsupported.as_deref() == Some("encrypted");
                     let inner = e.path.as_str().trim_start_matches('/');
                     out.inside.push(Inside {
                         rel: format!("{keep_prefix}{inner}"),

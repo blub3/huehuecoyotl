@@ -180,10 +180,10 @@ async fn a_music_folder_becomes_artists_albums_and_tracks() {
     .await;
 
     let read = Arc::new(AtomicU64::new(0));
-    let src = Counting {
+    let src: Arc<dyn Source> = Arc::new(Counting {
         inner: LocalSource,
         read: read.clone(),
-    };
+    });
     let root = VPath::new(m.to_string_lossy());
     let r = scan_music_source(&lib, &src, 2, &root).await.unwrap();
     assert_eq!(r.files_seen, 9);
@@ -349,9 +349,7 @@ async fn artists_join_by_id_and_name() {
     .await
     .unwrap();
     let root = VPath::new(m.to_string_lossy());
-    scan_music_source(&lib, &LocalSource, 2, &root)
-        .await
-        .unwrap();
+    scan_music_source(&lib, &local(), 2, &root).await.unwrap();
     lib.write(|c| huehuecoyotl_library::artists::reconcile(c).map(|_| ()))
         .await
         .unwrap();
@@ -371,13 +369,15 @@ async fn artists_join_by_id_and_name() {
         "{names:?}"
     );
     // A rescan finds the joined artist again.
-    scan_music_source(&lib, &LocalSource, 2, &root)
-        .await
-        .unwrap();
+    scan_music_source(&lib, &local(), 2, &root).await.unwrap();
     let again: Vec<String> = q(
         &lib,
         "SELECT title FROM item WHERE kind = 'artist' ORDER BY title",
     )
     .await;
     assert_eq!(again, names);
+}
+
+fn local() -> Arc<dyn Source> {
+    Arc::new(LocalSource)
 }
