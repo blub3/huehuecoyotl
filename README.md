@@ -12,6 +12,10 @@ dance and storytelling. The command and config folder use the short form `coyotl
 and, as a portable zip, for Windows. See the [3.1 manual](docs/MANUAL.md), the [user guide](docs/user/README.md), the
 [architecture specification](docs/SPEC.md) and the [M4 status](docs/milestones/M4.md).
 
+A native macOS development build is available for macOS 13 Ventura and newer. It plays
+local media and direct HTTPS streams using Apple’s playback frameworks. See the
+[Apple client build instructions](apple/README.md).
+
 ## Features so far (M1–M4)
 
 - Embedded mpv video in Qt Quick with hardware decoding (`hwdec=auto-safe`) and display-synced timing
@@ -115,6 +119,7 @@ COYOTL_TMDB_KEY=your-key cargo run -p huehuecoyotl-cli -- library add ~/Videos
 
 ```text
 app/          C++ shell (Qt Quick, libmpv) and QML
+apple/        Native macOS app and shared Apple playback package
 crates/       Rust: core (headless API), core-api (cxx bridge), library (SQLite),
               vfs (sources), cli (harness)
 third_party/  LGPL libmpv + FFmpeg build recipe and licence assertions

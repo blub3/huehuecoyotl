@@ -1,0 +1,238 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A00100000000000000000001 /* HuehuecoyotlApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000001 /* HuehuecoyotlApp.swift */; };
+		A00100000000000000000002 /* PlayerWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000002 /* PlayerWindow.swift */; };
+		A00100000000000000000003 /* OpenURLSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000003 /* OpenURLSheet.swift */; };
+		A00100000000000000000004 /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000006 /* AppIcon.icns */; };
+		A00100000000000000000005 /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000007 /* LICENSE */; };
+		A00100000000000000000006 /* NOTICE in Resources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000008 /* NOTICE */; };
+		A00100000000000000000007 /* Logo licence in Copy Files */ = {isa = PBXBuildFile; fileRef = A00200000000000000000009 /* Logo licence */; };
+		A00100000000000000000008 /* HuehuecoyotlPlayback in Frameworks */ = {isa = PBXBuildFile; productRef = A00800000000000000000002 /* HuehuecoyotlPlayback */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		A00400000000000000000004 /* Copy Logo Licence */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Logo;
+			dstSubfolderSpec = 7;
+			files = (A00100000000000000000007 /* Logo licence in Copy Files */,);
+			name = "Copy Logo Licence";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		A00200000000000000000001 /* HuehuecoyotlApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HuehuecoyotlApp.swift; sourceTree = "<group>"; };
+		A00200000000000000000002 /* PlayerWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerWindow.swift; sourceTree = "<group>"; };
+		A00200000000000000000003 /* OpenURLSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenURLSheet.swift; sourceTree = "<group>"; };
+		A00200000000000000000004 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A00200000000000000000005 /* Huehuecoyotl.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Huehuecoyotl.entitlements; sourceTree = "<group>"; };
+		A00200000000000000000006 /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = Resources/AppIcon.icns; sourceTree = "<group>"; };
+		A00200000000000000000007 /* LICENSE */ = {isa = PBXFileReference; lastKnownFileType = text; path = ../LICENSE; sourceTree = SOURCE_ROOT; };
+		A00200000000000000000008 /* NOTICE */ = {isa = PBXFileReference; lastKnownFileType = text; path = ../NOTICE; sourceTree = SOURCE_ROOT; };
+		A00200000000000000000009 /* Logo licence */ = {isa = PBXFileReference; lastKnownFileType = text; name = "Logo licence"; path = ../assets/logo/LICENSE; sourceTree = SOURCE_ROOT; };
+		A0020000000000000000000A /* Huehuecoyotl.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Huehuecoyotl.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A0020000000000000000000B /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = App.xcconfig; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A00400000000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (A00100000000000000000008 /* HuehuecoyotlPlayback in Frameworks */,);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A00300000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				A00300000000000000000002 /* Huehuecoyotl */,
+				A00300000000000000000004 /* Licences */,
+				A00300000000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A00300000000000000000002 /* Huehuecoyotl */ = {
+			isa = PBXGroup;
+			children = (
+				A00200000000000000000001 /* HuehuecoyotlApp.swift */,
+				A00200000000000000000002 /* PlayerWindow.swift */,
+				A00200000000000000000003 /* OpenURLSheet.swift */,
+				A00200000000000000000004 /* Info.plist */,
+				A00200000000000000000005 /* Huehuecoyotl.entitlements */,
+				A0020000000000000000000B /* App.xcconfig */,
+				A00200000000000000000006 /* AppIcon.icns */,
+			);
+			path = Huehuecoyotl;
+			sourceTree = "<group>";
+		};
+		A00300000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (A0020000000000000000000A /* Huehuecoyotl.app */,);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A00300000000000000000004 /* Licences */ = {
+			isa = PBXGroup;
+			children = (
+				A00200000000000000000007 /* LICENSE */,
+				A00200000000000000000008 /* NOTICE */,
+				A00200000000000000000009 /* Logo licence */,
+			);
+			name = Licences;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A00500000000000000000001 /* Huehuecoyotl */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A00700000000000000000002 /* Target configurations */;
+			buildPhases = (
+				A00400000000000000000001 /* Sources */,
+				A00400000000000000000002 /* Frameworks */,
+				A00400000000000000000003 /* Resources */,
+				A00400000000000000000004 /* Copy Logo Licence */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = Huehuecoyotl;
+			packageProductDependencies = (A00800000000000000000002 /* HuehuecoyotlPlayback */,);
+			productName = Huehuecoyotl;
+			productReference = A0020000000000000000000A /* Huehuecoyotl.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A00500000000000000000002 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastSwiftUpdateCheck = 1520;
+				LastUpgradeCheck = 1520;
+			};
+			buildConfigurationList = A00700000000000000000001 /* Project configurations */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base);
+			mainGroup = A00300000000000000000001;
+			packageReferences = (A00800000000000000000001 /* Local Playback package */,);
+			productRefGroup = A00300000000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (A00500000000000000000001 /* Huehuecoyotl */,);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A00400000000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A00100000000000000000004 /* AppIcon.icns in Resources */,
+				A00100000000000000000005 /* LICENSE in Resources */,
+				A00100000000000000000006 /* NOTICE in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A00400000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A00100000000000000000001 /* HuehuecoyotlApp.swift in Sources */,
+				A00100000000000000000002 /* PlayerWindow.swift in Sources */,
+				A00100000000000000000003 /* OpenURLSheet.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		A00600000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		A00600000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		A00600000000000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A0020000000000000000000B /* App.xcconfig */;
+			buildSettings = {};
+			name = Debug;
+		};
+		A00600000000000000000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A0020000000000000000000B /* App.xcconfig */;
+			buildSettings = {};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A00700000000000000000001 /* Project configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (A00600000000000000000001 /* Debug */, A00600000000000000000002 /* Release */,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A00700000000000000000002 /* Target configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (A00600000000000000000003 /* Debug */, A00600000000000000000004 /* Release */,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		A00800000000000000000001 /* Local Playback package */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Playback;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A00800000000000000000002 /* HuehuecoyotlPlayback */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A00800000000000000000001 /* Local Playback package */;
+			productName = HuehuecoyotlPlayback;
+		};
+/* End XCSwiftPackageProductDependency section */
+
+	};
+	rootObject = A00500000000000000000002 /* Project object */;
+}
