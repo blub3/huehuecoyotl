@@ -2,6 +2,8 @@
 
 Nov 9, 2026 · @Björn Blankenhagen · amended Nov 10, 2026 after the first M0 spike run · amended Nov 11, 2026 for the 1.0 release and for the 1.1 scope
 
+**Changes in v1.21:** 3.1 is released for Linux and Windows on Dec 5, 2026: media inside archives (issues #194, #202 to #207, #215, #225; section 6, *Scanning archives*), with migrations 19 and 20, and network shares with standard ports, FTPS, S3, client certificates, access tokens and SFTP certificates (issues #195 to #200; section 6). Kerberos for SMB (#201) is not part of 3.1. The Windows files are a portable zip built on the Windows build VM.
+
 **Changes in v1.19:** 2.9.2 is released for Linux on Nov 23, 2026: a notice when a track has no decoder (issue #171, section 10, *Codecs at run time*); the choice of online lookups or files only before the first request (issue #165, section 7, *Privacy*); licence boundaries in `docs/PROVENANCE.md`, with the logo's terms and the FFmpeg-derived types in the notices (issue #164); TMDB's approved logo in About (issue #162). It also carries the groundwork for 3.0, writing to network shares, which the app does not use yet (issue #151, section 6, *Writing*).
 
 **Changes in v1.20:** 3.0 is released for Linux on Nov 23, 2026: the managed library's folder, its checks, moving it, and copies that outlive their originals, migration 17 (issue #150, section 6, *The managed library*; section 9, Settings → Library); the names of copies (issue #152, section 7, *Managed library names*); every ID stored and written into copies (issue #153, section 7, *What a copy carries*); Add to Library and Imports, migration 18 (issue #154, section 7, *Add to Library*; section 9); reviewing unsure matches and clashes (issue #155, section 7; section 9); automatic import of watched folders (issue #156, section 7); editing tags of existing files (issue #157, section 7, *Editing tags*; section 9).
@@ -86,6 +88,7 @@ Huehuecoyotl is a desktop player for Windows and Linux with local and network pl
 | 2.6 (Linux, released) | Music redesign: a top menu (Albums, Artists, Songs, Genres, Playlists), the Quality lens (Hi-Res, Lossless, Several versions, Saved), format ribbons, a letter rail, an Artists preview panel, a Songs list with a quality column, smart and own playlists, a new Now Playing with a waveform and the signal path as a chain, and a full-screen Now Playing (issues #78 to #83) |
 | 2.7 (Linux, released) | Matching again: Settings → Matching for every library, Fix match with the current match, links and a Movie ↔ TV show switch, match again and search for albums, songs, artists, books and authors, and artists and authors that follow their albums, songs and books (issues #92 to #110) |
 | 2.7.1 (Linux, released) | Settings with a tab bar (issue #117); the music library run matches artists too (issue #124) |
+| 3.1 (Linux and Windows, released) | Media inside ZIP, tar, RAR and 7z archives, split and encrypted, with archive passwords (#194, #202 to #207, #215, #225); network shares with standard ports, FTPS, S3, client certificates, tokens and SFTP certificates (#195 to #200) |
 | 3.0.1 (Linux, released) | The Back bar fades with the idle full-screen Now Playing view, and F11 works there again (#191) |
 | 3.0 (Linux, released) | The managed library: its folder (#150), names (#152), metadata (#153), Add to Library (#154), review (#155), automatic import (#156) and tag editing (#157) |
 | 2.9.2 (Linux, released) | A notice for missing codecs (#171), the choice of online lookups or files only (#165), licence notices and provenance (#162 to #164) |
@@ -852,6 +855,8 @@ Gates are the diamonds between milestones. Until v1.2 every gate had to pass on 
 **M5 status (Nov 12, 2026).** Paused: GitHub Actions has no minutes left, and the Windows build needs it (or a Windows build machine). The portable Windows package of 1.0 ran on a Windows PC without problems ([first-run checklist](testing/windows-first-run.md)). The Windows release workflow is ready in PR #31 but untested. Open: that PR, media keys (SMTC), signing, Windows SMB servers and integrated graphics.
 
 **2.5 (planned): audiobooks.** The specification (#64) first, then in this order: the audiobook library (#65), Open Library and MusicBrainz for books (#67), and the Audiobooks category and player (#66). 2.5 is released when all four are done. The Flatpak needs no new permission.
+
+**3.1 (Dec 5, 2026): released for Linux and Windows.** Media inside archives (#194, #202 to #207, #215, #225) and network shares (#195 to #200; Kerberos, #201, moved out). The library moves from schema 18 to 20. Windows gets a portable zip, built from the tag on the Windows build VM with its automated tests passing; the MSIX is not included.
 
 **3.0.1 (Nov 23, 2026): released for Linux.** The idle full-screen Now Playing view hides the Back bar, and F11 toggles that view again (#191). No migration: the library stays at schema 18.
 
