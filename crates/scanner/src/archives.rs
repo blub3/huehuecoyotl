@@ -281,4 +281,26 @@ mod tests {
             "a name that only repeats the file's is no folder"
         );
     }
+
+    /// Issue #212: a scene episode reads the same packed and unpacked.
+    #[test]
+    fn scene_episode_inside_an_archive() {
+        use crate::parse::{Kind, parse};
+        let dir = "TV-Shows/Show.S06E01.Episode.Title.German.DL.1080p.BluRay.x264-GRP";
+        let packed = parse(&parse_name(&format!(
+            "{dir}/grp-show.s06e01-1080p.rar//grp-show.s06e01-1080p.mkv"
+        )));
+        let plain = parse(&format!("{dir}/grp-show.s06e01-1080p.mkv"));
+        assert_eq!(packed, plain);
+        assert_eq!(
+            (
+                packed.kind,
+                packed.title.as_str(),
+                packed.season,
+                packed.episodes
+            ),
+            (Kind::Episode, "Show", Some(6), vec![1])
+        );
+        assert_eq!(packed.show_title.as_deref(), Some("Show"));
+    }
 }
