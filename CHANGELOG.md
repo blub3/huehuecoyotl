@@ -11,6 +11,7 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 - Play local MKV files in the native macOS app with libmpv, including files on mounted shares.
 - Resume videos, set watched status, and find unfinished videos on the macOS Continue Watching
   list using the same playback state rules as Linux.
+- Browse movie, show, and episode details on macOS, with posters, TMDB metadata, and a season picker.
 
 ## 3.1.0 – 2026-12-05 (Linux and Windows)
 

@@ -4,7 +4,7 @@ use std::path::Path;
 use std::ptr;
 use std::sync::Arc;
 
-use huehuecoyotl_core::{Core, Event, PlayerState};
+use huehuecoyotl_core::{Core, Detail, Event, PlayerState, Summary};
 use serde::{Deserialize, Serialize};
 
 type EventCallback = extern "C" fn(*mut c_void, *const u8, usize);
@@ -63,16 +63,24 @@ impl EventReceiver {
                 request_id,
                 total,
                 offset,
+                items: items.into_iter().map(Item::from).collect(),
+            },
+            Event::Detail { request_id, detail } => Message::Detail {
+                request_id,
+                detail: Box::new(VideoDetail::from(*detail)),
+            },
+            Event::Episodes {
+                request_id,
+                total,
+                offset,
+                items,
+            } => Message::Episodes {
+                request_id,
+                total,
+                offset,
                 items: items
                     .into_iter()
-                    .map(|item| Item {
-                        id: item.id,
-                        title: item.title,
-                        year: item.year,
-                        on_disk: item.on_disk,
-                        watched: item.watched,
-                        unwatched: item.unwatched,
-                    })
+                    .map(|episode| episode.item.into())
                     .collect(),
             },
             Event::Playback { request_id, ticket } => Message::Playback {
@@ -105,6 +113,18 @@ impl EventReceiver {
             },
             Event::LibraryChanged { .. } => Message::Changed,
             Event::ItemChanged { .. } => Message::WatchStateChanged,
+            Event::KeyStatus {
+                request_id,
+                has_key,
+                from_env,
+                message,
+                ..
+            } => Message::KeyStatus {
+                request_id,
+                has_key,
+                from_env,
+                message,
+            },
             Event::Error {
                 request_id,
                 message,
@@ -132,6 +152,16 @@ enum Message {
         offset: u32,
         items: Vec<Item>,
     },
+    Detail {
+        request_id: u64,
+        detail: Box<VideoDetail>,
+    },
+    Episodes {
+        request_id: u64,
+        total: u32,
+        offset: u32,
+        items: Vec<Item>,
+    },
     Playback {
         request_id: u64,
         path: Option<String>,
@@ -149,6 +179,12 @@ enum Message {
     },
     Changed,
     WatchStateChanged,
+    KeyStatus {
+        request_id: u64,
+        has_key: bool,
+        from_env: bool,
+        message: String,
+    },
     Error {
         request_id: u64,
         message: String,
@@ -168,11 +204,84 @@ struct Source {
 #[derive(Serialize)]
 struct Item {
     id: i64,
+    kind: String,
     title: String,
     year: Option<i64>,
+    season_no: Option<i64>,
+    episode_no: Option<i64>,
+    poster: String,
+    overview: String,
+    runtime_min: Option<u32>,
+    progress: f32,
     on_disk: bool,
     watched: bool,
     unwatched: i64,
+}
+
+impl From<Summary> for Item {
+    fn from(item: Summary) -> Self {
+        Self {
+            id: item.id,
+            kind: item.kind,
+            title: item.title,
+            year: item.year,
+            season_no: item.season_no,
+            episode_no: item.episode_no,
+            poster: item.poster,
+            overview: item.overview,
+            runtime_min: item.runtime_min,
+            progress: item.progress,
+            on_disk: item.on_disk,
+            watched: item.watched,
+            unwatched: item.unwatched,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct VideoDetail {
+    item: Item,
+    original_title: String,
+    rating: Option<f64>,
+    runtime_min: Option<i64>,
+    genres: Vec<String>,
+    cast: Vec<String>,
+    poster: String,
+    parent_title: String,
+    seasons: Vec<Item>,
+    next_up: Option<Item>,
+}
+
+impl From<Detail> for VideoDetail {
+    fn from(detail: Detail) -> Self {
+        let metadata: serde_json::Value =
+            serde_json::from_str(&detail.meta_json).unwrap_or_default();
+        let names = |key: &str| {
+            metadata[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|value| value.as_str().map(str::to_owned))
+                .collect()
+        };
+        let seasons = if detail.item.kind == "show" {
+            detail.children.into_iter().map(Item::from).collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            item: detail.item.into(),
+            original_title: detail.original_title,
+            rating: detail.rating,
+            runtime_min: detail.runtime_min,
+            genres: names("genres"),
+            cast: names("cast"),
+            poster: detail.poster_full,
+            parent_title: detail.parent_title,
+            seasons,
+            next_up: detail.next_up.map(Item::from),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -205,6 +314,26 @@ enum Request {
         id: u64,
         kind: BrowseKind,
         offset: u32,
+    },
+    Detail {
+        id: u64,
+        item_id: i64,
+    },
+    Episodes {
+        id: u64,
+        season_id: i64,
+        offset: u32,
+        limit: u32,
+    },
+    KeyStatus {
+        id: u64,
+    },
+    SetTmdbKey {
+        id: u64,
+        key: String,
+    },
+    ClearTmdbKey {
+        id: u64,
     },
     Play {
         id: u64,
@@ -261,6 +390,16 @@ impl Request {
                 };
                 core.browse_items(id, kind, 0, "title", "", offset, 100);
             }
+            Self::Detail { id, item_id } => core.item_detail(id, item_id),
+            Self::Episodes {
+                id,
+                season_id,
+                offset,
+                limit,
+            } => core.season_episodes(id, season_id, offset, limit),
+            Self::KeyStatus { id } => core.key_status(id),
+            Self::SetTmdbKey { id, key } => core.set_tmdb_key(id, &key),
+            Self::ClearTmdbKey { id } => core.clear_tmdb_key(id),
             Self::Play { id, item_id } => {
                 let _ = core.flush_catalog();
                 core.open_item(id, item_id);
@@ -436,7 +575,7 @@ mod tests {
     }
 
     #[test]
-    fn scans_linux_catalog_and_restores_playback_state() {
+    fn browses_linux_catalog_details_and_restores_playback_state() {
         // This is the only test in the process. Set this before starting core threads.
         unsafe { std::env::set_var("COYOTL_DISABLE_KEYSTORE", "1") };
         let fixture = tempfile::tempdir().unwrap();
@@ -448,6 +587,18 @@ mod tests {
         fs::write(&movie, b"synthetic movie").unwrap();
         fs::write(
             episodes.join("Northern Lights S01E01.mp4"),
+            b"synthetic episode",
+        )
+        .unwrap();
+        fs::write(
+            episodes.join("Northern Lights S01E02.mp4"),
+            b"synthetic episode",
+        )
+        .unwrap();
+        let season_two = root.join("Northern Lights/Season 2");
+        fs::create_dir_all(&season_two).unwrap();
+        fs::write(
+            season_two.join("Northern Lights S02E01.mp4"),
             b"synthetic episode",
         )
         .unwrap();
@@ -469,12 +620,51 @@ mod tests {
         assert_eq!(show_page["total"], 1);
         assert_eq!(show_page["items"][0]["title"], "Northern Lights");
 
+        let movie_id = movie_page["items"][0]["id"].clone();
+        library.send(json!({"type": "detail", "id": 20, "item_id": movie_id}));
+        let movie_detail = library.event(|event| event["request_id"] == 20);
+        assert_eq!(movie_detail["detail"]["item"]["kind"], "movie");
+        assert_eq!(movie_detail["detail"]["item"]["year"], 2021);
+
         library.send(json!({
-            "type": "play", "id": 4, "item_id": movie_page["items"][0]["id"]
+            "type": "detail", "id": 21, "item_id": show_page["items"][0]["id"]
+        }));
+        let show_detail = library.event(|event| event["request_id"] == 21);
+        let seasons = show_detail["detail"]["seasons"].as_array().unwrap();
+        assert_eq!(seasons.len(), 2);
+        assert_eq!(seasons[0]["season_no"], 1);
+        assert_eq!(seasons[1]["season_no"], 2);
+        assert_eq!(show_detail["detail"]["next_up"]["episode_no"], 1);
+        library.send(json!({
+            "type": "episodes", "id": 22, "season_id": seasons[0]["id"], "offset": 1, "limit": 1
+        }));
+        let episodes = library.event(|event| event["request_id"] == 22);
+        assert_eq!(episodes["total"], 2);
+        assert_eq!(episodes["offset"], 1);
+        assert_eq!(episodes["items"][0]["episode_no"], 2);
+        library.send(json!({
+            "type": "detail", "id": 23, "item_id": episodes["items"][0]["id"]
+        }));
+        let episode = library.event(|event| event["request_id"] == 23);
+        assert_eq!(episode["detail"]["item"]["kind"], "episode");
+        assert_eq!(episode["detail"]["parent_title"], "Northern Lights");
+
+        let metadata = VideoDetail::from(Detail {
+            meta_json: json!({"genres": ["Drama"], "cast": ["An Example"]}).to_string(),
+            poster_full: "/catalog/poster.jpg".into(),
+            runtime_min: Some(95),
+            ..Default::default()
+        });
+        assert_eq!(metadata.genres, ["Drama"]);
+        assert_eq!(metadata.cast, ["An Example"]);
+        assert_eq!(metadata.poster, "/catalog/poster.jpg");
+        assert_eq!(metadata.runtime_min, Some(95));
+
+        library.send(json!({
+            "type": "play", "id": 4, "item_id": movie_id
         }));
         let ticket = library.event(|event| event["request_id"] == 4);
         assert_eq!(ticket["path"], movie.to_str().unwrap());
-        let movie_id = movie_page["items"][0]["id"].clone();
         let playback_id = ticket["ticket"].clone();
         library.send(json!({
             "type": "progress", "ticket": playback_id, "position_ms": 29_000,

@@ -11,6 +11,17 @@ final class MediaLibrary: ObservableObject {
     @Published private(set) var sources: [LibrarySource] = []
     @Published private(set) var items: [LibraryItem] = []
     @Published private(set) var recent: [RecentVideo] = []
+    @Published private(set) var detail: VideoDetail?
+    @Published private(set) var detailError: String?
+    @Published private(set) var episodes: [LibraryItem] = []
+    @Published private(set) var episodeTotal = 0
+    @Published private(set) var episodeOffset = 0
+    @Published private(set) var isLoadingEpisodes = false
+    @Published private(set) var episodeError: String?
+    @Published private(set) var hasMetadataKey: Bool?
+    @Published private(set) var metadataKeyFromEnvironment = false
+    @Published private(set) var isSavingMetadataKey = false
+    @Published private(set) var metadataMessage: String?
     @Published private(set) var total = 0
     @Published private(set) var offset = 0
     @Published private(set) var isLoadingPage = false
@@ -45,9 +56,17 @@ final class MediaLibrary: ObservableObject {
     private var pageRequest: UInt64?
     private var playbackRequest: PlaybackRequest?
     private var recentRequest: UInt64?
+    private var detailID: Int64?
+    private var detailRequest: UInt64?
+    private var needsDetailRefresh = false
+    private var seasonID: Int64?
+    private var episodeRequest: UInt64?
+    private var needsEpisodeRefresh = false
+    private var metadataRequest: UInt64?
     private var sourceChange: SourceChange?
     private var collection: Collection = .movie
     private var needsPageRefresh = false
+    let episodePageSize = 40
 
     private let bookmarkKey = "MediaLibraryBookmarks"
     private let fileBookmarkKey = "PlaybackFileBookmarks"
@@ -76,6 +95,7 @@ final class MediaLibrary: ObservableObject {
         refreshSources()
         requestPage(at: 0)
         refreshRecent()
+        bridge.submit(LibraryRequest(type: .keyStatus, id: nextID()))
 
         eventsTask = Task { [weak self, weak session] in
             let decoder = JSONDecoder()
@@ -113,6 +133,50 @@ final class MediaLibrary: ObservableObject {
         needsPageRefresh = false
         isLoadingPage = true
         bridge.submit(LibraryRequest(type: .browse, id: id, kind: collection.rawValue, offset: offset))
+    }
+
+    func showDetails(_ itemID: Int64?) {
+        guard detailID != itemID else { return }
+        detailID = itemID
+        detailRequest = nil
+        needsDetailRefresh = false
+        detail = nil
+        detailError = nil
+        selectSeason(nil)
+        refreshDetail()
+    }
+
+    func selectSeason(_ id: Int64?) {
+        guard seasonID != id else { return }
+        if let id, detail?.seasons.contains(where: { $0.id == id }) != true { return }
+        seasonID = id
+        episodes = []
+        episodeTotal = 0
+        episodeOffset = 0
+        isLoadingEpisodes = false
+        episodeRequest = nil
+        episodeError = nil
+        requestEpisodes(at: 0)
+    }
+
+    func requestEpisodes(at offset: Int) {
+        guard let bridge, let seasonID else { return }
+        let id = nextID()
+        episodeRequest = id
+        needsEpisodeRefresh = false
+        episodeError = nil
+        isLoadingEpisodes = true
+        bridge.submit(LibraryRequest(type: .episodes, id: id, seasonId: seasonID,
+                                     offset: offset, limit: episodePageSize))
+    }
+
+    func updateMetadataKey(_ key: String?) {
+        guard let bridge, !isSavingMetadataKey else { return }
+        let id = nextID()
+        metadataRequest = id
+        isSavingMetadataKey = true
+        metadataMessage = nil
+        bridge.submit(LibraryRequest(type: key == nil ? .clearTmdbKey : .setTmdbKey, id: id, key: key))
     }
 
     func addFolder(_ url: URL, replacingRoot: String? = nil) {
@@ -235,6 +299,32 @@ final class MediaLibrary: ObservableObject {
             if needsPageRefresh {
                 requestPage(at: offset)
             }
+        case .detail:
+            guard let id = event.requestId, id == detailRequest, let detail = event.detail else { return }
+            detailRequest = nil
+            self.detail = detail
+            if needsDetailRefresh { refreshDetail() }
+        case .episodes:
+            guard let id = event.requestId, id == episodeRequest, let items = event.items,
+                  let total = event.total, let offset = event.offset else { return }
+            episodeRequest = nil
+            if offset > 0, items.isEmpty {
+                requestEpisodes(at: max(0, offset - episodePageSize))
+                return
+            }
+            episodes = items
+            episodeTotal = total
+            episodeOffset = offset
+            isLoadingEpisodes = false
+            if needsEpisodeRefresh { requestEpisodes(at: offset) }
+        case .keyStatus:
+            hasMetadataKey = event.hasKey
+            metadataKeyFromEnvironment = event.fromEnv ?? false
+            if event.requestId == metadataRequest {
+                metadataRequest = nil
+                isSavingMetadataKey = false
+                metadataMessage = event.message?.isEmpty == false ? event.message : nil
+            }
         case .playback:
             guard let ticket = event.ticket else { return }
             guard let request = playbackRequest, request.id == event.requestId else {
@@ -268,15 +358,27 @@ final class MediaLibrary: ObservableObject {
             }
         case .changed:
             refreshSources()
-            refreshPage()
-            refreshRecent()
+            refreshItems()
         case .watchStateChanged:
-            refreshPage()
-            refreshRecent()
+            refreshItems()
         case .error:
             guard let id = event.requestId else { return }
             if let change = sourceChange, change.requestID == id {
                 finishSourceChange(change, succeeded: false)
+            } else if detailRequest == id {
+                detailRequest = nil
+                detailError = event.message
+                return
+            } else if episodeRequest == id {
+                episodeRequest = nil
+                isLoadingEpisodes = false
+                episodeError = event.message
+                return
+            } else if metadataRequest == id {
+                metadataRequest = nil
+                isSavingMetadataKey = false
+                metadataMessage = event.message
+                return
             } else if pageRequest == id {
                 isLoadingPage = false
             } else if let request = playbackRequest, request.id == id {
@@ -316,6 +418,30 @@ final class MediaLibrary: ObservableObject {
         } else {
             needsPageRefresh = true
         }
+    }
+
+    private func refreshItems() {
+        refreshPage()
+        refreshRecent()
+        refreshDetail()
+        if isLoadingEpisodes {
+            needsEpisodeRefresh = true
+        } else {
+            requestEpisodes(at: episodeOffset)
+        }
+    }
+
+    private func refreshDetail() {
+        guard let bridge, let detailID else { return }
+        if detailRequest != nil {
+            needsDetailRefresh = true
+            return
+        }
+        let id = nextID()
+        detailRequest = id
+        detailError = nil
+        needsDetailRefresh = false
+        bridge.submit(LibraryRequest(type: .detail, id: id, itemId: detailID))
     }
 
     private func finishSourceChange(_ change: SourceChange, succeeded: Bool) {

@@ -20,6 +20,10 @@
 		A0010000000000000000000C /* MKVView.m in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000011 /* MKVView.m */; };
 		A0010000000000000000000D /* MKVPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000013 /* MKVPlayer.swift */; };
 		A0010000000000000000000E /* MacPlaybackSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000014 /* MacPlaybackSession.swift */; };
+		A0010000000000000000000F /* LibraryArtwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000016 /* LibraryArtwork.swift */; };
+		A00100000000000000000010 /* LibraryDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000017 /* LibraryDetailView.swift */; };
+		A00100000000000000000011 /* LibrarySettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000018 /* LibrarySettings.swift */; };
+		A00100000000000000000012 /* tmdb-blue-short.png in Resources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000019 /* tmdb-blue-short.png */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -56,6 +60,10 @@
 		A00200000000000000000013 /* MKVPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MKVPlayer.swift; sourceTree = "<group>"; };
 		A00200000000000000000014 /* MacPlaybackSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPlaybackSession.swift; sourceTree = "<group>"; };
 		A00200000000000000000015 /* build-mpv.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "build-mpv.sh"; sourceTree = "<group>"; };
+		A00200000000000000000016 /* LibraryArtwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryArtwork.swift; sourceTree = "<group>"; };
+		A00200000000000000000017 /* LibraryDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryDetailView.swift; sourceTree = "<group>"; };
+		A00200000000000000000018 /* LibrarySettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySettings.swift; sourceTree = "<group>"; };
+		A00200000000000000000019 /* tmdb-blue-short.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "tmdb-blue-short.png"; path = "../assets/tmdb/tmdb-blue-short.png"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -107,6 +115,7 @@
 				A00200000000000000000007 /* LICENSE */,
 				A00200000000000000000008 /* NOTICE */,
 				A00200000000000000000009 /* Logo licence */,
+				A00200000000000000000019 /* tmdb-blue-short.png */,
 			);
 			name = Licences;
 			sourceTree = "<group>";
@@ -118,6 +127,9 @@
 				A0020000000000000000000D /* MediaLibrary.swift */,
 				A0020000000000000000000E /* LibraryWindow.swift */,
 				A0020000000000000000000F /* AppleCore.h */,
+				A00200000000000000000016 /* LibraryArtwork.swift */,
+				A00200000000000000000017 /* LibraryDetailView.swift */,
+				A00200000000000000000018 /* LibrarySettings.swift */,
 			);
 			path = Library;
 			sourceTree = "<group>";
@@ -187,6 +199,7 @@
 				A00100000000000000000004 /* AppIcon.icns in Resources */,
 				A00100000000000000000005 /* LICENSE in Resources */,
 				A00100000000000000000006 /* NOTICE in Resources */,
+				A00100000000000000000012 /* tmdb-blue-short.png in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -236,6 +249,9 @@
 				A0010000000000000000000C /* MKVView.m in Sources */,
 				A0010000000000000000000D /* MKVPlayer.swift in Sources */,
 				A0010000000000000000000E /* MacPlaybackSession.swift in Sources */,
+				A0010000000000000000000F /* LibraryArtwork.swift in Sources */,
+				A00100000000000000000010 /* LibraryDetailView.swift in Sources */,
+				A00100000000000000000011 /* LibrarySettings.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

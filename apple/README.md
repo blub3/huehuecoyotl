@@ -15,6 +15,12 @@ the same Rust core and SQLite catalog to scan movie and show folders. Under
 show from the corresponding library view to play a local file supported by AVKit or libmpv.
 The app remembers read-only access to the folders you choose.
 
+Select a movie or show to open its details. Shows open on the season containing
+the next episode. Use the season picker to browse other seasons, and select an
+episode to see its details or play it. To download posters, episode stills, and
+metadata, add a TMDB API key in **Huehuecoyotl → Settings**. Titles and episode
+numbers come from the filenames until online metadata is available.
+
 **Continue Watching** on Home lists unfinished videos. Choose a title to resume,
 or use its context menu to start over or mark it watched. Movies and shows also
 have a watched toggle. Like Linux, the app remembers video positions from 30
@@ -49,7 +55,7 @@ The development bundle and build products live under the repository’s ignored 
 
 Try an H.264/AAC MP4 or an MP3 first. Container and codec support follows the OS and
 hardware. The first library views list movies and shows from local folders, drives,
-and network shares mounted in Finder. Metadata controls, archive
+and network shares mounted in Finder. Manual metadata matching, archive
 playback, and direct network-share protocols are future work.
 
 ## Code and tests

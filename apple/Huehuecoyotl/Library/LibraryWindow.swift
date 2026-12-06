@@ -12,6 +12,9 @@ struct LibraryWindow: View {
     @State private var showsFolderPicker = false
     @State private var replacingRoot: String?
     @State private var pendingRemoval: LibrarySource?
+    @State private var selectedTitle: LibraryItem?
+    @State private var selectedEpisode: LibraryItem?
+    @State private var preferredSeason: Int64?
 
     private enum Destination: Hashable {
         case home, movies, shows, sources
@@ -34,12 +37,29 @@ struct LibraryWindow: View {
                 home
             } else if selection == .sources {
                 sources
+            } else if let item = selectedEpisode ?? selectedTitle {
+                LibraryDetailView(library: library, item: item, preferredSeason: $preferredSeason,
+                                  play: { library.play(itemID: $0, session: session) },
+                                  showEpisode: { showEpisode($0) })
+                    .id(item.id)
+                    .toolbar {
+                        Button {
+                            backFromDetails()
+                        } label: {
+                            Label("Back", systemImage: "chevron.left")
+                        }
+                        .help("Back")
+                    }
             } else {
                 collection
             }
         }
         .onChange(of: selection) { section in
             library.cancelPendingPlayback()
+            selectedTitle = nil
+            selectedEpisode = nil
+            preferredSeason = nil
+            library.showDetails(nil)
             switch section {
             case .movies: library.select(.movie)
             case .shows: library.select(.show)
@@ -206,32 +226,37 @@ struct LibraryWindow: View {
             } else {
                 VStack(spacing: 0) {
                     List(library.items) { item in
-                        let watched = selection == .shows ? item.unwatched == 0 : item.watched
                         Button {
-                            library.play(itemID: item.id, session: session)
+                            showTitle(item)
                         } label: {
-                            HStack {
-                                Label(item.title, systemImage: selection == .shows ? "tv" : "film")
-                                Spacer()
-                                if let year = item.year {
-                                    Text(verbatim: String(year))
-                                        .foregroundStyle(.secondary)
+                            HStack(spacing: 12) {
+                                LibraryArtwork(path: item.poster, symbol: item.kind == .show ? "tv" : "film",
+                                               width: 42, height: 63)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(item.title).font(.headline)
+                                    if let year = item.year {
+                                        Text(verbatim: String(year)).foregroundStyle(.secondary)
+                                    }
                                 }
-                                if watched {
+                                Spacer()
+                                if item.isWatched {
                                     Label("Watched", systemImage: "checkmark.circle.fill")
                                         .foregroundStyle(.secondary)
                                 }
-                                Image(systemName: "play.fill")
+                                Image(systemName: "chevron.right")
+                                    .foregroundStyle(.secondary)
                                     .accessibilityHidden(true)
                             }
                             .contentShape(Rectangle())
                             .padding(.vertical, 4)
                         }
                         .buttonStyle(.plain)
-                        .disabled(!item.onDisk)
                         .contextMenu {
-                            Button(watched ? "Mark as Unwatched" : "Mark as Watched") {
-                                library.setWatched(!watched, itemID: item.id)
+                            if item.onDisk {
+                                Button("Play") { library.play(itemID: item.id, session: session) }
+                                Button(item.isWatched ? "Mark as Unwatched" : "Mark as Watched") {
+                                    library.setWatched(!item.isWatched, itemID: item.id)
+                                }
                             }
                         }
                     }
@@ -259,5 +284,27 @@ struct LibraryWindow: View {
     private func chooseFolder(replacing root: String? = nil) {
         replacingRoot = root
         showsFolderPicker = true
+    }
+
+    private func showTitle(_ item: LibraryItem) {
+        selectedTitle = item
+        preferredSeason = nil
+        library.showDetails(item.id)
+    }
+
+    private func showEpisode(_ item: LibraryItem) {
+        selectedEpisode = item
+        library.showDetails(item.id)
+    }
+
+    private func backFromDetails() {
+        if selectedEpisode != nil {
+            selectedEpisode = nil
+            library.showDetails(selectedTitle?.id)
+        } else {
+            selectedTitle = nil
+            preferredSeason = nil
+            library.showDetails(nil)
+        }
     }
 }

@@ -10,12 +10,49 @@ struct LibrarySource: Decodable, Identifiable {
 }
 
 struct LibraryItem: Decodable, Identifiable {
+    enum Kind: String, Decodable {
+        case movie, show, season, episode, video
+    }
+
     let id: Int64
+    let kind: Kind
     let title: String
     let year: Int?
+    let seasonNo: Int?
+    let episodeNo: Int?
+    let poster: String
+    let overview: String
+    let runtimeMin: Int?
+    let progress: Double
     let onDisk: Bool
     let watched: Bool
     let unwatched: Int
+
+    var isWatched: Bool {
+        switch kind {
+        case .show, .season: return onDisk && unwatched == 0
+        case .movie, .episode, .video: return watched
+        }
+    }
+
+    var seasonTitle: String {
+        if seasonNo == 0 { return String(localized: "Specials") }
+        if !title.isEmpty { return title }
+        return seasonNo.map { String(localized: "Season \($0)") } ?? String(localized: "Season")
+    }
+}
+
+struct VideoDetail: Decodable {
+    let item: LibraryItem
+    let originalTitle: String
+    let rating: Double?
+    let runtimeMin: Int?
+    let genres: [String]
+    let cast: [String]
+    let poster: String
+    let parentTitle: String
+    let seasons: [LibraryItem]
+    let nextUp: LibraryItem?
 }
 
 struct RecentVideo: Decodable, Identifiable {
@@ -28,15 +65,17 @@ struct RecentVideo: Decodable, Identifiable {
 
 struct LibraryEvent: Decodable {
     enum Kind: String, Decodable {
-        case sources, page, playback, scan, changed, error
+        case sources, page, detail, episodes, playback, scan, changed, error
         case continueWatching = "continue_watching"
         case watchStateChanged = "watch_state_changed"
+        case keyStatus = "key_status"
     }
 
     let type: Kind
     let requestId: UInt64?
     let sources: [LibrarySource]?
     let items: [LibraryItem]?
+    let detail: VideoDetail?
     let recent: [RecentVideo]?
     let total: Int?
     let offset: Int?
@@ -45,18 +84,23 @@ struct LibraryEvent: Decodable {
     let resumeMs: UInt64?
     let sourceId: Int64?
     let running: Bool?
+    let hasKey: Bool?
+    let fromEnv: Bool?
     let message: String?
 }
 
 struct LibraryRequest: Encodable {
     enum Kind: String, Encodable {
-        case sources, browse, play, rescan, progress
+        case sources, browse, detail, episodes, play, rescan, progress
         case addFolder = "add_folder"
         case removeFolder = "remove_folder"
         case openPath = "open_path"
         case continueWatching = "continue_watching"
         case setWatched = "set_watched"
         case releaseTicket = "release_ticket"
+        case keyStatus = "key_status"
+        case setTmdbKey = "set_tmdb_key"
+        case clearTmdbKey = "clear_tmdb_key"
     }
 
     enum ProgressState: String, Encodable {
@@ -68,8 +112,11 @@ struct LibraryRequest: Encodable {
     var path: String?
     var sourceId: Int64?
     var itemId: Int64?
+    var seasonId: Int64?
     var kind: String?
     var offset: Int?
+    var limit: Int?
+    var key: String?
     var watched: Bool?
     var ticket: UInt64?
     var positionMs: UInt64?

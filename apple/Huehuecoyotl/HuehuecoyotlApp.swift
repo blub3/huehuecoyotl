@@ -55,6 +55,11 @@ struct HuehuecoyotlApp: App {
                     .keyboardShortcut("l")
             }
         }
+
+        Settings {
+            LibrarySettings(library: appDelegate.library)
+                .task { appDelegate.library.start(session: session) }
+        }
     }
 
     private func openFile(_ url: URL) {
