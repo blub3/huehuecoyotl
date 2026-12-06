@@ -5,21 +5,46 @@ NS_ASSUME_NONNULL_BEGIN
 typedef void (^CoyotlMKVUpdate)(BOOL ready, BOOL paused, BOOL ended, double position, double duration,
                                double volume, NSString *_Nullable error);
 
+@interface CoyotlMediaTrack : NSObject
+@property (nonatomic, readonly) int64_t trackID;
+@property (nonatomic, readonly) NSString *title;
+@property (nonatomic, readonly) NSString *language;
+@property (nonatomic, readonly) NSString *codec;
+@property (nonatomic, readonly) int64_t channels;
+@property (nonatomic, readonly) BOOL isSubtitle;
+@property (nonatomic, readonly) BOOL isExternal;
+@property (nonatomic, readonly) BOOL isForced;
+@property (nonatomic, readonly) BOOL isSelected;
+@end
+
+@interface CoyotlSubtitleFile : NSObject
+@property (nonatomic, readonly) NSString *path;
+@property (nonatomic, readonly) NSString *language;
+@property (nonatomic, readonly) BOOL forced;
+- (instancetype)initWithPath:(NSString *)path language:(NSString *)language forced:(BOOL)forced;
+@end
+
 @interface CoyotlMKVView : NSView
 
 @property (nonatomic, readonly) NSUInteger renderedFrames;
+@property (nonatomic, copy) NSArray<NSString *> *audioLanguages;
+@property (nonatomic, copy) NSArray<NSString *> *subtitleLanguages;
+@property (nonatomic) BOOL subtitlesOff;
+@property (nonatomic) BOOL startsPaused;
+@property (nonatomic, copy, nullable) void (^tracksChanged)(NSArray<CoyotlMediaTrack *> *tracks);
 
 - (instancetype)initWithURL:(NSURL *)url
         startAtMilliseconds:(uint64_t)start
-                  subtitles:(NSArray<NSString *> *)subtitles
+                  subtitles:(NSArray<CoyotlSubtitleFile *> *)subtitles
                    lifetime:(nullable id)lifetime
                      update:(CoyotlMKVUpdate)update;
 - (void)togglePlayback;
 - (void)seekTo:(double)seconds;
 - (void)skipBy:(double)seconds;
 - (void)changeVolume:(double)volume;
-- (void)cycleAudio;
-- (void)cycleSubtitles;
+- (void)selectAudioTrack:(int64_t)trackID;
+- (void)selectSubtitleTrack:(int64_t)trackID;
+- (void)addSubtitleFile:(NSURL *)url completion:(void (^)(NSString *_Nullable error))completion;
 - (void)stop;
 
 @end

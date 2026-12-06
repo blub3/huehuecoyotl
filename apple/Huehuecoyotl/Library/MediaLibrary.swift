@@ -521,10 +521,13 @@ final class MediaLibrary: ObservableObject {
                 return
             }
             playbackRequest = nil
+            let tracks = PlaybackTracks(subtitles: event.subtitles ?? [], audioLanguages: event.audioLanguages ?? [],
+                                        subtitleLanguages: event.subtitleLanguages ?? [],
+                                        preferences: event.trackPreferences ?? TrackPreferences())
             if let stream = event.streamUrl, let bridge,
                let source = MediaSource(catalogStream: stream, title: event.title ?? "") {
                 session.open(source, startAt: request.startOver ? 0 : (event.resumeMs ?? 0),
-                             tracking: .init(ticket: ticket, library: bridge), subtitles: event.subtitles ?? [],
+                             tracking: .init(ticket: ticket, library: bridge), tracks: tracks,
                              recordProgress: event.tracked == true)
                 return
             }
@@ -541,7 +544,7 @@ final class MediaLibrary: ObservableObject {
                 return
             }
             session.open(source, startAt: request.startOver ? 0 : (event.resumeMs ?? 0),
-                         tracking: .init(ticket: ticket, library: bridge), access: request.access)
+                         tracking: .init(ticket: ticket, library: bridge), access: request.access, tracks: tracks)
         case .continueWatching:
             guard let id = event.requestId, id == recentRequest, let items = event.recent else { return }
             recent = items

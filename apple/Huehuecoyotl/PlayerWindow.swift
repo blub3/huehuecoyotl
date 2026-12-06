@@ -1,16 +1,24 @@
 import AVKit
 import HuehuecoyotlPlayback
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct PlayerWindow: View {
     @ObservedObject var session: MacPlaybackSession
     let openFile: () -> Void
     let openURL: () -> Void
+    @State private var showsSubtitlePicker = false
+    @State private var subtitleTarget: UUID?
+    @State private var subtitleImportError: String?
+
+    private static let subtitleTypes = ["srt", "ass", "ssa", "vtt", "sub", "idx", "sup"].compactMap {
+        UTType(filenameExtension: $0, conformingTo: .data)
+    }
 
     var body: some View {
         Group {
             if let mkv = session.mkv {
-                MKVPlayer(playback: mkv).id(mkv.id)
+                MKVPlayer(playback: mkv, openSubtitle: { openSubtitle() }).id(mkv.id)
             } else {
                 switch session.native.state {
                 case .idle:
@@ -40,6 +48,13 @@ struct PlayerWindow: View {
                 Button(action: openURL) {
                     Label("Open URL…", systemImage: "link")
                 }
+                if session.canAttachSubtitleToNativeVideo {
+                    Button {
+                        openSubtitle()
+                    } label: {
+                        Label("Add Subtitle File…", systemImage: "captions.bubble")
+                    }
+                }
                 Button {
                     session.close()
                 } label: {
@@ -47,6 +62,26 @@ struct PlayerWindow: View {
                 }
             }
         }
+        .fileImporter(isPresented: $showsSubtitlePicker, allowedContentTypes: Self.subtitleTypes) { result in
+            guard subtitleTarget == session.mediaID else { return }
+            switch result {
+            case .success(let url): session.addSubtitle(url)
+            case .failure(let error): subtitleImportError = error.localizedDescription
+            }
+        }
+        .alert("Couldn’t open the subtitle file", isPresented: Binding(
+            get: { subtitleImportError != nil },
+            set: { if !$0 { subtitleImportError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(subtitleImportError ?? "")
+        }
+    }
+
+    private func openSubtitle() {
+        subtitleTarget = session.mediaID
+        showsSubtitlePicker = true
     }
 
     private var welcome: some View {

@@ -6,8 +6,13 @@ volume, fullscreen video, and audio and subtitle selection when tracks are avail
 
 Local MKV files, including files on Finder-mounted shares, use libmpv and FFmpeg.
 This follows the Linux player’s renderer and keeps playback in the same Mac window.
-The MKV controls support pause, seek, ten-second jumps, volume, track cycling,
-and fullscreen.
+The libmpv controls support pause, seek, ten-second jumps, volume, and fullscreen.
+Open **Audio Tracks** or **Subtitles** to choose a track by language and title,
+or choose **Off** to hide subtitles. The player lists matching subtitle files
+next to the video when it can read the folder. Choose **Add Subtitle File…** to
+open a separate subtitle file for the current video. For videos playing in
+AVKit, this action opens the video in libmpv at its current position. The
+library remembers libmpv audio and subtitle languages and the **Off** setting.
 
 Linux is the reference for macOS feature and playback behavior. The Mac app uses
 the same Rust core and SQLite catalog to scan movie and show folders. Under

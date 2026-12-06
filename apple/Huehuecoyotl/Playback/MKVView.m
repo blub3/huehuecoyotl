@@ -10,6 +10,63 @@
 
 extern int coyotl_stream_open(void *context, char *uri, mpv_stream_cb_info *info);
 
+typedef NS_ENUM(uint64_t, CoyotlCommand) {
+    CoyotlLoad = 1,
+    CoyotlAddSidecar,
+    CoyotlAddSubtitleFile,
+};
+
+@interface CoyotlMediaTrack ()
+@property (nonatomic, readwrite) int64_t trackID;
+@property (nonatomic, readwrite) NSString *title;
+@property (nonatomic, readwrite) NSString *language;
+@property (nonatomic, readwrite) NSString *codec;
+@property (nonatomic, readwrite) int64_t channels;
+@property (nonatomic, readwrite) BOOL isSubtitle;
+@property (nonatomic, readwrite) BOOL isExternal;
+@property (nonatomic, readwrite) BOOL isForced;
+@property (nonatomic, readwrite) BOOL isSelected;
+@end
+
+@implementation CoyotlMediaTrack
+@end
+
+@implementation CoyotlSubtitleFile
+- (instancetype)initWithPath:(NSString *)path language:(NSString *)language forced:(BOOL)forced {
+    self = [super init];
+    if (self) {
+        _path = [path copy];
+        _language = [language copy];
+        _forced = forced;
+    }
+    return self;
+}
+@end
+
+static const mpv_node *trackField(const mpv_node *track, const char *key) {
+    if (track->format != MPV_FORMAT_NODE_MAP) return NULL;
+    const mpv_node_list *fields = track->u.list;
+    for (int i = 0; i < fields->num; ++i) {
+        if (strcmp(fields->keys[i], key) == 0) return &fields->values[i];
+    }
+    return NULL;
+}
+
+static NSString *trackString(const mpv_node *track, const char *key) {
+    const mpv_node *field = trackField(track, key);
+    return field && field->format == MPV_FORMAT_STRING ? (@(field->u.string) ?: @"") : @"";
+}
+
+static int64_t trackNumber(const mpv_node *track, const char *key) {
+    const mpv_node *field = trackField(track, key);
+    return field && field->format == MPV_FORMAT_INT64 ? field->u.int64 : 0;
+}
+
+static BOOL trackFlag(const mpv_node *track, const char *key) {
+    const mpv_node *field = trackField(track, key);
+    return field && field->format == MPV_FORMAT_FLAG && field->u.flag != 0;
+}
+
 // Keep libmpv's OpenGL integration in this file. It uses the same render API
 // and render-before-load ordering as the Linux player.
 #pragma clang diagnostic push
@@ -54,7 +111,12 @@ static void *getGLSymbol(void *context, const char *name) {
 
 @implementation CoyotlMKVView {
     NSURL *_url;
-    NSArray<NSString *> *_subtitles;
+    NSArray<CoyotlSubtitleFile *> *_subtitles;
+    NSMutableArray<NSURL *> *_scopedSubtitles;
+    NSURL *_pendingSubtitleScope;
+    void (^_subtitleCompletion)(NSString *_Nullable);
+    NSUInteger _pendingSidecars;
+    BOOL _subtitleChosenByUser;
     id _lifetime;
     CoyotlMKVUpdate _update;
     CoyotlGLView *_video;
@@ -71,13 +133,16 @@ static void *getGLSymbol(void *context, const char *name) {
 
 - (instancetype)initWithURL:(NSURL *)url
         startAtMilliseconds:(uint64_t)start
-                  subtitles:(NSArray<NSString *> *)subtitles
+                  subtitles:(NSArray<CoyotlSubtitleFile *> *)subtitles
                    lifetime:(id)lifetime
                      update:(CoyotlMKVUpdate)update {
     self = [super initWithFrame:NSZeroRect];
     if (self) {
         _url = url;
         _subtitles = [subtitles copy];
+        _scopedSubtitles = [NSMutableArray array];
+        _audioLanguages = @[];
+        _subtitleLanguages = @[];
         _lifetime = lifetime;
         _startMilliseconds = start;
         _awaitingResume = start > 0;
@@ -136,16 +201,26 @@ static void *getGLSymbol(void *context, const char *name) {
         {"idle", "yes"}, {"config", "no"}, {"load-scripts", "no"},
         {"input-default-bindings", "no"}, {"input-vo-keyboard", "no"},
         {"cache", "auto"}, {"demuxer-max-bytes", "256MiB"}, {"demuxer-max-back-bytes", "64MiB"},
-        {"terminal", "no"}, {"audio-client-name", "Huehuecoyotl"},
+        {"terminal", "no"}, {"audio-client-name", "Huehuecoyotl"}, {"sub-auto", "no"},
     };
     for (size_t i = 0; i < sizeof options / sizeof options[0]; i++) {
         mpv_set_option_string(_player, options[i][0], options[i][1]);
+    }
+    if (_startsPaused) mpv_set_option_string(_player, "pause", "yes");
+    if (_audioLanguages.count) {
+        mpv_set_option_string(_player, "alang", [_audioLanguages componentsJoinedByString:@","].UTF8String);
+    }
+    if (_subtitlesOff) {
+        mpv_set_option_string(_player, "sid", "no");
+    } else if (_subtitleLanguages.count) {
+        mpv_set_option_string(_player, "slang", [_subtitleLanguages componentsJoinedByString:@","].UTF8String);
     }
     int result = mpv_initialize(_player);
     if (result < 0) {
         [self fail:@(mpv_error_string(result))];
         return;
     }
+    mpv_observe_property(_player, 0, "track-list", MPV_FORMAT_NODE);
     if ([_url.scheme isEqualToString:@"coyotl"]) {
         result = mpv_stream_cb_add_ro(_player, "coyotl", NULL, coyotl_stream_open);
         if (result < 0) {
@@ -179,7 +254,7 @@ static void *getGLSymbol(void *context, const char *name) {
              (unsigned long long)(_startMilliseconds / 1000),
              (unsigned long long)(_startMilliseconds % 1000));
     const char *load[] = {"loadfile", path, "replace", "-1", start, NULL};
-    result = path ? mpv_command_async(_player, 1, load) : MPV_ERROR_INVALID_PARAMETER;
+    result = path ? mpv_command_async(_player, CoyotlLoad, load) : MPV_ERROR_INVALID_PARAMETER;
     if (result < 0) {
         [self fail:@(mpv_error_string(result))];
         return;
@@ -229,14 +304,21 @@ static void *getGLSymbol(void *context, const char *name) {
         if (event->event_id == MPV_EVENT_NONE) break;
         if (event->event_id == MPV_EVENT_FILE_LOADED) {
             _ready = YES;
-            for (NSString *subtitle in _subtitles) {
-                const char *args[] = {"sub-add", subtitle.UTF8String, "auto", NULL};
-                mpv_command_async(_player, 0, args);
+            [self addSidecars];
+        } else if (event->event_id == MPV_EVENT_PROPERTY_CHANGE) {
+            const mpv_event_property *property = event->data;
+            if (strcmp(property->name, "track-list") == 0 && property->format == MPV_FORMAT_NODE) {
+                [self publishTracks:[self tracksFromNode:property->data]];
             }
-        } else if (event->event_id == MPV_EVENT_COMMAND_REPLY && event->reply_userdata == 1
-                   && event->error < 0) {
-            [self fail:@(mpv_error_string(event->error))];
-            return;
+        } else if (event->event_id == MPV_EVENT_COMMAND_REPLY) {
+            if (event->reply_userdata == CoyotlLoad && event->error < 0) {
+                [self fail:@(mpv_error_string(event->error))];
+                return;
+            } else if (event->reply_userdata == CoyotlAddSidecar && _pendingSidecars && --_pendingSidecars == 0) {
+                [self applySubtitlePreference];
+            } else if (event->reply_userdata == CoyotlAddSubtitleFile) {
+                [self completeSubtitleFile:event->error];
+            }
         } else if (event->event_id == MPV_EVENT_END_FILE) {
             const mpv_event_end_file *end = event->data;
             if (end->reason == MPV_END_FILE_REASON_ERROR) {
@@ -298,16 +380,119 @@ static void *getGLSymbol(void *context, const char *name) {
     mpv_set_property_async(_player, 0, "volume", MPV_FORMAT_DOUBLE, &level);
 }
 
-- (void)cycleAudio {
+- (NSArray<CoyotlMediaTrack *> *)tracksFromNode:(const mpv_node *)node {
+    if (!node || node->format != MPV_FORMAT_NODE_ARRAY) return @[];
+    NSMutableArray<CoyotlMediaTrack *> *tracks = [NSMutableArray array];
+    for (int i = 0; i < node->u.list->num; ++i) {
+        const mpv_node *entry = &node->u.list->values[i];
+        NSString *type = trackString(entry, "type");
+        BOOL subtitle = [type isEqualToString:@"sub"];
+        int64_t trackID = trackNumber(entry, "id");
+        if ((!subtitle && ![type isEqualToString:@"audio"]) || trackID <= 0) continue;
+        CoyotlMediaTrack *track = [CoyotlMediaTrack new];
+        track.trackID = trackID;
+        track.title = trackString(entry, "title");
+        track.language = trackString(entry, "lang");
+        track.codec = trackString(entry, "codec");
+        track.channels = trackNumber(entry, "demux-channel-count");
+        track.isSubtitle = subtitle;
+        track.isExternal = trackFlag(entry, "external");
+        BOOL forcedSidecar = subtitle && track.isExternal &&
+            [track.title isEqualToString:NSLocalizedString(@"Forced", nil)];
+        if (track.isExternal && (forcedSidecar || !track.title.length)) {
+            NSString *path = trackString(entry, "external-filename");
+            track.title = [path hasPrefix:@"coyotl://"]
+                ? ([NSURL URLWithString:path].lastPathComponent ?: @"")
+                : path.lastPathComponent;
+        }
+        track.isForced = trackFlag(entry, "forced") || forcedSidecar;
+        track.isSelected = trackFlag(entry, "selected");
+        [tracks addObject:track];
+    }
+    return tracks;
+}
+
+- (void)publishTracks:(NSArray<CoyotlMediaTrack *> *)tracks {
+    if (_tracksChanged) _tracksChanged(tracks);
+}
+
+- (NSArray<CoyotlMediaTrack *> *)currentTracks {
+    mpv_node node;
+    if (mpv_get_property(_player, "track-list", MPV_FORMAT_NODE, &node) < 0) return @[];
+    NSArray<CoyotlMediaTrack *> *tracks = [self tracksFromNode:&node];
+    mpv_free_node_contents(&node);
+    return tracks;
+}
+
+- (void)addSidecars {
+    for (CoyotlSubtitleFile *subtitle in _subtitles) {
+        // As on Linux, carry the forced marker in the title because libmpv may ignore
+        // the forced flag when an external subtitle is added.
+        NSString *title = subtitle.forced ? NSLocalizedString(@"Forced", nil) : @"";
+        const char *args[] = {"sub-add", subtitle.path.UTF8String, "auto", title.UTF8String,
+                              subtitle.language.UTF8String, NULL};
+        if (mpv_command_async(_player, CoyotlAddSidecar, args) >= 0) ++_pendingSidecars;
+    }
+    if (_pendingSidecars == 0) [self applySubtitlePreference];
+}
+
+- (void)applySubtitlePreference {
+    NSArray<CoyotlMediaTrack *> *tracks = [self currentTracks];
+    [self publishTracks:tracks];
+    if (_subtitleChosenByUser || _subtitlesOff || _subtitleLanguages.count == 0) return;
+    CoyotlMediaTrack *best = nil;
+    for (CoyotlMediaTrack *track in tracks) {
+        if (!track.isSubtitle || ![_subtitleLanguages containsObject:track.language.lowercaseString]) continue;
+        if (!best || !track.isForced) best = track;
+        if (!track.isForced) break;
+    }
+    if (best) [self setTrack:best.trackID property:"sid"];
+}
+
+- (void)setTrack:(int64_t)trackID property:(const char *)property {
     if (_player == NULL) return;
-    const char *args[] = {"cycle", "audio", NULL};
+    NSString *value = trackID > 0 ? [@(trackID) stringValue] : @"no";
+    const char *args[] = {"set", property, value.UTF8String, NULL};
     mpv_command_async(_player, 0, args);
 }
 
-- (void)cycleSubtitles {
-    if (_player == NULL) return;
-    const char *args[] = {"cycle", "sub", NULL};
-    mpv_command_async(_player, 0, args);
+- (void)selectAudioTrack:(int64_t)trackID {
+    [self setTrack:trackID property:"aid"];
+}
+
+- (void)selectSubtitleTrack:(int64_t)trackID {
+    _subtitleChosenByUser = YES;
+    [self setTrack:trackID property:"sid"];
+}
+
+- (void)addSubtitleFile:(NSURL *)url completion:(void (^)(NSString *_Nullable))completion {
+    if (!_ready || _player == NULL || _subtitleCompletion || !url.isFileURL || !url.fileSystemRepresentation) {
+        completion(NSLocalizedString(@"The subtitle file couldn’t be opened.", nil));
+        return;
+    }
+    _subtitleChosenByUser = YES;
+    _subtitleCompletion = [completion copy];
+    if ([url startAccessingSecurityScopedResource]) {
+        _pendingSubtitleScope = url;
+    }
+    const char *args[] = {"sub-add", url.fileSystemRepresentation, "cached", NULL};
+    int result = mpv_command_async(_player, CoyotlAddSubtitleFile, args);
+    if (result < 0) [self completeSubtitleFile:result];
+}
+
+- (void)completeSubtitleFile:(int)result {
+    if (_pendingSubtitleScope) {
+        if (result < 0) {
+            [_pendingSubtitleScope stopAccessingSecurityScopedResource];
+        } else {
+            [_scopedSubtitles addObject:_pendingSubtitleScope];
+        }
+        _pendingSubtitleScope = nil;
+    }
+    void (^completion)(NSString *_Nullable) = _subtitleCompletion;
+    _subtitleCompletion = nil;
+    if (result >= 0) [self publishTracks:[self currentTracks]];
+    if (completion) completion(result < 0 ? @(mpv_error_string(result)) : nil);
 }
 
 - (void)stop {
@@ -325,17 +510,23 @@ static void *getGLSymbol(void *context, const char *name) {
     }
     mpv_handle *player = _player;
     _player = NULL;
+    if (_pendingSubtitleScope) [_scopedSubtitles addObject:_pendingSubtitleScope];
+    NSArray<NSURL *> *subtitleScopes = [_scopedSubtitles copy];
+    [_scopedSubtitles removeAllObjects];
+    _pendingSubtitleScope = nil;
+    _subtitleCompletion = nil;
     NSURL *url = _url;
     id lifetime = _lifetime;
     _lifetime = nil;
     BOOL scoped = _scoped;
     _scoped = NO;
-    if (player || scoped || lifetime) {
+    if (player || scoped || lifetime || subtitleScopes.count) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             // mpv can still be reading while it shuts down on this queue.
             __attribute__((objc_precise_lifetime)) id streamLifetime = lifetime;
             if (player) mpv_terminate_destroy(player);
             if (scoped) [url stopAccessingSecurityScopedResource];
+            for (NSURL *subtitle in subtitleScopes) [subtitle stopAccessingSecurityScopedResource];
             (void)streamLifetime;
         });
     }

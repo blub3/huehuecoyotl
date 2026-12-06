@@ -4,7 +4,7 @@ use std::path::Path;
 use std::ptr;
 use std::sync::Arc;
 
-use huehuecoyotl_core::{Core, Detail, Event, PlayerState, Summary};
+use huehuecoyotl_core::{Core, Detail, Event, PlayerState, Summary, TrackPref};
 pub use huehuecoyotl_stream::coyotl_stream_open;
 use serde::{Deserialize, Serialize};
 
@@ -95,8 +95,19 @@ impl EventReceiver {
                 subtitles: ticket
                     .subtitles
                     .into_iter()
-                    .map(|subtitle| subtitle.url)
+                    .map(|subtitle| PlaybackSubtitle {
+                        path: subtitle.url,
+                        language: subtitle.lang,
+                        forced: subtitle.forced,
+                    })
                     .collect(),
+                track_preferences: TrackPreferences {
+                    audio_lang: ticket.prefs.audio_lang,
+                    sub_lang: ticket.prefs.sub_lang,
+                    sub_off: ticket.prefs.sub_off,
+                },
+                audio_languages: ticket.audio_langs,
+                subtitle_languages: ticket.sub_langs,
                 ticket: ticket.ticket,
                 resume_ms: ticket.resume_ms,
             },
@@ -235,7 +246,10 @@ enum Message {
         stream_url: Option<String>,
         title: String,
         tracked: bool,
-        subtitles: Vec<String>,
+        subtitles: Vec<PlaybackSubtitle>,
+        track_preferences: TrackPreferences,
+        audio_languages: Vec<String>,
+        subtitle_languages: Vec<String>,
         ticket: u64,
         resume_ms: u64,
     },
@@ -296,6 +310,20 @@ struct SmbShareList {
 #[derive(Deserialize)]
 struct SmbShare {
     name: String,
+}
+
+#[derive(Serialize)]
+struct PlaybackSubtitle {
+    path: String,
+    language: String,
+    forced: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+struct TrackPreferences {
+    audio_lang: String,
+    sub_lang: String,
+    sub_off: bool,
 }
 
 #[derive(Serialize)]
@@ -546,6 +574,10 @@ enum Request {
         item_id: i64,
         watched: bool,
     },
+    SetTrackPreferences {
+        ticket: u64,
+        track_preferences: TrackPreferences,
+    },
     Progress {
         ticket: u64,
         position_ms: u64,
@@ -680,6 +712,17 @@ impl Request {
             }
             Self::ContinueWatching { id } => core.continue_watching(id, 20),
             Self::SetWatched { item_id, watched } => core.set_watched(item_id, watched),
+            Self::SetTrackPreferences {
+                ticket,
+                track_preferences,
+            } => core.set_track_pref(
+                ticket,
+                TrackPref {
+                    audio_lang: track_preferences.audio_lang,
+                    sub_lang: track_preferences.sub_lang,
+                    sub_off: track_preferences.sub_off,
+                },
+            ),
             Self::Progress {
                 ticket,
                 position_ms,
@@ -857,6 +900,8 @@ mod tests {
         fs::create_dir_all(&episodes).unwrap();
         let movie = root.join("Night Garden (2021).mp4");
         fs::write(&movie, b"synthetic movie").unwrap();
+        let sidecar = root.join("Night Garden (2021).de.forced.srt");
+        fs::write(&sidecar, b"1\n00:00:00,000 --> 00:00:02,000\nA sample\n").unwrap();
         fs::write(
             episodes.join("Northern Lights S01E01.mp4"),
             b"synthetic episode",
@@ -937,7 +982,15 @@ mod tests {
         }));
         let ticket = library.event(|event| event["request_id"] == 4);
         assert_eq!(ticket["path"], movie.to_str().unwrap());
+        assert_eq!(
+            ticket["subtitles"],
+            json!([{"path": sidecar, "language": "ger", "forced": true}])
+        );
         let playback_id = ticket["ticket"].clone();
+        library.send(json!({
+            "type": "set_track_preferences", "ticket": playback_id,
+            "track_preferences": {"audio_lang": "en", "sub_lang": "", "sub_off": true}
+        }));
         library.send(json!({
             "type": "progress", "ticket": playback_id, "position_ms": 29_000,
             "duration_ms": 100_000, "state": "paused"
@@ -959,6 +1012,21 @@ mod tests {
         reopened.send(json!({"type": "sources", "id": 6}));
         let sources = reopened.event(|event| event["request_id"] == 6);
         assert_eq!(sources["sources"][0]["id"], source_id);
+
+        reopened.send(json!({"type": "play", "id": 24, "item_id": movie_id}));
+        let playback = reopened.event(|event| event["request_id"] == 24);
+        assert_eq!(
+            playback["track_preferences"],
+            json!({"audio_lang": "eng", "sub_lang": "", "sub_off": true})
+        );
+        assert!(
+            playback["audio_languages"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("eng"))
+        );
+        assert_eq!(playback["subtitles"], ticket["subtitles"]);
+        reopened.send(json!({"type": "release_ticket", "ticket": playback["ticket"]}));
 
         reopened.send(json!({"type": "continue_watching", "id": 7}));
         let recent = reopened.event(|event| event["request_id"] == 7);

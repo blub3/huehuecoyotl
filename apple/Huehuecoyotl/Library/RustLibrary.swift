@@ -93,7 +93,10 @@ struct LibraryEvent: Decodable {
     let streamUrl: String?
     let title: String?
     let tracked: Bool?
-    let subtitles: [String]?
+    let subtitles: [PlaybackSubtitle]?
+    let trackPreferences: TrackPreferences?
+    let audioLanguages: [String]?
+    let subtitleLanguages: [String]?
     let ticket: UInt64?
     let resumeMs: UInt64?
     let sourceId: Int64?
@@ -111,6 +114,7 @@ struct LibraryRequest: Encodable {
         case openPath = "open_path"
         case continueWatching = "continue_watching"
         case setWatched = "set_watched"
+        case setTrackPreferences = "set_track_preferences"
         case releaseTicket = "release_ticket"
         case keyStatus = "key_status"
         case setTmdbKey = "set_tmdb_key"
@@ -150,6 +154,19 @@ struct LibraryRequest: Encodable {
     var choice: VideoMatchChoice?
     var spec: NetworkSpec?
     var password: String?
+    var trackPreferences: TrackPreferences?
+}
+
+struct PlaybackSubtitle: Decodable {
+    let path: String
+    let language: String
+    let forced: Bool
+}
+
+struct TrackPreferences: Codable {
+    var audioLang = ""
+    var subLang = ""
+    var subOff = false
 }
 
 // All native handle access takes place on the serial queue. The receiver

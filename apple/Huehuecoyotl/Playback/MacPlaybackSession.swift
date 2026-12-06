@@ -14,6 +14,8 @@ final class MacPlaybackSession: ObservableObject {
     private var timer: Timer?
     private var access: SecurityScopedGrant?
     private var tracking: Tracking?
+    private var playbackTracks = PlaybackTracks()
+    private(set) var mediaID = UUID()
 
     struct Tracking {
         let ticket: UInt64
@@ -41,6 +43,12 @@ final class MacPlaybackSession: ObservableObject {
 
     var source: MediaSource? { mkv?.source ?? native.state.source }
 
+    var canAttachSubtitleToNativeVideo: Bool {
+        guard mkv == nil, case .ready = native.state,
+              let size = native.player.currentItem?.presentationSize else { return false }
+        return size.width > 0 && size.height > 0
+    }
+
     init() {
         nativeChanges = native.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -63,23 +71,16 @@ final class MacPlaybackSession: ObservableObject {
     }
 
     func open(_ source: MediaSource, startAt: UInt64 = 0, tracking: Tracking? = nil,
-              access: SecurityScopedGrant? = nil, subtitles: [String] = [], recordProgress: Bool = true) {
+              access: SecurityScopedGrant? = nil, tracks: PlaybackTracks = PlaybackTracks(),
+              recordProgress: Bool = true) {
         close()
         self.tracking = recordProgress ? tracking : nil
         self.access = access
-        if source.url.scheme == "coyotl" || (source.url.isFileURL && source.url.pathExtension.lowercased() == "mkv") {
+        playbackTracks = tracks
+        if source.url.scheme == "coyotl" || (source.url.isFileURL &&
+            (source.url.pathExtension.lowercased() == "mkv" || tracks.needsLibmpv)) {
             let lifetime = recordProgress ? nil : tracking.map(StreamLease.init)
-            let playback = MKVPlayback(source: source, startAt: startAt, subtitles: subtitles, lifetime: lifetime)
-            mkv = playback
-            var wasPaused = false
-            mkvChanges = playback.$status.sink { [weak self, weak playback] status in
-                guard let self, self.mkv === playback, status.ready else { return }
-                let paused = status.paused && !wasPaused
-                wasPaused = status.paused
-                guard paused || status.ended else { return }
-                self.save(Progress(position: status.position, duration: status.duration,
-                                   paused: status.paused, ended: status.ended))
-            }
+            openWithLibmpv(source, startAt: startAt, lifetime: lifetime)
         } else {
             native.open(source, startAt: Double(startAt) / 1_000)
         }
@@ -100,6 +101,42 @@ final class MacPlaybackSession: ObservableObject {
         mkv = nil
         native.close()
         access = nil
+        mediaID = UUID()
+    }
+
+    func addSubtitle(_ url: URL) {
+        if let mkv {
+            mkv.addSubtitle(url)
+        } else if canAttachSubtitleToNativeVideo, let source = native.state.source {
+            let seconds = native.player.currentTime().seconds
+            let duration = native.player.currentItem?.duration.seconds ?? 0
+            let canResume = seconds.isFinite && seconds > 0 && seconds < Double(Int64.max) / 1_000 &&
+                (!duration.isFinite || seconds < duration)
+            openWithLibmpv(source, startAt: canResume ? UInt64(seconds * 1_000) : 0,
+                           startsPaused: native.player.timeControlStatus == .paused, initialSubtitle: url)
+            native.close()
+        }
+    }
+
+    private func openWithLibmpv(_ source: MediaSource, startAt: UInt64, lifetime: AnyObject? = nil,
+                               startsPaused: Bool = false, initialSubtitle: URL? = nil) {
+        let playback = MKVPlayback(source: source, startAt: startAt, options: playbackTracks,
+                                   lifetime: lifetime, startsPaused: startsPaused,
+                                   initialSubtitle: initialSubtitle) { [weak self] preferences in
+            guard let tracking = self?.tracking else { return }
+            tracking.library.submit(.init(type: .setTrackPreferences, id: nil, ticket: tracking.ticket,
+                                          trackPreferences: preferences))
+        }
+        mkv = playback
+        var wasPaused = false
+        mkvChanges = playback.$status.sink { [weak self, weak playback] status in
+            guard let self, self.mkv === playback, status.ready else { return }
+            let paused = status.paused && !wasPaused
+            wasPaused = status.paused
+            guard paused || status.ended else { return }
+            self.save(Progress(position: status.position, duration: status.duration,
+                               paused: status.paused, ended: status.ended))
+        }
     }
 
     private func currentProgress() -> Progress? {

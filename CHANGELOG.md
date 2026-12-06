@@ -15,6 +15,7 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 - Correct movie and show matches on macOS with TMDB search, a preview, and manual match locking.
 - Browse network shares on macOS and play audio and video directly through the shared streaming backend.
 - Discover nearby file servers on macOS with Bonjour, list SMB shares, and reconnect to saved folders on launch.
+- Select audio and subtitle tracks by name on macOS, load external subtitle files, and remember track preferences for cataloged videos.
 
 ## 3.1.0 – 2026-12-05 (Linux and Windows)
 

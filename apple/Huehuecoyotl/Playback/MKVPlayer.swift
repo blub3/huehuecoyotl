@@ -1,6 +1,17 @@
 import HuehuecoyotlPlayback
 import SwiftUI
 
+struct PlaybackTracks {
+    var subtitles: [PlaybackSubtitle] = []
+    var audioLanguages: [String] = []
+    var subtitleLanguages: [String] = []
+    var preferences = TrackPreferences()
+
+    var needsLibmpv: Bool {
+        !subtitles.isEmpty || !audioLanguages.isEmpty || !subtitleLanguages.isEmpty || preferences.subOff
+    }
+}
+
 @MainActor
 final class MKVPlayback: ObservableObject {
     struct Status: Equatable {
@@ -15,20 +26,35 @@ final class MKVPlayback: ObservableObject {
 
     let source: MediaSource
     let startAt: UInt64
-    private let subtitles: [String]
+    private let options: PlaybackTracks
     private let lifetime: AnyObject?
+    private let startsPaused: Bool
+    private let savePreferences: (TrackPreferences) -> Void
+    private var preferences: TrackPreferences
+    private var initialSubtitle: URL?
     let id = UUID()
     weak var view: CoyotlMKVView?
     @Published private(set) var status = Status()
+    @Published private(set) var tracks: [CoyotlMediaTrack] = []
+    @Published private(set) var isAddingSubtitle = false
+    @Published private(set) var subtitleError: String?
 
-    init(source: MediaSource, startAt: UInt64, subtitles: [String], lifetime: AnyObject?) {
+    init(source: MediaSource, startAt: UInt64, options: PlaybackTracks, lifetime: AnyObject?,
+         startsPaused: Bool, initialSubtitle: URL?, savePreferences: @escaping (TrackPreferences) -> Void) {
         self.source = source
         self.startAt = startAt
-        self.subtitles = subtitles
+        self.options = options
         self.lifetime = lifetime
+        self.startsPaused = startsPaused
+        self.initialSubtitle = initialSubtitle
+        self.savePreferences = savePreferences
+        preferences = options.preferences
     }
 
     func makeView() -> CoyotlMKVView {
+        let subtitles = options.subtitles.map {
+            CoyotlSubtitleFile(path: $0.path, language: $0.language, forced: $0.forced)
+        }
         let view = CoyotlMKVView(url: source.url, startAtMilliseconds: startAt,
                                 subtitles: subtitles, lifetime: lifetime) { [weak self] ready, paused, ended, position, duration, volume, error in
             guard let self else { return }
@@ -37,14 +63,61 @@ final class MKVPlayback: ObservableObject {
             if self.status != status {
                 self.status = status
             }
+            if ready, let url = initialSubtitle {
+                initialSubtitle = nil
+                addSubtitle(url)
+            }
         }
+        view.audioLanguages = options.audioLanguages
+        view.subtitleLanguages = options.subtitleLanguages
+        view.subtitlesOff = preferences.subOff
+        view.startsPaused = startsPaused
+        view.tracksChanged = { [weak self] tracks in self?.tracks = tracks }
         self.view = view
         return view
+    }
+
+    func selectAudio(_ id: Int64) {
+        guard let view, let track = tracks.first(where: { !$0.isSubtitle && $0.trackID == id }) else { return }
+        view.selectAudioTrack(id)
+        preferences.audioLang = track.language
+        savePreferences(preferences)
+    }
+
+    func selectSubtitle(_ id: Int64) {
+        guard let view else { return }
+        let track = tracks.first { $0.isSubtitle && $0.trackID == id }
+        guard id == 0 || track != nil else { return }
+        view.selectSubtitleTrack(id)
+        preferences.subLang = track?.language ?? ""
+        preferences.subOff = id == 0
+        savePreferences(preferences)
+    }
+
+    func addSubtitle(_ url: URL) {
+        guard let view, !isAddingSubtitle else { return }
+        isAddingSubtitle = true
+        view.addSubtitleFile(url) { [weak self] error in
+            guard let self else { return }
+            isAddingSubtitle = false
+            if let error {
+                subtitleError = error
+                return
+            }
+            preferences.subLang = tracks.first(where: { $0.isSubtitle && $0.isSelected })?.language ?? ""
+            preferences.subOff = false
+            savePreferences(preferences)
+        }
+    }
+
+    func dismissSubtitleError() {
+        subtitleError = nil
     }
 }
 
 struct MKVPlayer: View {
     @ObservedObject var playback: MKVPlayback
+    let openSubtitle: () -> Void
     @State private var seeking = false
     @State private var seekPosition = 0.0
 
@@ -73,6 +146,14 @@ struct MKVPlayer: View {
             controls
                 .padding()
                 .disabled(!playback.status.ready)
+        }
+        .alert("Couldn’t load subtitles", isPresented: Binding(
+            get: { playback.subtitleError != nil },
+            set: { if !$0 { playback.dismissSubtitleError() } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(playback.subtitleError ?? "")
         }
     }
 
@@ -113,12 +194,8 @@ struct MKVPlayer: View {
                     Label("Forward 10 Seconds", systemImage: "goforward.10").labelStyle(.iconOnly)
                 }
                 Spacer()
-                Button { playback.view?.cycleAudio() } label: {
-                    Label("Next Audio Track", systemImage: "waveform").labelStyle(.iconOnly)
-                }
-                Button { playback.view?.cycleSubtitles() } label: {
-                    Label("Next Subtitle Track", systemImage: "captions.bubble").labelStyle(.iconOnly)
-                }
+                audioMenu
+                subtitleMenu
                 Slider(value: Binding(
                     get: { min(100, status.volume) },
                     set: { playback.view?.changeVolume($0) }
@@ -131,6 +208,74 @@ struct MKVPlayer: View {
             }
         }
         .buttonStyle(.borderless)
+    }
+
+    private var audioMenu: some View {
+        let tracks = playback.tracks.filter { !$0.isSubtitle }
+        return Menu {
+            Picker("Audio Track", selection: Binding(
+                get: { tracks.first(where: \.isSelected)?.trackID ?? 0 },
+                set: { playback.selectAudio($0) }
+            )) {
+                ForEach(tracks, id: \.trackID) { track in
+                    Text(label(for: track, among: tracks)).tag(track.trackID)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label("Audio Tracks", systemImage: "waveform").labelStyle(.iconOnly)
+        }
+        .help("Audio Tracks")
+        .menuIndicator(.hidden)
+        .disabled(tracks.isEmpty)
+    }
+
+    private var subtitleMenu: some View {
+        let tracks = playback.tracks.filter(\.isSubtitle)
+        return Menu {
+            Picker("Subtitle Track", selection: Binding(
+                get: { tracks.first(where: \.isSelected)?.trackID ?? 0 },
+                set: { playback.selectSubtitle($0) }
+            )) {
+                Text("Off").tag(Int64(0))
+                ForEach(tracks, id: \.trackID) { track in
+                    Text(label(for: track, among: tracks)).tag(track.trackID)
+                }
+            }
+            .pickerStyle(.inline)
+            Divider()
+            Button("Add Subtitle File…", action: openSubtitle)
+                .disabled(playback.isAddingSubtitle)
+        } label: {
+            Label("Subtitles", systemImage: "captions.bubble").labelStyle(.iconOnly)
+        }
+        .help("Subtitles")
+        .menuIndicator(.hidden)
+    }
+
+    private func label(for track: CoyotlMediaTrack, among tracks: [CoyotlMediaTrack]) -> String {
+        let label = trackLabel(track)
+        if tracks.filter({ trackLabel($0) == label }).count > 1 {
+            return String(localized: "\(label) · Track \(track.trackID)")
+        }
+        return label
+    }
+
+    private func trackLabel(_ track: CoyotlMediaTrack) -> String {
+        var parts: [String] = []
+        if !track.language.isEmpty, track.language != "und" {
+            parts.append(Locale.current.localizedString(forLanguageCode: track.language) ?? track.language)
+        }
+        if !track.title.isEmpty, track.title.caseInsensitiveCompare(track.language) != .orderedSame,
+           !parts.contains(track.title) {
+            parts.append(track.title)
+        }
+        if parts.isEmpty { parts.append(String(localized: "Track \(track.trackID)")) }
+        if !track.codec.isEmpty { parts.append(track.codec.uppercased()) }
+        if track.channels > 0 { parts.append(String(localized: "\(track.channels) ch")) }
+        if track.isExternal { parts.append(String(localized: "External")) }
+        if track.isForced { parts.append(String(localized: "Forced")) }
+        return parts.joined(separator: " · ")
     }
 
     private func time(_ seconds: Double) -> String {
