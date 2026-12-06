@@ -20,6 +20,18 @@ final class MacPlaybackSession: ObservableObject {
         let library: RustLibrary
     }
 
+    private final class StreamLease {
+        let tracking: Tracking
+
+        init(_ tracking: Tracking) {
+            self.tracking = tracking
+        }
+
+        deinit {
+            tracking.library.submit(LibraryRequest(type: .releaseTicket, id: nil, ticket: tracking.ticket))
+        }
+    }
+
     private struct Progress {
         let position: Double
         let duration: Double
@@ -51,12 +63,13 @@ final class MacPlaybackSession: ObservableObject {
     }
 
     func open(_ source: MediaSource, startAt: UInt64 = 0, tracking: Tracking? = nil,
-              access: SecurityScopedGrant? = nil) {
+              access: SecurityScopedGrant? = nil, subtitles: [String] = [], recordProgress: Bool = true) {
         close()
-        self.tracking = tracking
+        self.tracking = recordProgress ? tracking : nil
         self.access = access
-        if source.url.isFileURL, source.url.pathExtension.lowercased() == "mkv" {
-            let playback = MKVPlayback(source: source, startAt: startAt)
+        if source.url.scheme == "coyotl" || (source.url.isFileURL && source.url.pathExtension.lowercased() == "mkv") {
+            let lifetime = recordProgress ? nil : tracking.map(StreamLease.init)
+            let playback = MKVPlayback(source: source, startAt: startAt, subtitles: subtitles, lifetime: lifetime)
             mkv = playback
             var wasPaused = false
             mkvChanges = playback.$status.sink { [weak self, weak playback] status in
@@ -70,7 +83,7 @@ final class MacPlaybackSession: ObservableObject {
         } else {
             native.open(source, startAt: Double(startAt) / 1_000)
         }
-        if tracking != nil {
+        if self.tracking != nil {
             let timer = Timer(timeInterval: 10, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in self?.checkpoint(whilePlaying: true) }
             }

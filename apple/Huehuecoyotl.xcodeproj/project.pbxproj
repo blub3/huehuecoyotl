@@ -26,6 +26,8 @@
 		A00100000000000000000012 /* tmdb-blue-short.png in Resources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000019 /* tmdb-blue-short.png */; };
 		A00100000000000000000013 /* VideoMatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000001A /* VideoMatch.swift */; };
 		A00100000000000000000014 /* VideoMatchSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000001B /* VideoMatchSheet.swift */; };
+		A00100000000000000000015 /* NetworkShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000001C /* NetworkShare.swift */; };
+		A00100000000000000000016 /* NetworkBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000001D /* NetworkBrowser.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -68,6 +70,8 @@
 		A00200000000000000000019 /* tmdb-blue-short.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "tmdb-blue-short.png"; path = "../assets/tmdb/tmdb-blue-short.png"; sourceTree = SOURCE_ROOT; };
 		A0020000000000000000001A /* VideoMatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoMatch.swift; sourceTree = "<group>"; };
 		A0020000000000000000001B /* VideoMatchSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoMatchSheet.swift; sourceTree = "<group>"; };
+		A0020000000000000000001C /* NetworkShare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkShare.swift; sourceTree = "<group>"; };
+		A0020000000000000000001D /* NetworkBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkBrowser.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -136,6 +140,8 @@
 				A00200000000000000000018 /* LibrarySettings.swift */,
 				A0020000000000000000001A /* VideoMatch.swift */,
 				A0020000000000000000001B /* VideoMatchSheet.swift */,
+				A0020000000000000000001C /* NetworkShare.swift */,
+				A0020000000000000000001D /* NetworkBrowser.swift */,
 			);
 			path = Library;
 			sourceTree = "<group>";
@@ -260,6 +266,8 @@
 				A00100000000000000000011 /* LibrarySettings.swift in Sources */,
 				A00100000000000000000013 /* VideoMatch.swift in Sources */,
 				A00100000000000000000014 /* VideoMatchSheet.swift in Sources */,
+				A00100000000000000000015 /* NetworkShare.swift in Sources */,
+				A00100000000000000000016 /* NetworkBrowser.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

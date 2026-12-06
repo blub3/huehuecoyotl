@@ -15,17 +15,22 @@ final class MKVPlayback: ObservableObject {
 
     let source: MediaSource
     let startAt: UInt64
+    private let subtitles: [String]
+    private let lifetime: AnyObject?
     let id = UUID()
     weak var view: CoyotlMKVView?
     @Published private(set) var status = Status()
 
-    init(source: MediaSource, startAt: UInt64) {
+    init(source: MediaSource, startAt: UInt64, subtitles: [String], lifetime: AnyObject?) {
         self.source = source
         self.startAt = startAt
+        self.subtitles = subtitles
+        self.lifetime = lifetime
     }
 
     func makeView() -> CoyotlMKVView {
-        let view = CoyotlMKVView(url: source.url, startAtMilliseconds: startAt) { [weak self] ready, paused, ended, position, duration, volume, error in
+        let view = CoyotlMKVView(url: source.url, startAtMilliseconds: startAt,
+                                subtitles: subtitles, lifetime: lifetime) { [weak self] ready, paused, ended, position, duration, volume, error in
             guard let self else { return }
             let status = Status(ready: ready, paused: paused, ended: ended, position: position,
                                 duration: duration, volume: volume, error: error)
@@ -50,7 +55,7 @@ struct MKVPlayer: View {
                 .overlay {
                     if let error = playback.status.error {
                         VStack(spacing: 8) {
-                            Text("Couldn’t play this MKV")
+                            Text("Couldn’t play this media")
                                 .font(.headline)
                             Text(error)
                                 .multilineTextAlignment(.center)

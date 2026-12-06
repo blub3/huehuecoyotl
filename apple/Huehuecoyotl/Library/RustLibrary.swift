@@ -4,9 +4,12 @@ struct LibrarySource: Decodable, Identifiable {
     let id: Int64
     let name: String
     let root: String
+    let kind: String
     let files: Int
     let scanning: Bool
     let online: Bool
+
+    var isLocal: Bool { kind == "local" }
 }
 
 struct LibraryItem: Decodable, Identifiable {
@@ -69,6 +72,7 @@ struct LibraryEvent: Decodable {
         case continueWatching = "continue_watching"
         case watchStateChanged = "watch_state_changed"
         case keyStatus = "key_status"
+        case networkFolder = "network_folder"
     }
 
     let type: Kind
@@ -81,6 +85,12 @@ struct LibraryEvent: Decodable {
     let total: Int?
     let offset: Int?
     let path: String?
+    let parent: String?
+    let entries: [NetworkEntry]?
+    let streamUrl: String?
+    let title: String?
+    let tracked: Bool?
+    let subtitles: [String]?
     let ticket: UInt64?
     let resumeMs: UInt64?
     let sourceId: Int64?
@@ -106,6 +116,10 @@ struct LibraryRequest: Encodable {
         case matchPreview = "match_preview"
         case matchChoose = "match_choose"
         case matchAgain = "match_again"
+        case browseNetwork = "browse_network"
+        case openNetwork = "open_network"
+        case addNetworkFolder = "add_network_folder"
+        case disconnectNetwork = "disconnect_network"
     }
 
     enum ProgressState: String, Encodable {
@@ -130,6 +144,8 @@ struct LibraryRequest: Encodable {
     var text: String?
     var year: Int?
     var choice: VideoMatchChoice?
+    var spec: NetworkSpec?
+    var password: String?
 }
 
 // All native handle access takes place on the serial queue. The receiver

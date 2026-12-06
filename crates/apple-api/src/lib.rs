@@ -5,6 +5,7 @@ use std::ptr;
 use std::sync::Arc;
 
 use huehuecoyotl_core::{Core, Detail, Event, PlayerState, Summary};
+pub use huehuecoyotl_stream::coyotl_stream_open;
 use serde::{Deserialize, Serialize};
 
 type EventCallback = extern "C" fn(*mut c_void, *const u8, usize);
@@ -43,11 +44,12 @@ impl EventReceiver {
                 request_id,
                 sources: libraries
                     .into_iter()
-                    .filter(|source| source.kind == "local")
+                    .filter(|source| source.content == "video")
                     .map(|source| Source {
                         id: source.id,
                         name: source.name,
                         root: source.root,
+                        kind: source.kind,
                         files: source.files,
                         scanning: source.scanning,
                         online: source.online,
@@ -85,9 +87,37 @@ impl EventReceiver {
             },
             Event::Playback { request_id, ticket } => Message::Playback {
                 request_id,
-                path: (!ticket.is_network).then_some(ticket.url),
+                path: (!ticket.is_network).then(|| ticket.url.clone()),
+                stream_url: ticket.is_network.then_some(ticket.url),
+                title: ticket.title,
+                tracked: ticket.item_id != 0,
+                subtitles: ticket
+                    .subtitles
+                    .into_iter()
+                    .map(|subtitle| subtitle.url)
+                    .collect(),
                 ticket: ticket.ticket,
                 resume_ms: ticket.resume_ms,
+            },
+            Event::Folder {
+                request_id,
+                path,
+                parent,
+                entries,
+            } => Message::NetworkFolder {
+                request_id,
+                path,
+                parent,
+                entries: entries
+                    .into_iter()
+                    .map(|entry| NetworkEntry {
+                        name: entry.name,
+                        path: entry.path,
+                        is_dir: entry.is_dir,
+                        is_video: entry.is_video,
+                        size: entry.size,
+                    })
+                    .collect(),
             },
             Event::ContinueWatching { request_id, items } => Message::ContinueWatching {
                 request_id,
@@ -188,8 +218,18 @@ enum Message {
     Playback {
         request_id: u64,
         path: Option<String>,
+        stream_url: Option<String>,
+        title: String,
+        tracked: bool,
+        subtitles: Vec<String>,
         ticket: u64,
         resume_ms: u64,
+    },
+    NetworkFolder {
+        request_id: u64,
+        path: String,
+        parent: String,
+        entries: Vec<NetworkEntry>,
     },
     ContinueWatching {
         request_id: u64,
@@ -223,9 +263,19 @@ struct Source {
     id: i64,
     name: String,
     root: String,
+    kind: String,
     files: i64,
     scanning: bool,
     online: bool,
+}
+
+#[derive(Serialize)]
+struct NetworkEntry {
+    name: String,
+    path: String,
+    is_dir: bool,
+    is_video: bool,
+    size: u64,
 }
 
 #[derive(Serialize)]
@@ -429,6 +479,31 @@ enum Request {
         id: u64,
         path: String,
     },
+    BrowseNetwork {
+        id: u64,
+        source_id: Option<i64>,
+        spec: Option<serde_json::Value>,
+        #[serde(default)]
+        password: String,
+        path: String,
+    },
+    OpenNetwork {
+        id: u64,
+        source_id: Option<i64>,
+        spec: Option<serde_json::Value>,
+        #[serde(default)]
+        password: String,
+        path: String,
+    },
+    AddNetworkFolder {
+        id: u64,
+        spec: serde_json::Value,
+        #[serde(default)]
+        password: String,
+    },
+    DisconnectNetwork {
+        id: Option<u64>,
+    },
     ContinueWatching {
         id: u64,
     },
@@ -518,6 +593,46 @@ impl Request {
             Self::OpenPath { id, path } => {
                 let _ = core.flush_catalog();
                 core.open_path(id, &path);
+            }
+            Self::BrowseNetwork {
+                id,
+                source_id,
+                spec,
+                password,
+                path,
+            } => {
+                core.browse_direct_network(
+                    id,
+                    source_id,
+                    &spec.unwrap_or_default().to_string(),
+                    &password,
+                    &path,
+                );
+            }
+            Self::OpenNetwork {
+                id,
+                source_id,
+                spec,
+                password,
+                path,
+            } => {
+                let _ = core.flush_catalog();
+                core.open_direct_network(
+                    id,
+                    source_id,
+                    &spec.unwrap_or_default().to_string(),
+                    &password,
+                    &path,
+                );
+            }
+            Self::AddNetworkFolder { id, spec, password } => {
+                core.add_network_library(id, &spec.to_string(), &password);
+            }
+            Self::DisconnectNetwork { id } => {
+                if let Some(id) = id {
+                    core.cancel(id);
+                }
+                core.disconnect_network_browser();
             }
             Self::ContinueWatching { id } => core.continue_watching(id, 20),
             Self::SetWatched { item_id, watched } => core.set_watched(item_id, watched),

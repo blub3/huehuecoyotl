@@ -17,7 +17,7 @@ struct LibraryWindow: View {
     @State private var preferredSeason: Int64?
 
     private enum Destination: Hashable {
-        case home, movies, shows, sources
+        case home, movies, shows, sources, network
     }
 
     var body: some View {
@@ -27,6 +27,7 @@ struct LibraryWindow: View {
                 Label("Movies", systemImage: "film").tag(Destination.movies)
                 Label("Shows", systemImage: "tv").tag(Destination.shows)
                 Label("Sources", systemImage: "folder").tag(Destination.sources)
+                Label("Network Shares", systemImage: "network").tag(Destination.network)
             }
             .listStyle(.sidebar)
             .navigationSplitViewColumnWidth(min: 140, ideal: 180)
@@ -37,6 +38,10 @@ struct LibraryWindow: View {
                 home
             } else if selection == .sources {
                 sources
+            } else if selection == .network {
+                NetworkBrowser(library: library) { entry in
+                    library.playNetwork(entry, session: session)
+                }
             } else if let itemID = selectedEpisodeID ?? selectedTitleID {
                 LibraryDetailView(library: library, itemID: itemID, preferredSeason: $preferredSeason,
                                   play: { library.play(itemID: $0, session: session) },
@@ -209,6 +214,12 @@ struct LibraryWindow: View {
                 }
             }
             Spacer()
+            if !source.isLocal {
+                Button("Browse") {
+                    selection = .network
+                    library.connectNetwork(source)
+                }
+            }
             if granted {
                 Button("Rescan") { library.rescan(source) }
                     .disabled((scan?.running ?? source.scanning) || library.isChangingSource)

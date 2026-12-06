@@ -1675,6 +1675,7 @@ dependencies = [
  "bytes 1.12.1",
  "huehuecoyotl-core",
  "huehuecoyotl-metadata",
+ "huehuecoyotl-stream",
  "serde",
  "serde_json",
  "tempfile",

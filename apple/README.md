@@ -15,6 +15,13 @@ the same Rust core and SQLite catalog to scan movie and show folders. Under
 show from the corresponding library view to play a local file supported by AVKit or libmpv.
 The app remembers read-only access to the folders you choose.
 
+Open **Network Shares** to connect to SMB, NFS, WebDAV, SFTP, FTP/FTPS, or S3
+with the Linux network backends. Browse folders and select a video or audio file
+to stream it through libmpv. SFTP requires the server's SHA-256 fingerprint.
+Choose **Add Folder to Library** to scan a folder into Movies and Shows and
+return to it from **Sources**. Saved video entries use the catalog's resume
+and watched state.
+
 Select a movie or show to open its details. Shows open on the season containing
 the next episode. Use the season picker to browse other seasons, and select an
 episode to see its details or play it. To download posters, episode stills, and
@@ -61,15 +68,14 @@ The development bundle and build products live under the repository’s ignored 
 
 Try an H.264/AAC MP4 or an MP3 first. Container and codec support follows the OS and
 hardware. The first library views list movies and shows from local folders, drives,
-and network shares mounted in Finder. Archive
-playback, and direct network-share protocols are future work.
+and network shares mounted in Finder or added through the network browser.
 
 ## Code and tests
 
 - `Huehuecoyotl/` contains the SwiftUI app, file picker, sandbox configuration,
   and the macOS AVKit player view.
 - `crates/apple-api/` connects the SwiftUI library views to the existing Rust core
-  for folder scans, the catalog, and local playback requests.
+  for folder scans, the catalog, and local and network playback requests.
 - `Playback/` is a local Swift package containing media-source validation, a playback
   session, and security-scoped file access. It depends only on Apple frameworks
   and has no AppKit or UI dependency.
@@ -85,4 +91,4 @@ provide a remote-friendly source browser and use AVKit’s tvOS controls. Each c
 can pass a local file or a direct stream to the same playback session.
 
 The Apple client uses AVFoundation for its native playback path, libmpv for
-local MKV files, and the shared Rust core for the local catalog.
+local MKV and direct network streams, and the shared Rust core for the catalog.

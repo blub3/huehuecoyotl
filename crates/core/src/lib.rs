@@ -367,6 +367,9 @@ struct Inner {
     /// The library file a ticket plays (issue #33: what mpv reports during playback fills in
     /// the file's technical details when the probe could not).
     ticket_files: Mutex<HashMap<u64, i64>>,
+    // Direct playback before a folder is added to the catalog. Negative stream IDs
+    // are reserved for these tickets.
+    transient_streams: Mutex<HashMap<u64, Arc<dyn Source>>>,
     data_dir: PathBuf,
     /// BCP-47 UI language for metadata ("de-DE").
     language: String,
@@ -592,6 +595,7 @@ impl Core {
             tasks: Mutex::default(),
             tickets: Mutex::default(),
             ticket_files: Mutex::default(),
+            transient_streams: Mutex::default(),
             data_dir: data_dir.to_path_buf(),
             language: if language.is_empty() {
                 "en-US".into()
@@ -634,6 +638,15 @@ impl Core {
             let inner = weak
                 .upgrade()
                 .ok_or_else(|| VfsError::Internal("core closed".into()))?;
+            if id < 0 {
+                return inner
+                    .transient_streams
+                    .lock()
+                    .unwrap()
+                    .get(&id.unsigned_abs())
+                    .cloned()
+                    .ok_or_else(|| VfsError::NotFound("the playback connection closed".into()));
+            }
             // Issue #205: through the folder's archive layer, so files inside archives play,
             // also from folders on this computer.
             huehuecoyotl_stream::block_on(inner.archive_source(id))
@@ -883,6 +896,8 @@ impl Core {
     pub fn release_playback_ticket(&self, ticket: u64) {
         self.inner.tickets.lock().unwrap().remove(&ticket);
         self.inner.ticket_files.lock().unwrap().remove(&ticket);
+        let _rt = self.rt.enter();
+        self.inner.transient_streams.lock().unwrap().remove(&ticket);
     }
 
     /// Wait for writes already submitted to the catalog, including the last
@@ -993,6 +1008,7 @@ impl Drop for Core {
         let _rt = self.rt.enter();
         self.inner.archive_layers.lock().unwrap().clear();
         self.inner.remotes.lock().unwrap().clear();
+        self.inner.transient_streams.lock().unwrap().clear();
         self.inner.probe.lock().unwrap().take();
     }
 }

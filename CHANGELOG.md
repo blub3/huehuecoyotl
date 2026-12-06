@@ -13,6 +13,7 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
   list using the same playback state rules as Linux.
 - Browse movie, show, and episode details on macOS, with posters, TMDB metadata, and a season picker.
 - Correct movie and show matches on macOS with TMDB search, a preview, and manual match locking.
+- Browse network shares on macOS and play audio and video directly through the shared streaming backend.
 
 ## 3.1.0 – 2026-12-05 (Linux and Windows)
 

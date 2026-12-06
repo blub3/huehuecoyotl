@@ -5,7 +5,10 @@
 #import <dlfcn.h>
 #import <mpv/client.h>
 #import <mpv/render_gl.h>
+#import <mpv/stream_cb.h>
 #import <os/log.h>
+
+extern int coyotl_stream_open(void *context, char *uri, mpv_stream_cb_info *info);
 
 // Keep libmpv's OpenGL integration in this file. It uses the same render API
 // and render-before-load ordering as the Linux player.
@@ -51,6 +54,8 @@ static void *getGLSymbol(void *context, const char *name) {
 
 @implementation CoyotlMKVView {
     NSURL *_url;
+    NSArray<NSString *> *_subtitles;
+    id _lifetime;
     CoyotlMKVUpdate _update;
     CoyotlGLView *_video;
     CoyotlRenderRelay *_relay;
@@ -64,10 +69,16 @@ static void *getGLSymbol(void *context, const char *name) {
     uint64_t _startMilliseconds;
 }
 
-- (instancetype)initWithURL:(NSURL *)url startAtMilliseconds:(uint64_t)start update:(CoyotlMKVUpdate)update {
+- (instancetype)initWithURL:(NSURL *)url
+        startAtMilliseconds:(uint64_t)start
+                  subtitles:(NSArray<NSString *> *)subtitles
+                   lifetime:(id)lifetime
+                     update:(CoyotlMKVUpdate)update {
     self = [super initWithFrame:NSZeroRect];
     if (self) {
         _url = url;
+        _subtitles = [subtitles copy];
+        _lifetime = lifetime;
         _startMilliseconds = start;
         _awaitingResume = start > 0;
         _update = [update copy];
@@ -114,10 +125,10 @@ static void *getGLSymbol(void *context, const char *name) {
     GLint interval = 1;
     [context setValues:&interval forParameter:NSOpenGLCPSwapInterval];
 
-    _scoped = [_url startAccessingSecurityScopedResource];
+    _scoped = _url.isFileURL && [_url startAccessingSecurityScopedResource];
     _player = mpv_create();
     if (_player == NULL) {
-        [self fail:NSLocalizedString(@"The MKV playback engine could not start.", nil)];
+        [self fail:NSLocalizedString(@"The playback engine could not start.", nil)];
         return;
     }
     const char *options[][2] = {
@@ -134,6 +145,13 @@ static void *getGLSymbol(void *context, const char *name) {
     if (result < 0) {
         [self fail:@(mpv_error_string(result))];
         return;
+    }
+    if ([_url.scheme isEqualToString:@"coyotl"]) {
+        result = mpv_stream_cb_add_ro(_player, "coyotl", NULL, coyotl_stream_open);
+        if (result < 0) {
+            [self fail:@(mpv_error_string(result))];
+            return;
+        }
     }
 
     mpv_opengl_init_params gl = {.get_proc_address = getGLSymbol};
@@ -155,7 +173,7 @@ static void *getGLSymbol(void *context, const char *name) {
     _relay.view = _video;
     mpv_render_context_set_update_callback(_renderer, requestFrame, (__bridge void *)_relay);
 
-    const char *path = _url.fileSystemRepresentation;
+    const char *path = _url.isFileURL ? _url.fileSystemRepresentation : _url.absoluteString.UTF8String;
     char start[64];
     snprintf(start, sizeof start, "start=%llu.%03llu",
              (unsigned long long)(_startMilliseconds / 1000),
@@ -195,7 +213,11 @@ static void *getGLSymbol(void *context, const char *name) {
     if (update & MPV_RENDER_UPDATE_FRAME) {
         _renderedFrames++;
         if (_renderedFrames == 1) {
-            os_log(OS_LOG_DEFAULT, "libmpv rendered the first MKV frame");
+            if (_url.isFileURL) {
+                os_log(OS_LOG_DEFAULT, "libmpv rendered the first MKV frame");
+            } else {
+                os_log(OS_LOG_DEFAULT, "libmpv rendered the first network video frame");
+            }
         }
     }
 }
@@ -207,6 +229,10 @@ static void *getGLSymbol(void *context, const char *name) {
         if (event->event_id == MPV_EVENT_NONE) break;
         if (event->event_id == MPV_EVENT_FILE_LOADED) {
             _ready = YES;
+            for (NSString *subtitle in _subtitles) {
+                const char *args[] = {"sub-add", subtitle.UTF8String, "auto", NULL};
+                mpv_command_async(_player, 0, args);
+            }
         } else if (event->event_id == MPV_EVENT_COMMAND_REPLY && event->reply_userdata == 1
                    && event->error < 0) {
             [self fail:@(mpv_error_string(event->error))];
@@ -232,7 +258,11 @@ static void *getGLSymbol(void *context, const char *name) {
         // checkpoint intact if the window closes before playback reaches it.
         if (positionResult < 0 || (!ended && position + 1 < _startMilliseconds / 1000.0)) return;
         _awaitingResume = NO;
-        os_log(OS_LOG_DEFAULT, "libmpv reached saved MKV position %{public}.3f s", position);
+        if (_url.isFileURL) {
+            os_log(OS_LOG_DEFAULT, "libmpv reached saved MKV position %{public}.3f s", position);
+        } else {
+            os_log(OS_LOG_DEFAULT, "libmpv reached saved network position %{public}.3f s", position);
+        }
     }
     _update(YES, paused != 0, ended != 0, position, duration, volume, nil);
 }
@@ -296,12 +326,17 @@ static void *getGLSymbol(void *context, const char *name) {
     mpv_handle *player = _player;
     _player = NULL;
     NSURL *url = _url;
+    id lifetime = _lifetime;
+    _lifetime = nil;
     BOOL scoped = _scoped;
     _scoped = NO;
-    if (player || scoped) {
+    if (player || scoped || lifetime) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            // mpv can still be reading while it shuts down on this queue.
+            __attribute__((objc_precise_lifetime)) id streamLifetime = lifetime;
             if (player) mpv_terminate_destroy(player);
             if (scoped) [url stopAccessingSecurityScopedResource];
+            (void)streamLifetime;
         });
     }
 }

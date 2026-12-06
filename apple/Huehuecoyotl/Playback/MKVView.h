@@ -9,7 +9,11 @@ typedef void (^CoyotlMKVUpdate)(BOOL ready, BOOL paused, BOOL ended, double posi
 
 @property (nonatomic, readonly) NSUInteger renderedFrames;
 
-- (instancetype)initWithURL:(NSURL *)url startAtMilliseconds:(uint64_t)start update:(CoyotlMKVUpdate)update;
+- (instancetype)initWithURL:(NSURL *)url
+        startAtMilliseconds:(uint64_t)start
+                  subtitles:(NSArray<NSString *> *)subtitles
+                   lifetime:(nullable id)lifetime
+                     update:(CoyotlMKVUpdate)update;
 - (void)togglePlayback;
 - (void)seekTo:(double)seconds;
 - (void)skipBy:(double)seconds;

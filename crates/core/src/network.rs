@@ -313,6 +313,84 @@ impl Inner {
     }
 }
 
+/// Resolve an existing catalog folder or the temporary connection from the share form.
+async fn direct_source(
+    inner: &Arc<Inner>,
+    source_id: Option<i64>,
+    spec_json: &str,
+    password: &str,
+    path: &str,
+) -> CResult<(Arc<dyn Source>, VPath, VPath)> {
+    let root = if let Some(id) = source_id {
+        let row = inner.lib.read(move |c| catalog::source(c, id)).await?;
+        let row = row.filter(|r| r.kind != "local").ok_or_else(|| {
+            CoreError::new(
+                ErrorKind::NotFound,
+                "The network folder is no longer in the library.",
+            )
+        })?;
+        VPath::new(format!(
+            "/{}",
+            row.root.unwrap_or_default().trim_matches('/')
+        ))
+    } else {
+        VPath::new("/")
+    };
+    let requested = if path.is_empty() {
+        root.clone()
+    } else {
+        VPath::new(path.trim_end_matches('/'))
+    };
+    let requested = if requested.as_str().is_empty() {
+        VPath::new("/")
+    } else {
+        requested
+    };
+    let p = requested.as_str();
+    if !p.starts_with('/')
+        || p.split('/').any(|part| matches!(part, "." | ".."))
+        || (root.as_str() != "/"
+            && requested != root
+            && !p
+                .strip_prefix(root.as_str())
+                .is_some_and(|s| s.starts_with('/')))
+    {
+        return Err(CoreError::new(
+            ErrorKind::Unsupported,
+            "Choose a path inside the network folder.",
+        ));
+    }
+
+    let source: Arc<dyn Source> = if let Some(id) = source_id {
+        inner.archive_source(id).await?
+    } else {
+        let spec = NetworkSpec::parse(spec_json)?;
+        inner.probe(&spec, password).await?
+    };
+    Ok((source, requested, root))
+}
+
+fn network_entries(listing: Vec<huehuecoyotl_vfs::Entry>, include_audio: bool) -> Vec<FsEntry> {
+    let mut entries: Vec<FsEntry> = listing
+        .into_iter()
+        .filter_map(|e| {
+            let kind = media_kind(&e.name);
+            (e.is_dir || kind == MediaKind::Video || (include_audio && kind == MediaKind::Audio))
+                .then_some(FsEntry {
+                    is_video: !e.is_dir && kind == MediaKind::Video,
+                    name: e.name,
+                    path: e.path.to_string(),
+                    is_dir: e.is_dir,
+                    size: e.size,
+                    progress: 0.0,
+                    watched: false,
+                })
+        })
+        .collect();
+    entries.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase()));
+    entries
+}
+
 /// Every minute, try to reach network sources that are offline; once one answers again it is
 /// marked online and rescanned, so changes made meanwhile show up.
 pub(crate) fn spawn_reconnect(inner: &Arc<Inner>) {
@@ -501,6 +579,124 @@ fn discover_blocking(secs: u64) -> Result<Vec<Discovered>, String> {
 }
 
 impl Core {
+    /// Forget the temporary browser connection when its credentials are no longer in use.
+    pub fn disconnect_network_browser(&self) {
+        let _rt = self.rt.enter();
+        self.inner.probe.lock().unwrap().take();
+    }
+
+    /// Browse audio, video and folders in a new connection or a saved network folder.
+    pub fn browse_direct_network(
+        &self,
+        request_id: u64,
+        source_id: Option<i64>,
+        spec_json: &str,
+        password: &str,
+        path: &str,
+    ) {
+        let (spec_json, password, path) =
+            (spec_json.to_owned(), password.to_owned(), path.to_owned());
+        self.spawn(request_id, move |inner| async move {
+            let (source, dir, root) =
+                direct_source(&inner, source_id, &spec_json, &password, &path).await?;
+            let listing = tokio::time::timeout(CONNECT_TIMEOUT, source.list(&dir))
+                .await
+                .map_err(|_| timeout_err())??;
+            let parent = dir
+                .parent()
+                .filter(|_| dir != root)
+                .map(|p| p.to_string())
+                .unwrap_or_default();
+            Ok(Event::Folder {
+                request_id,
+                path: dir.to_string(),
+                parent,
+                entries: network_entries(listing, true),
+            })
+        });
+    }
+
+    /// Play a file selected in the network browser. A scanned file uses the usual catalog ticket;
+    /// the temporary ticket otherwise holds the live connection without creating a catalog entry.
+    pub fn open_direct_network(
+        &self,
+        request_id: u64,
+        source_id: Option<i64>,
+        spec_json: &str,
+        password: &str,
+        path: &str,
+    ) {
+        let ticket_id = self
+            .next_ticket
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (spec_json, password, path) =
+            (spec_json.to_owned(), password.to_owned(), path.to_owned());
+        self.spawn(request_id, move |inner| async move {
+            let (source, path, _) =
+                direct_source(&inner, source_id, &spec_json, &password, &path).await?;
+            if let Some(id) = source_id {
+                let p = path.to_string();
+                if inner
+                    .lib
+                    .read(move |c| catalog::item_for_source_path(c, id, &p))
+                    .await?
+                    .is_some()
+                {
+                    let ticket = prepare_remote(&inner, id, path.as_str(), ticket_id).await?;
+                    return Ok(Event::Playback { request_id, ticket });
+                }
+            }
+            let entry = tokio::time::timeout(CONNECT_TIMEOUT, source.stat(&path))
+                .await
+                .map_err(|_| timeout_err())??;
+            if entry.is_dir
+                || !matches!(media_kind(&entry.name), MediaKind::Video | MediaKind::Audio)
+            {
+                return Err(CoreError::new(
+                    ErrorKind::Unsupported,
+                    "Choose an audio or video file.",
+                ));
+            }
+            let stream_id = -i64::try_from(ticket_id).map_err(|_| {
+                CoreError::new(ErrorKind::Internal, "Could not create a playback ticket.")
+            })?;
+            let siblings = match path.parent() {
+                Some(dir) => tokio::time::timeout(CONNECT_TIMEOUT, source.list(&dir))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_default(),
+                None => vec![],
+            };
+            let subtitles = find_sidecar_subtitles(&entry.name, &siblings)
+                .into_iter()
+                .map(|e| {
+                    sidecar(
+                        &entry.name,
+                        &e.name,
+                        huehuecoyotl_stream::url(stream_id, &e.path),
+                    )
+                })
+                .collect();
+            inner
+                .transient_streams
+                .lock()
+                .unwrap()
+                .insert(ticket_id, source);
+            Ok(Event::Playback {
+                request_id,
+                ticket: Ticket {
+                    ticket: ticket_id,
+                    title: entry.name,
+                    url: huehuecoyotl_stream::url(stream_id, &path),
+                    is_network: true,
+                    subtitles,
+                    ..Default::default()
+                },
+            })
+        });
+    }
+
     /// SFTP: the host key fingerprint of the server the dialog last connected to ("" for other
     /// protocols or before connecting), for the user to check before adding the library.
     pub fn network_host_key(&self) -> String {
@@ -533,22 +729,6 @@ impl Core {
                     return Err(e.into());
                 }
             };
-            let mut entries: Vec<FsEntry> = listing
-                .into_iter()
-                .filter(|e| e.is_dir || media_kind(&e.name) == MediaKind::Video)
-                .map(|e| FsEntry {
-                    is_video: !e.is_dir,
-                    name: e.name,
-                    path: e.path.to_string(),
-                    is_dir: e.is_dir,
-                    size: e.size,
-                    progress: 0.0,
-                    watched: false,
-                })
-                .collect();
-            entries.sort_by(|a, b| {
-                (!a.is_dir, a.name.to_lowercase()).cmp(&(!b.is_dir, b.name.to_lowercase()))
-            });
             let parent = match dir.parent() {
                 Some(p) if p != dir => p.to_string(),
                 _ => String::new(),
@@ -557,7 +737,7 @@ impl Core {
                 request_id,
                 path: dir.to_string(),
                 parent,
-                entries,
+                entries: network_entries(listing, false),
             })
         });
     }
