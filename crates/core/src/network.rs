@@ -215,8 +215,8 @@ impl Inner {
                 .read(move |c| huehuecoyotl_library::shares::folder_ids(c, share))
                 .await?;
             if let Some(s) = self.share_connection(&siblings) {
-                self.set_online(id, true);
                 self.remotes.lock().unwrap().insert(id, s.clone());
+                self.set_online(id, true);
                 return Ok(s);
             }
         }
@@ -231,7 +231,7 @@ impl Inner {
         let src = match res {
             Ok(s) => s,
             Err(e) => {
-                if matches!(e.kind, ErrorKind::Unreachable) {
+                if matches!(e.kind, ErrorKind::Unreachable | ErrorKind::Auth) {
                     self.set_online(id, false);
                 }
                 return Err(e);
@@ -246,8 +246,8 @@ impl Inner {
                 .write(move |c| catalog::set_source_config(c, id, &json))
                 .await;
         }
-        self.set_online(id, true);
         self.remotes.lock().unwrap().insert(id, src.clone());
+        self.set_online(id, true);
         // Issue #118: the share's own password worked: its folders' old entries can go.
         if let Some(share) = row.share_id
             && !cfg.password.is_empty()
@@ -270,6 +270,7 @@ impl Inner {
             tracing::info!(source_id = id, online, "network source state changed");
             if !online {
                 self.remotes.lock().unwrap().remove(&id);
+                self.forget_archives(id);
             }
             // The Sources page re-reads its list on ScanState.
             self.sink.post(Event::ScanState {
@@ -601,7 +602,13 @@ impl Core {
                 direct_source(&inner, source_id, &spec_json, &password, &path).await?;
             let listing = tokio::time::timeout(CONNECT_TIMEOUT, source.list(&dir))
                 .await
-                .map_err(|_| timeout_err())??;
+                .map_err(|_| timeout_err())
+                .and_then(|result| result.map_err(CoreError::from));
+            if let (Some(id), Err(error)) = (source_id, &listing)
+                && matches!(error.kind, ErrorKind::Unreachable | ErrorKind::Auth)
+            {
+                inner.set_online(id, false);
+            }
             let parent = dir
                 .parent()
                 .filter(|_| dir != root)
@@ -611,7 +618,7 @@ impl Core {
                 request_id,
                 path: dir.to_string(),
                 parent,
-                entries: network_entries(listing, true),
+                entries: network_entries(listing?, true),
             })
         });
     }

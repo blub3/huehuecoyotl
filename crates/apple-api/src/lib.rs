@@ -53,6 +53,7 @@ impl EventReceiver {
                         files: source.files,
                         scanning: source.scanning,
                         online: source.online,
+                        connecting: source.connecting,
                     })
                     .collect(),
             },
@@ -160,6 +161,19 @@ impl EventReceiver {
                 kind,
                 json,
             } => {
+                if kind == "shareSignIn" {
+                    let reply: Result<SmbShareList, _> = serde_json::from_str(&json);
+                    return self.send(match reply {
+                        Ok(list) => Message::NetworkShares {
+                            request_id,
+                            shares: list.shares.into_iter().map(|share| share.name).collect(),
+                        },
+                        Err(_) => Message::Error {
+                            request_id,
+                            message: "The server did not return a share list. Enter the share name to connect.".into(),
+                        },
+                    });
+                }
                 let action = match kind.as_str() {
                     "matchCandidates" => MatchAction::Search,
                     "matchPreview" => MatchAction::Preview,
@@ -231,6 +245,10 @@ enum Message {
         parent: String,
         entries: Vec<NetworkEntry>,
     },
+    NetworkShares {
+        request_id: u64,
+        shares: Vec<String>,
+    },
     ContinueWatching {
         request_id: u64,
         recent: Vec<Recent>,
@@ -267,6 +285,17 @@ struct Source {
     files: i64,
     scanning: bool,
     online: bool,
+    connecting: bool,
+}
+
+#[derive(Deserialize)]
+struct SmbShareList {
+    shares: Vec<SmbShare>,
+}
+
+#[derive(Deserialize)]
+struct SmbShare {
+    name: String,
 }
 
 #[derive(Serialize)]
@@ -501,6 +530,12 @@ enum Request {
         #[serde(default)]
         password: String,
     },
+    ListSmbShares {
+        id: u64,
+        spec: serde_json::Value,
+        #[serde(default)]
+        password: String,
+    },
     DisconnectNetwork {
         id: Option<u64>,
     },
@@ -627,6 +662,15 @@ impl Request {
             }
             Self::AddNetworkFolder { id, spec, password } => {
                 core.add_network_library(id, &spec.to_string(), &password);
+            }
+            Self::ListSmbShares { id, spec, password } => {
+                let server = serde_json::json!({
+                    "protocol": "smb",
+                    "host": spec.get("host"),
+                    "port": spec.get("port"),
+                    "user": spec.get("user").and_then(serde_json::Value::as_str).unwrap_or_default(),
+                });
+                core.share_sign_in(id, &server.to_string(), &password);
             }
             Self::DisconnectNetwork { id } => {
                 if let Some(id) = id {

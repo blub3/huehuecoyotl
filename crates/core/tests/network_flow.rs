@@ -233,8 +233,38 @@ fn flow(spec: &str) {
         .len() as usize
     );
 
-    step(spec, "stream the subtitle done; remove library");
-    core.remove_library(6, lib.id);
+    let source_id = lib.id;
+    let (core, rx) = if lib.kind == "smb" {
+        step(
+            spec,
+            "reopen the catalog and let startup reconnect the saved SMB folder",
+        );
+        drop(core);
+        let (tx, rx) = unbounded();
+        let reopened = Core::open(d.path(), "en-US", move |event| {
+            let _ = tx.send(event);
+        })
+        .unwrap();
+        wait(
+            &rx,
+            "automatic SMB startup scan",
+            |event| matches!(event, Event::ScanState { source_id: id, running: true, .. } if *id == source_id),
+        );
+        reopened.browse_direct_network(23, Some(source_id), "", "", "");
+        assert!(matches!(
+            wait(&rx, "browse after restart", |event| matches!(
+                event,
+                Event::Folder { request_id: 23, .. } | Event::Error { request_id: 23, .. }
+            )),
+            Event::Folder { path, .. } if path == "/Movies"
+        ));
+        (reopened, rx)
+    } else {
+        (core, rx)
+    };
+
+    step(spec, "remove library");
+    core.remove_library(6, source_id);
     let Event::Libraries { libraries, .. } = wait(&rx, "removed", |e| {
         matches!(e, Event::Libraries { request_id: 6, .. })
     }) else {

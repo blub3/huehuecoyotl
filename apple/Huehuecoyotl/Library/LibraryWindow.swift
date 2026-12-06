@@ -205,8 +205,11 @@ struct LibraryWindow: View {
                 } else if let message = scan?.message, !message.isEmpty {
                     Text(message)
                         .foregroundStyle(.secondary)
+                } else if source.connecting {
+                    ProgressView("Connecting…")
+                        .controlSize(.small)
                 } else if !source.online {
-                    Text("Folder unavailable")
+                    Text("Network folder unavailable")
                         .foregroundStyle(.secondary)
                 } else {
                     Text("\(source.files) files")

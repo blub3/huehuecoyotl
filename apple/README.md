@@ -16,11 +16,16 @@ show from the corresponding library view to play a local file supported by AVKit
 The app remembers read-only access to the folders you choose.
 
 Open **Network Shares** to connect to SMB, NFS, WebDAV, SFTP, FTP/FTPS, or S3
-with the Linux network backends. Browse folders and select a video or audio file
-to stream it through libmpv. SFTP requires the server's SHA-256 fingerprint.
+with the Linux network backends. **Nearby Servers** searches automatically using
+Bonjour. Choose a server to fill in its address and protocol. For SMB, enter
+your credentials and choose **List Shares**, or type a known share name directly.
+Browse folders and select a video or audio file to stream it through libmpv.
+SFTP requires the server's SHA-256 fingerprint.
 Choose **Add Folder to Library** to scan a folder into Movies and Shows and
-return to it from **Sources**. Saved video entries use the catalog's resume
-and watched state.
+return to it from **Network Shares** or **Sources**. The app keeps saved share
+passwords in Keychain, reconnects when it starts, and retries unavailable
+sources in the background. Saved video entries use the catalog's resume and
+watched state.
 
 Select a movie or show to open its details. Shows open on the season containing
 the next episode. Use the season picker to browse other seasons, and select an

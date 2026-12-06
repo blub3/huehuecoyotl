@@ -28,6 +28,7 @@
 		A00100000000000000000014 /* VideoMatchSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000001B /* VideoMatchSheet.swift */; };
 		A00100000000000000000015 /* NetworkShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000001C /* NetworkShare.swift */; };
 		A00100000000000000000016 /* NetworkBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000001D /* NetworkBrowser.swift */; };
+		A00100000000000000000017 /* NetworkDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000001E /* NetworkDiscovery.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -72,6 +73,7 @@
 		A0020000000000000000001B /* VideoMatchSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoMatchSheet.swift; sourceTree = "<group>"; };
 		A0020000000000000000001C /* NetworkShare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkShare.swift; sourceTree = "<group>"; };
 		A0020000000000000000001D /* NetworkBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkBrowser.swift; sourceTree = "<group>"; };
+		A0020000000000000000001E /* NetworkDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkDiscovery.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -142,6 +144,7 @@
 				A0020000000000000000001B /* VideoMatchSheet.swift */,
 				A0020000000000000000001C /* NetworkShare.swift */,
 				A0020000000000000000001D /* NetworkBrowser.swift */,
+			A0020000000000000000001E /* NetworkDiscovery.swift */,
 			);
 			path = Library;
 			sourceTree = "<group>";
@@ -268,6 +271,7 @@
 				A00100000000000000000014 /* VideoMatchSheet.swift in Sources */,
 				A00100000000000000000015 /* NetworkShare.swift in Sources */,
 				A00100000000000000000016 /* NetworkBrowser.swift in Sources */,
+				A00100000000000000000017 /* NetworkDiscovery.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

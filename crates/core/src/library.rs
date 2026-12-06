@@ -22,12 +22,16 @@ fn internal(e: impl std::fmt::Display) -> CoreError {
 pub(crate) async fn library_list(inner: &Arc<Inner>) -> Result<Vec<LibraryInfo>, CoreError> {
     let rows = inner.lib.read(catalog::libraries).await?;
     let scanning = inner.scanning.lock().unwrap().clone();
-    let offline = inner.offline.lock().unwrap().clone();
+    let online = inner.remotes.lock().unwrap();
+    let offline = inner.offline.lock().unwrap();
     Ok(rows
         .into_iter()
         .map(|l| LibraryInfo {
             scanning: scanning.contains(&l.id),
             online: !offline.contains(&l.id),
+            connecting: l.kind != "local"
+                && !offline.contains(&l.id)
+                && !online.contains_key(&l.id),
             id: l.id,
             root: crate::network::display_url(&l.kind, &l.config_json, &l.root),
             kind: l.kind,

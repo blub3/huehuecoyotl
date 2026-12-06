@@ -8,6 +8,7 @@ struct LibrarySource: Decodable, Identifiable {
     let files: Int
     let scanning: Bool
     let online: Bool
+    let connecting: Bool
 
     var isLocal: Bool { kind == "local" }
 }
@@ -73,6 +74,7 @@ struct LibraryEvent: Decodable {
         case watchStateChanged = "watch_state_changed"
         case keyStatus = "key_status"
         case networkFolder = "network_folder"
+        case networkShares = "network_shares"
     }
 
     let type: Kind
@@ -87,6 +89,7 @@ struct LibraryEvent: Decodable {
     let path: String?
     let parent: String?
     let entries: [NetworkEntry]?
+    let shares: [String]?
     let streamUrl: String?
     let title: String?
     let tracked: Bool?
@@ -117,6 +120,7 @@ struct LibraryRequest: Encodable {
         case matchChoose = "match_choose"
         case matchAgain = "match_again"
         case browseNetwork = "browse_network"
+        case listSmbShares = "list_smb_shares"
         case openNetwork = "open_network"
         case addNetworkFolder = "add_network_folder"
         case disconnectNetwork = "disconnect_network"

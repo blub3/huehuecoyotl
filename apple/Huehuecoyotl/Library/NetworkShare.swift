@@ -16,6 +16,16 @@ enum NetworkProtocol: String, Encodable, CaseIterable {
 
     var supportsTLS: Bool { self == .webdav || self == .ftp || self == .s3 }
 
+    func defaultPort(tls: Bool) -> Int {
+        switch self {
+        case .smb: return 445
+        case .nfs: return 2049
+        case .webdav, .s3: return tls ? 443 : 80
+        case .sftp: return 22
+        case .ftp: return 21
+        }
+    }
+
     var location: String {
         switch self {
         case .smb: return String(localized: "Share")

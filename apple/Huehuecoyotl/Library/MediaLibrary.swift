@@ -29,6 +29,9 @@ final class MediaLibrary: ObservableObject {
     @Published private(set) var networkNotice: String?
     @Published private(set) var isBrowsingNetwork = false
     @Published private(set) var isSavingNetworkFolder = false
+    @Published private(set) var smbShares: [String]?
+    @Published private(set) var smbLookupError: String?
+    @Published private(set) var isListingSMBShares = false
     @Published private(set) var total = 0
     @Published private(set) var offset = 0
     @Published private(set) var isLoadingPage = false
@@ -80,6 +83,7 @@ final class MediaLibrary: ObservableObject {
     private var networkTarget: NetworkTarget?
     private var networkRequest: UInt64?
     private var networkSaveRequest: UInt64?
+    private var smbLookupRequest: UInt64?
     private var collection: Collection = .movie
     private var needsPageRefresh = false
     let episodePageSize = 40
@@ -293,6 +297,27 @@ final class MediaLibrary: ObservableObject {
         return false
     }
 
+    var isBrowsingSavedSource: Bool {
+        if case .saved = networkTarget { return true }
+        return false
+    }
+
+    func listSMBShares(_ spec: NetworkSpec, password: String) {
+        guard let bridge else { return }
+        clearSMBLookup()
+        let id = nextID()
+        smbLookupRequest = id
+        isListingSMBShares = true
+        bridge.submit(LibraryRequest(type: .listSmbShares, id: id, spec: spec, password: password))
+    }
+
+    func clearSMBLookup() {
+        smbLookupRequest = nil
+        smbShares = nil
+        smbLookupError = nil
+        isListingSMBShares = false
+    }
+
     func connectNetwork(_ spec: NetworkSpec, password: String) {
         disconnectNetwork()
         networkTarget = .temporary(spec, password: password)
@@ -309,6 +334,7 @@ final class MediaLibrary: ObservableObject {
 
     func disconnectNetwork() {
         bridge?.submit(LibraryRequest(type: .disconnectNetwork, id: networkRequest))
+        clearSMBLookup()
         if playbackRequest?.fromNetworkBrowser == true {
             playbackRequest = nil
         }
@@ -328,6 +354,11 @@ final class MediaLibrary: ObservableObject {
         networkNotice = nil
         isBrowsingNetwork = true
         bridge.submit(request)
+    }
+
+    func retrySavedNetworkFolder() {
+        guard isBrowsingSavedSource else { return }
+        browseNetwork(path: "")
     }
 
     func playNetwork(_ entry: NetworkEntry, session: MacPlaybackSession) {
@@ -478,6 +509,11 @@ final class MediaLibrary: ObservableObject {
             networkRequest = nil
             isBrowsingNetwork = false
             networkFolder = NetworkFolder(path: path, parent: event.parent ?? "", entries: entries)
+        case .networkShares:
+            guard let id = event.requestId, id == smbLookupRequest else { return }
+            smbLookupRequest = nil
+            isListingSMBShares = false
+            smbShares = event.shares ?? []
         case .playback:
             guard let ticket = event.ticket else { return }
             guard let request = playbackRequest, request.id == event.requestId else {
@@ -512,8 +548,8 @@ final class MediaLibrary: ObservableObject {
         case .scan:
             guard let id = event.sourceId, let running = event.running else { return }
             scanStatus[id] = ScanStatus(running: running, message: event.message ?? "")
+            refreshSources()
             if !running {
-                refreshSources()
                 refreshPage()
             }
         case .changed:
@@ -534,6 +570,11 @@ final class MediaLibrary: ObservableObject {
                 networkSaveRequest = nil
                 isSavingNetworkFolder = false
                 networkError = event.message
+                return
+            } else if smbLookupRequest == id {
+                smbLookupRequest = nil
+                isListingSMBShares = false
+                smbLookupError = event.message
                 return
             } else if matching?.pending?.id == id {
                 matching?.pending = nil

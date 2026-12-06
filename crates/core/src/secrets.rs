@@ -157,9 +157,11 @@ pub fn load_password(reference: &str) -> String {
     if keystore_disabled() {
         return String::new();
     }
-    let p = keyring::Entry::new(SERVICE, reference)
-        .and_then(|e| e.get_password())
-        .unwrap_or_default();
+    let p = match keyring::Entry::new(SERVICE, reference).and_then(|e| e.get_password()) {
+        Ok(p) => p,
+        // A locked or temporarily inaccessible keychain can work on the next attempt.
+        Err(_) => return String::new(),
+    };
     memory()
         .lock()
         .unwrap()

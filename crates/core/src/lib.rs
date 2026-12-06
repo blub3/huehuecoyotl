@@ -67,8 +67,10 @@ pub struct LibraryInfo {
     pub name: String,
     /// Local folder, or a display URL without credentials (`smb://nas/media/Movies`).
     pub root: String,
-    /// Network sources: false while the server cannot be reached.
+    /// Network sources: false after the server cannot be reached or rejects sign-in.
     pub online: bool,
+    /// A saved network source has not yet been reached in this session.
+    pub connecting: bool,
     pub files: i64,
     pub last_scan_ms: i64,
     pub scanning: bool,
