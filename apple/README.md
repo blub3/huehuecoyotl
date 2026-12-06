@@ -19,6 +19,11 @@ Choose a chapter to jump to it, or use **Previous Chapter** and **Next Chapter**
 with the buttons or the Page Up and Page Down keys. The libmpv seek bar marks
 chapter starts.
 
+Use the speed menu for the Linux presets from 0.5× to 2×, or choose **Normal**
+to return to 1×. The **Playback** menu and ⌘[ / ⌘] change speed in 0.25× steps
+within the player's supported range. Changing speed while paused keeps playback
+paused and sets the speed for when it resumes.
+
 Linux is the reference for macOS feature and playback behavior. The Mac app uses
 the same Rust core and SQLite catalog to scan movie and show folders. Under
 **Sources**, add a folder, rescan, or remove it from the catalog. Open a movie or

@@ -37,6 +37,7 @@ typedef void (^CoyotlMKVUpdate)(BOOL ready, BOOL paused, BOOL ended, double posi
 @property (nonatomic, copy) NSArray<NSString *> *subtitleLanguages;
 @property (nonatomic) BOOL subtitlesOff;
 @property (nonatomic) BOOL startsPaused;
+@property (nonatomic) double initialSpeed;
 @property (nonatomic, copy, nullable) void (^tracksChanged)(NSArray<CoyotlMediaTrack *> *tracks);
 @property (nonatomic, copy, nullable) void (^chaptersChanged)(NSArray<CoyotlChapter *> *chapters);
 @property (nonatomic, copy, nullable) void (^chapterChanged)(NSInteger index);
@@ -50,6 +51,7 @@ typedef void (^CoyotlMKVUpdate)(BOOL ready, BOOL paused, BOOL ended, double posi
 - (void)seekTo:(double)seconds;
 - (void)skipBy:(double)seconds;
 - (void)changeVolume:(double)volume;
+- (BOOL)changeSpeed:(double)speed;
 - (void)selectAudioTrack:(int64_t)trackID;
 - (void)selectSubtitleTrack:(int64_t)trackID;
 - (void)jumpToChapter:(NSInteger)index;

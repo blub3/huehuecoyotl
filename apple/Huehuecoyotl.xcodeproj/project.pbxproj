@@ -30,6 +30,7 @@
 		A00100000000000000000016 /* NetworkBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000001D /* NetworkBrowser.swift */; };
 		A00100000000000000000017 /* NetworkDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000001E /* NetworkDiscovery.swift */; };
 		A00100000000000000000018 /* ChapterControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000001F /* ChapterControls.swift */; };
+		A00100000000000000000019 /* PlaybackSpeedControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000020 /* PlaybackSpeedControls.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -76,6 +77,7 @@
 		A0020000000000000000001D /* NetworkBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkBrowser.swift; sourceTree = "<group>"; };
 		A0020000000000000000001E /* NetworkDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkDiscovery.swift; sourceTree = "<group>"; };
 		A0020000000000000000001F /* ChapterControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChapterControls.swift; sourceTree = "<group>"; };
+		A00200000000000000000020 /* PlaybackSpeedControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackSpeedControls.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -158,6 +160,7 @@
 				A00200000000000000000012 /* MKVView.h */,
 				A00200000000000000000013 /* MKVPlayer.swift */,
 			A0020000000000000000001F /* ChapterControls.swift */,
+			A00200000000000000000020 /* PlaybackSpeedControls.swift */,
 				A00200000000000000000014 /* MacPlaybackSession.swift */,
 			);
 			path = Playback;
@@ -276,6 +279,7 @@
 				A00100000000000000000016 /* NetworkBrowser.swift in Sources */,
 				A00100000000000000000017 /* NetworkDiscovery.swift in Sources */,
 				A00100000000000000000018 /* ChapterControls.swift in Sources */,
+				A00100000000000000000019 /* PlaybackSpeedControls.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

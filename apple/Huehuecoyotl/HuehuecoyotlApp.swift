@@ -54,6 +54,7 @@ struct HuehuecoyotlApp: App {
                 Button("Open URL…") { showsURLEntry = true }
                     .keyboardShortcut("l")
             }
+            PlaybackSpeedCommands(session: session)
         }
 
         Settings {

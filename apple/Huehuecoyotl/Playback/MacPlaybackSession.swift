@@ -10,11 +10,14 @@ final class MacPlaybackSession: ObservableObject {
     private var nativeChanges: AnyCancellable?
     private var nativePause: AnyCancellable?
     private var nativeEnd: AnyCancellable?
+    private var nativeReady: AnyCancellable?
+    private var nativeRate: AnyCancellable?
     private var mkvChanges: AnyCancellable?
     private var timer: Timer?
     private var access: SecurityScopedGrant?
     private var tracking: Tracking?
     private var playbackTracks = PlaybackTracks()
+    private var preferredSpeed = PlaybackSpeed.normal
     private(set) var mediaID = UUID()
 
     struct Tracking {
@@ -43,6 +46,19 @@ final class MacPlaybackSession: ObservableObject {
 
     var source: MediaSource? { mkv?.source ?? native.state.source }
 
+    var playbackSpeed: Double { mkv?.speed ?? Double(native.player.defaultRate) }
+
+    var playbackSpeedRange: ClosedRange<Double> {
+        if let mkv, mkv.status.ready { return PlaybackSpeed.range }
+        if case .ready = native.state, mkv == nil { return nativePlaybackSpeedRange }
+        return PlaybackSpeed.normal...PlaybackSpeed.normal
+    }
+
+    var canChangePlaybackSpeed: Bool {
+        let range = playbackSpeedRange
+        return range.lowerBound < range.upperBound
+    }
+
     var canAttachSubtitleToNativeVideo: Bool {
         guard mkv == nil, case .ready = native.state,
               let size = native.player.currentItem?.presentationSize else { return false }
@@ -53,6 +69,13 @@ final class MacPlaybackSession: ObservableObject {
         nativeChanges = native.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
+        nativeReady = native.$state.sink { [weak self] state in
+            guard let self, self.mkv == nil, case .ready = state else { return }
+            self.changeNativePlaybackSpeed(self.preferredSpeed)
+        }
+        nativeRate = native.player.publisher(for: \.defaultRate, options: [.new])
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.objectWillChange.send() }
         nativePause = native.player.publisher(for: \.timeControlStatus)
             .receive(on: DispatchQueue.main)
             .removeDuplicates()
@@ -82,6 +105,8 @@ final class MacPlaybackSession: ObservableObject {
             let lifetime = recordProgress ? nil : tracking.map(StreamLease.init)
             openWithLibmpv(source, startAt: startAt, lifetime: lifetime)
         } else {
+            // AVKit guarantees 1× through 2×. Other rates depend on the ready item's capabilities.
+            native.player.defaultRate = Float((1...2).contains(preferredSpeed) ? preferredSpeed : PlaybackSpeed.normal)
             native.open(source, startAt: Double(startAt) / 1_000)
         }
         if self.tracking != nil {
@@ -94,6 +119,9 @@ final class MacPlaybackSession: ObservableObject {
     }
 
     func close() {
+        if canChangePlaybackSpeed {
+            preferredSpeed = playbackSpeed
+        }
         checkpoint()
         releaseTicket()
         mkvChanges = nil
@@ -104,10 +132,44 @@ final class MacPlaybackSession: ObservableObject {
         mediaID = UUID()
     }
 
+    func changePlaybackSpeed(_ speed: Double) {
+        guard canChangePlaybackSpeed, speed.isFinite else { return }
+        let range = playbackSpeedRange
+        let rate = min(max(speed, range.lowerBound), range.upperBound)
+        if let mkv {
+            objectWillChange.send()
+            mkv.changeSpeed(rate)
+            preferredSpeed = mkv.speed
+        } else {
+            changeNativePlaybackSpeed(rate)
+            preferredSpeed = Double(native.player.defaultRate)
+        }
+    }
+
+    private var nativePlaybackSpeedRange: ClosedRange<Double> {
+        guard let item = native.player.currentItem, item.status == .readyToPlay else {
+            return PlaybackSpeed.normal...PlaybackSpeed.normal
+        }
+        let minimum = item.canPlaySlowForward ? PlaybackSpeed.range.lowerBound : PlaybackSpeed.normal
+        let maximum = item.canPlayFastForward ? PlaybackSpeed.range.upperBound : 2
+        return minimum...maximum
+    }
+
+    private func changeNativePlaybackSpeed(_ speed: Double) {
+        let range = nativePlaybackSpeedRange
+        let rate = Float(min(max(speed, range.lowerBound), range.upperBound))
+        let player = native.player
+        guard player.defaultRate != rate else { return }
+        let playing = player.timeControlStatus != .paused
+        player.defaultRate = rate
+        if playing { player.rate = rate }
+    }
+
     func addSubtitle(_ url: URL) {
         if let mkv {
             mkv.addSubtitle(url)
         } else if canAttachSubtitleToNativeVideo, let source = native.state.source {
+            preferredSpeed = playbackSpeed
             let seconds = native.player.currentTime().seconds
             let duration = native.player.currentItem?.duration.seconds ?? 0
             let canResume = seconds.isFinite && seconds > 0 && seconds < Double(Int64.max) / 1_000 &&
@@ -122,15 +184,21 @@ final class MacPlaybackSession: ObservableObject {
                                startsPaused: Bool = false, initialSubtitle: URL? = nil) {
         let playback = MKVPlayback(source: source, startAt: startAt, options: playbackTracks,
                                    lifetime: lifetime, startsPaused: startsPaused,
-                                   initialSubtitle: initialSubtitle) { [weak self] preferences in
+                                   initialSubtitle: initialSubtitle, speed: preferredSpeed) { [weak self] preferences in
             guard let tracking = self?.tracking else { return }
             tracking.library.submit(.init(type: .setTrackPreferences, id: nil, ticket: tracking.ticket,
                                           trackPreferences: preferences))
         }
         mkv = playback
         var wasPaused = false
+        var wasReady = false
         mkvChanges = playback.$status.sink { [weak self, weak playback] status in
-            guard let self, self.mkv === playback, status.ready else { return }
+            guard let self, self.mkv === playback else { return }
+            if status.ready != wasReady {
+                wasReady = status.ready
+                self.objectWillChange.send()
+            }
+            guard status.ready else { return }
             let paused = status.paused && !wasPaused
             wasPaused = status.paused
             guard paused || status.ended else { return }

@@ -35,6 +35,7 @@ final class MKVPlayback: ObservableObject {
     let id = UUID()
     weak var view: CoyotlMKVView?
     @Published private(set) var status = Status()
+    @Published private(set) var speed: Double
     @Published private(set) var tracks: [CoyotlMediaTrack] = []
     @Published private(set) var chapters: [PlaybackChapter] = []
     @Published private(set) var currentChapter: Int?
@@ -42,13 +43,15 @@ final class MKVPlayback: ObservableObject {
     @Published private(set) var subtitleError: String?
 
     init(source: MediaSource, startAt: UInt64, options: PlaybackTracks, lifetime: AnyObject?,
-         startsPaused: Bool, initialSubtitle: URL?, savePreferences: @escaping (TrackPreferences) -> Void) {
+         startsPaused: Bool, initialSubtitle: URL?, speed: Double,
+         savePreferences: @escaping (TrackPreferences) -> Void) {
         self.source = source
         self.startAt = startAt
         self.options = options
         self.lifetime = lifetime
         self.startsPaused = startsPaused
         self.initialSubtitle = initialSubtitle
+        self.speed = speed
         self.savePreferences = savePreferences
         preferences = options.preferences
     }
@@ -74,6 +77,7 @@ final class MKVPlayback: ObservableObject {
         view.subtitleLanguages = options.subtitleLanguages
         view.subtitlesOff = preferences.subOff
         view.startsPaused = startsPaused
+        view.initialSpeed = speed
         view.tracksChanged = { [weak self] tracks in self?.tracks = tracks }
         view.chaptersChanged = { [weak self] entries in
             let chapters = entries.map { PlaybackChapter(id: $0.index, title: $0.title, start: $0.start) }
@@ -84,6 +88,11 @@ final class MKVPlayback: ObservableObject {
         view.chapterChanged = { [weak self] index in self?.currentChapter = index >= 0 ? index : nil }
         self.view = view
         return view
+    }
+
+    func changeSpeed(_ speed: Double) {
+        guard speed != self.speed, view?.changeSpeed(speed) == true else { return }
+        self.speed = speed
     }
 
     func selectAudio(_ id: Int64) {
@@ -127,6 +136,7 @@ final class MKVPlayback: ObservableObject {
 struct MKVPlayer: View {
     @ObservedObject var playback: MKVPlayback
     let openSubtitle: () -> Void
+    let changeSpeed: (Double) -> Void
     @State private var seeking = false
     @State private var seekPosition = 0.0
 
@@ -216,6 +226,7 @@ struct MKVPlayer: View {
                 Spacer()
                 audioMenu
                 subtitleMenu
+                PlaybackSpeedMenu(speed: playback.speed, select: changeSpeed)
                 Slider(value: Binding(
                     get: { min(100, status.volume) },
                     set: { playback.view?.changeVolume($0) }

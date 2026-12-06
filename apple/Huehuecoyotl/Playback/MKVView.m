@@ -153,6 +153,7 @@ static void *getGLSymbol(void *context, const char *name) {
         _scopedSubtitles = [NSMutableArray array];
         _audioLanguages = @[];
         _subtitleLanguages = @[];
+        _initialSpeed = 1;
         _lifetime = lifetime;
         _startMilliseconds = start;
         _awaitingResume = start > 0;
@@ -217,6 +218,7 @@ static void *getGLSymbol(void *context, const char *name) {
         mpv_set_option_string(_player, options[i][0], options[i][1]);
     }
     if (_startsPaused) mpv_set_option_string(_player, "pause", "yes");
+    mpv_set_option(_player, "speed", MPV_FORMAT_DOUBLE, &_initialSpeed);
     if (_audioLanguages.count) {
         mpv_set_option_string(_player, "alang", [_audioLanguages componentsJoinedByString:@","].UTF8String);
     }
@@ -394,6 +396,11 @@ static void *getGLSymbol(void *context, const char *name) {
     if (_player == NULL) return;
     double level = volume;
     mpv_set_property_async(_player, 0, "volume", MPV_FORMAT_DOUBLE, &level);
+}
+
+- (BOOL)changeSpeed:(double)speed {
+    if (!_player || !_ready || !isfinite(speed)) return NO;
+    return mpv_set_property_async(_player, 0, "speed", MPV_FORMAT_DOUBLE, &speed) >= 0;
 }
 
 - (NSArray<CoyotlMediaTrack *> *)tracksFromNode:(const mpv_node *)node {

@@ -19,13 +19,17 @@ struct PlayerWindow: View {
     var body: some View {
         Group {
             if let mkv = session.mkv {
-                MKVPlayer(playback: mkv, openSubtitle: { openSubtitle() }).id(mkv.id)
+                MKVPlayer(playback: mkv, openSubtitle: { openSubtitle() },
+                          changeSpeed: { session.changePlaybackSpeed($0) }).id(mkv.id)
             } else {
                 switch session.native.state {
                 case .idle:
                     welcome
                 case .loading, .ready:
-                    NativePlayback(player: session.native.player, ready: session.native.state.isReady)
+                    NativePlayback(player: session.native.player, ready: session.native.state.isReady,
+                                   speeds: PlaybackSpeed.choices(current: session.playbackSpeed,
+                                                                 in: session.native.state.isReady
+                                                                    ? session.playbackSpeedRange : PlaybackSpeed.range))
                         .overlay {
                             if case .loading = session.native.state {
                                 ProgressView("Opening media…")
@@ -134,12 +138,13 @@ struct PlayerWindow: View {
 private struct NativePlayback: View {
     let player: AVPlayer
     let ready: Bool
+    let speeds: [Double]
     @State private var chapters: [PlaybackChapter] = []
 
     var body: some View {
         let item = ready ? player.currentItem : nil
         VStack(spacing: 0) {
-            NativePlayerView(player: player)
+            NativePlayerView(player: player, speeds: speeds)
             if ready, !chapters.isEmpty {
                 TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                     let position = player.currentTime().seconds
@@ -194,12 +199,14 @@ private extension PlaybackSession.State {
 
 private struct NativePlayerView: NSViewRepresentable {
     let player: AVPlayer
+    let speeds: [Double]
 
     func makeNSView(context: Context) -> AVPlayerView {
         let view = AVPlayerView()
         view.player = player
         view.controlsStyle = .floating
         view.showsFullScreenToggleButton = true
+        configureSpeeds(on: view)
         return view
     }
 
@@ -207,5 +214,12 @@ private struct NativePlayerView: NSViewRepresentable {
         if view.player !== player {
             view.player = player
         }
+        configureSpeeds(on: view)
+    }
+
+    @MainActor
+    private func configureSpeeds(on view: AVPlayerView) {
+        guard view.speeds.map(\.rate) != speeds.map(Float.init) else { return }
+        view.speeds = speeds.map { AVPlaybackSpeed(rate: Float($0), localizedName: PlaybackSpeed.title($0)) }
     }
 }
