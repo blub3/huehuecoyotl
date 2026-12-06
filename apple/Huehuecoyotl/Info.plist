@@ -14,6 +14,7 @@
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>public.mpeg-4</string>
+				<string>org.matroska.mkv</string>
 				<string>com.apple.quicktime-movie</string>
 				<string>public.mpeg-4-audio</string>
 				<string>public.mp3</string>
@@ -26,5 +27,27 @@
 	<string>AppIcon</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.entertainment</string>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>org.matroska.mkv</string>
+			<key>UTTypeDescription</key>
+			<string>Matroska Video</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.movie</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>mkv</string>
+				</array>
+				<key>public.mime-type</key>
+				<string>video/x-matroska</string>
+			</dict>
+		</dict>
+	</array>
 </dict>
 </plist>

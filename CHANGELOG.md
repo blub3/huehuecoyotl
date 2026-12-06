@@ -6,6 +6,9 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 
 - Start the native macOS client with local audio and video playback, direct HTTPS and HLS playback,
   and a shared AVFoundation Swift package for future iOS, iPadOS and tvOS clients.
+- Add native macOS Sources, Movies and Shows views using the Linux app's Rust scanner
+  and catalog, with remembered read-only folder access and local playback from the library.
+- Play local MKV files in the native macOS app with libmpv, including files on mounted shares.
 
 ## 3.1.0 – 2026-12-05 (Linux and Windows)
 

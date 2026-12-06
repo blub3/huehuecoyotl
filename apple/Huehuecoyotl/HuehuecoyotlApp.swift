@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import HuehuecoyotlPlayback
+import UniformTypeIdentifiers
 
 @main
 @MainActor
@@ -13,12 +14,15 @@ struct HuehuecoyotlApp: App {
     var body: some Scene {
         let session = appDelegate.session
         Window("Huehuecoyotl", id: "player") {
-            PlayerWindow(
+            LibraryWindow(
+                library: appDelegate.library,
                 session: session,
                 openFile: { showsFilePicker = true },
                 openURL: { showsURLEntry = true }
             )
-            .fileImporter(isPresented: $showsFilePicker, allowedContentTypes: [.audiovisualContent]) { result in
+            .fileImporter(isPresented: $showsFilePicker, allowedContentTypes: [
+                .audiovisualContent, UTType(importedAs: "org.matroska.mkv", conformingTo: .movie)
+            ]) { result in
                 switch result {
                 case .success(let url):
                     openFile(url)
@@ -27,7 +31,10 @@ struct HuehuecoyotlApp: App {
                 }
             }
             .sheet(isPresented: $showsURLEntry) {
-                OpenURLSheet { session.open($0) }
+                OpenURLSheet {
+                    appDelegate.library.cancelPendingPlayback()
+                    session.open($0)
+                }
             }
             .alert("Couldn’t open file", isPresented: Binding(
                 get: { fileError != nil },
@@ -37,6 +44,7 @@ struct HuehuecoyotlApp: App {
             } message: {
                 Text(fileError ?? "")
             }
+            .task { await appDelegate.library.run(session: session) }
             .onDisappear { session.close() }
         }
         .defaultSize(width: 920, height: 600)
@@ -55,16 +63,19 @@ struct HuehuecoyotlApp: App {
             fileError = String(localized: "Choose an audio or video file.")
             return
         }
+        appDelegate.library.cancelPendingPlayback()
         appDelegate.session.open(source)
     }
 }
 
 @MainActor
 private final class PlayerAppDelegate: NSObject, NSApplicationDelegate {
-    let session = PlaybackSession()
+    let session = MacPlaybackSession()
+    let library = MediaLibrary()
 
     func application(_ application: NSApplication, open urls: [URL]) {
         if let source = urls.lazy.compactMap({ MediaSource(fileURL: $0) }).first {
+            library.cancelPendingPlayback()
             session.open(source)
         }
     }

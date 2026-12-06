@@ -4,11 +4,30 @@ The macOS development build opens local audio and video files and direct HTTPS
 media links, including HLS streams. Playback uses the macOS controls for seeking,
 volume, fullscreen video, and audio and subtitle selection when tracks are available.
 
+Local MKV files, including files on Finder-mounted shares, use libmpv and FFmpeg.
+This follows the Linux player’s renderer and keeps playback in the same Mac window.
+The MKV controls support pause, seek, ten-second jumps, volume, track cycling,
+and fullscreen.
+
+Linux is the reference for macOS feature and playback behavior. The Mac app uses
+the same Rust core and SQLite catalog to scan movie and show folders. Under
+**Sources**, add a folder, rescan, or remove it from the catalog. Open a movie or
+show from the corresponding library view to play a local file supported by AVKit.
+The app remembers read-only access to the folders you choose.
+
 ## Run on macOS
 
-Use macOS 13 Ventura or newer and Xcode 15.2 or newer. Open `apple/Huehuecoyotl.xcodeproj`
+Use macOS 13 Ventura or newer, Xcode 15.2 or newer, and Rust 1.95 or newer.
+Install Rust with [rustup](https://rust-lang.org/tools/install/). For a universal
+build, install both desktop targets with `rustup target add x86_64-apple-darwin aarch64-apple-darwin`.
+Open `apple/Huehuecoyotl.xcodeproj`
 in Xcode, select **Huehuecoyotl** and **My Mac**, and press **⌘R**. The project uses ad hoc
 signing for local development and needs no Apple Developer account.
+
+The first build downloads a checksum-pinned [LGPL libmpv development runtime](https://github.com/178meorg/libmpv-macos-build/releases/tag/v0.42.3)
+for each requested Mac architecture. Xcode embeds its libraries and build
+notices in the app. The download includes the same major libmpv and FFmpeg
+versions used by the Linux reference player.
 
 To build and open the app from the repository root:
 
@@ -24,20 +43,23 @@ or press **⌘L** to enter a media URL. The app has read-only access to user-sel
 The development bundle and build products live under the repository’s ignored `build/` directory.
 
 Try an H.264/AAC MP4 or an MP3 first. Container and codec support follows the OS and
-hardware. The native client is at the playback stage. Library scanning, watch history,
-metadata and direct network-share protocols are future work. Files selected on drives or
-shares already mounted in Finder use the same local playback path.
+hardware. The first library views list movies and shows from local folders, drives,
+and network shares mounted in Finder. Watch history, metadata controls, archive
+playback, and direct network-share protocols are future work.
 
 ## Code and tests
 
 - `Huehuecoyotl/` contains the SwiftUI app, file picker, sandbox configuration,
   and the macOS AVKit player view.
+- `crates/apple-api/` connects the SwiftUI library views to the existing Rust core
+  for folder scans, the catalog, and local playback requests.
 - `Playback/` is a local Swift package containing media-source validation, a playback
   session, and security-scoped file access. It depends only on Apple frameworks
   and has no AppKit or UI dependency.
 
 ```sh
 swift test --package-path apple/Playback --scratch-path build/apple/SwiftPM
+cargo test --locked -p huehuecoyotl-apple-api
 ```
 
 The package supports macOS 13, iOS/iPadOS 16, and tvOS 16. Future iPhone and iPad
@@ -45,7 +67,5 @@ targets can provide a Files picker and AVKit player controller. An Apple TV targ
 provide a remote-friendly source browser and use AVKit’s tvOS controls. Each client
 can pass a local file or a direct stream to the same playback session.
 
-The Apple client uses AVFoundation for its first playback milestone. To share the
-existing Rust library and network features in a later milestone, start with the
-headless core API and assess an Apple-compatible bridge. Validate codec compatibility
-with real media when deciding whether to support a second playback engine.
+The Apple client uses AVFoundation for its native playback path, libmpv for
+local MKV files, and the shared Rust core for the local catalog.

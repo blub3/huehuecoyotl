@@ -3,33 +3,37 @@ import HuehuecoyotlPlayback
 import SwiftUI
 
 struct PlayerWindow: View {
-    @ObservedObject var session: PlaybackSession
+    @ObservedObject var session: MacPlaybackSession
     let openFile: () -> Void
     let openURL: () -> Void
 
     var body: some View {
         Group {
-            switch session.state {
-            case .idle:
-                welcome
-            case .loading, .ready:
-                NativePlayerView(player: session.player)
-                    .overlay {
-                        if case .loading = session.state {
-                            ProgressView("Opening media…")
-                                .padding()
-                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-                                .allowsHitTesting(false)
+            if let mkv = session.mkv {
+                MKVPlayer(playback: mkv).id(mkv.id)
+            } else {
+                switch session.native.state {
+                case .idle:
+                    welcome
+                case .loading, .ready:
+                    NativePlayerView(player: session.native.player)
+                        .overlay {
+                            if case .loading = session.native.state {
+                                ProgressView("Opening media…")
+                                    .padding()
+                                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                                    .allowsHitTesting(false)
+                            }
                         }
-                    }
-            case .failed(let source, let message):
-                playbackError(title: source.title, message: message)
+                case .failed(let source, let message):
+                    playbackError(title: source.title, message: message)
+                }
             }
         }
         .frame(minWidth: 480, maxWidth: .infinity, minHeight: 320, maxHeight: .infinity)
-        .navigationTitle(session.state.source?.title ?? "Huehuecoyotl")
+        .navigationTitle(session.source?.title ?? "Huehuecoyotl")
         .toolbar {
-            if session.state.source != nil {
+            if session.source != nil {
                 Button(action: openFile) {
                     Label("Open File…", systemImage: "folder")
                 }

@@ -15,6 +15,10 @@ The Flatpak contains no FFmpeg: it uses the KDE runtime's. With Flathub's separa
 extension installed, the running app also loads that extension's GPL-licensed FFmpeg, x264 and
 x265. They are not part of this product's release files.
 
+The macOS development build embeds the LGPL libmpv and FFmpeg runtime from
+https://github.com/178meorg/libmpv-macos-build/releases/tag/v0.42.3 as dynamic libraries.
+Its licences and build information are in Contents/Resources/libmpv.
+
 The Huehuecoyotl logo (assets/logo and the icons generated from it) is not covered by the
 Apache License 2.0; see assets/logo/LICENSE, packaged as Logo/LICENSE in the macOS app.
 

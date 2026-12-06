@@ -14,6 +14,12 @@
 		A00100000000000000000006 /* NOTICE in Resources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000008 /* NOTICE */; };
 		A00100000000000000000007 /* Logo licence in Copy Files */ = {isa = PBXBuildFile; fileRef = A00200000000000000000009 /* Logo licence */; };
 		A00100000000000000000008 /* HuehuecoyotlPlayback in Frameworks */ = {isa = PBXBuildFile; productRef = A00800000000000000000002 /* HuehuecoyotlPlayback */; };
+		A00100000000000000000009 /* RustLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000000C /* RustLibrary.swift */; };
+		A0010000000000000000000A /* MediaLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000000D /* MediaLibrary.swift */; };
+		A0010000000000000000000B /* LibraryWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000000E /* LibraryWindow.swift */; };
+		A0010000000000000000000C /* MKVView.m in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000011 /* MKVView.m */; };
+		A0010000000000000000000D /* MKVPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000013 /* MKVPlayer.swift */; };
+		A0010000000000000000000E /* MacPlaybackSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000014 /* MacPlaybackSession.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -40,6 +46,16 @@
 		A00200000000000000000009 /* Logo licence */ = {isa = PBXFileReference; lastKnownFileType = text; name = "Logo licence"; path = ../assets/logo/LICENSE; sourceTree = SOURCE_ROOT; };
 		A0020000000000000000000A /* Huehuecoyotl.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Huehuecoyotl.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A0020000000000000000000B /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = App.xcconfig; sourceTree = "<group>"; };
+		A0020000000000000000000C /* RustLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RustLibrary.swift; sourceTree = "<group>"; };
+		A0020000000000000000000D /* MediaLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaLibrary.swift; sourceTree = "<group>"; };
+		A0020000000000000000000E /* LibraryWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryWindow.swift; sourceTree = "<group>"; };
+		A0020000000000000000000F /* AppleCore.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = AppleCore.h; sourceTree = "<group>"; };
+		A00200000000000000000010 /* build-core.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "build-core.sh"; sourceTree = "<group>"; };
+		A00200000000000000000011 /* MKVView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MKVView.m; sourceTree = "<group>"; };
+		A00200000000000000000012 /* MKVView.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MKVView.h; sourceTree = "<group>"; };
+		A00200000000000000000013 /* MKVPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MKVPlayer.swift; sourceTree = "<group>"; };
+		A00200000000000000000014 /* MacPlaybackSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPlaybackSession.swift; sourceTree = "<group>"; };
+		A00200000000000000000015 /* build-mpv.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "build-mpv.sh"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -56,6 +72,8 @@
 			isa = PBXGroup;
 			children = (
 				A00300000000000000000002 /* Huehuecoyotl */,
+				A00200000000000000000010 /* build-core.sh */,
+				A00200000000000000000015 /* build-mpv.sh */,
 				A00300000000000000000004 /* Licences */,
 				A00300000000000000000003 /* Products */,
 			);
@@ -71,6 +89,8 @@
 				A00200000000000000000005 /* Huehuecoyotl.entitlements */,
 				A0020000000000000000000B /* App.xcconfig */,
 				A00200000000000000000006 /* AppIcon.icns */,
+				A00300000000000000000005 /* Library */,
+				A00300000000000000000006 /* Playback */,
 			);
 			path = Huehuecoyotl;
 			sourceTree = "<group>";
@@ -91,6 +111,28 @@
 			name = Licences;
 			sourceTree = "<group>";
 		};
+		A00300000000000000000005 /* Library */ = {
+			isa = PBXGroup;
+			children = (
+				A0020000000000000000000C /* RustLibrary.swift */,
+				A0020000000000000000000D /* MediaLibrary.swift */,
+				A0020000000000000000000E /* LibraryWindow.swift */,
+				A0020000000000000000000F /* AppleCore.h */,
+			);
+			path = Library;
+			sourceTree = "<group>";
+		};
+		A00300000000000000000006 /* Playback */ = {
+			isa = PBXGroup;
+			children = (
+				A00200000000000000000011 /* MKVView.m */,
+				A00200000000000000000012 /* MKVView.h */,
+				A00200000000000000000013 /* MKVPlayer.swift */,
+				A00200000000000000000014 /* MacPlaybackSession.swift */,
+			);
+			path = Playback;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -98,6 +140,8 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = A00700000000000000000002 /* Target configurations */;
 			buildPhases = (
+				A00400000000000000000005 /* Build Rust Library */,
+				A00400000000000000000006 /* Embed libmpv */,
 				A00400000000000000000001 /* Sources */,
 				A00400000000000000000002 /* Frameworks */,
 				A00400000000000000000003 /* Resources */,
@@ -148,6 +192,36 @@
 		};
 /* End PBXResourcesBuildPhase section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		A00400000000000000000005 /* Build Rust Library */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ("$(SRCROOT)/build-core.sh",);
+			name = "Build Rust Library";
+			outputPaths = ("$(DERIVED_FILE_DIR)/libhuehuecoyotl_apple_api.a",);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/sh \"$SRCROOT/build-core.sh\"\n";
+		};
+		A00400000000000000000006 /* Embed libmpv */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ("$(SRCROOT)/build-mpv.sh",);
+			name = "Embed libmpv";
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/mpv/include/mpv/client.h",
+				"$(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)/libmpv.2.dylib",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/sh \"$SRCROOT/build-mpv.sh\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		A00400000000000000000001 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -156,6 +230,12 @@
 				A00100000000000000000001 /* HuehuecoyotlApp.swift in Sources */,
 				A00100000000000000000002 /* PlayerWindow.swift in Sources */,
 				A00100000000000000000003 /* OpenURLSheet.swift in Sources */,
+				A00100000000000000000009 /* RustLibrary.swift in Sources */,
+				A0010000000000000000000A /* MediaLibrary.swift in Sources */,
+				A0010000000000000000000B /* LibraryWindow.swift in Sources */,
+				A0010000000000000000000C /* MKVView.m in Sources */,
+				A0010000000000000000000D /* MKVPlayer.swift in Sources */,
+				A0010000000000000000000E /* MacPlaybackSession.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
