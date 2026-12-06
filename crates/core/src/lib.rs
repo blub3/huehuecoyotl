@@ -407,6 +407,8 @@ struct Inner {
     gates: Mutex<HashMap<i64, Arc<download::Gate>>>,
     /// Pause and cancel of the copies that are running, by `local_copy` id.
     downloads: Mutex<HashMap<i64, Arc<download::Ctl>>>,
+    /// Serialize copy commands because a show, season, and episode can address the same copies.
+    download_commands: tokio::sync::Mutex<()>,
     /// Issue #8: the play queue's task, its ticket numbers, and the tickets whose track was
     /// counted as played.
     queue_tx: Mutex<Option<tokio::sync::mpsc::UnboundedSender<(u64, playqueue::Op)>>>,
@@ -629,6 +631,7 @@ impl Core {
             merge_undo: Mutex::default(),
             gates: Mutex::default(),
             downloads: Mutex::default(),
+            download_commands: tokio::sync::Mutex::default(),
             queue_tx: Mutex::default(),
             music_ticket: AtomicU64::new(playqueue::FIRST_MUSIC_TICKET),
             counted: Mutex::default(),
@@ -1325,6 +1328,66 @@ mod tests {
         assert!(!ticket.is_network);
         assert!(Path::new(&ticket.url).starts_with(dir.path().join("data/Saved")));
         assert_eq!(std::fs::read(ticket.url).unwrap(), b"offline movie fixture");
+    }
+
+    #[test]
+    fn overlapping_show_and_season_saves_copy_each_episode_once() {
+        use huehuecoyotl_library::{catalog, copies};
+
+        let (dir, core, rx) = core();
+        let mount = dir.path().join("mount");
+        for (season, count) in [(1, 2), (2, 1)] {
+            let folder = mount.join(format!("Offline Series/Season {season}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            for episode in 1..=count {
+                std::fs::write(
+                    folder.join(format!("Offline Series S{season:02}E{episode:02}.mkv")),
+                    b"episode fixture",
+                )
+                .unwrap();
+            }
+        }
+        core.add_library(100, mount.to_str().unwrap(), "video");
+        let source_id = loop {
+            if let Event::ScanState {
+                source_id,
+                running: false,
+                ..
+            } = next(&rx)
+            {
+                break source_id;
+            }
+        };
+        let (show, season) = core
+            .rt
+            .block_on(core.inner.lib.write(move |c| {
+                catalog::record_network_mount(c, source_id)?;
+                let show =
+                    c.query_row("SELECT id FROM item WHERE kind = 'show'", [], |r| r.get(0))?;
+                let season = c.query_row(
+                    "SELECT id FROM item WHERE kind = 'season' AND season_no = 1",
+                    [],
+                    |r| r.get(0),
+                )?;
+                Ok((show, season))
+            }))
+            .unwrap();
+
+        core.rt.block_on(async {
+            let (season_result, show_result) = tokio::join!(
+                download::save(&core.inner, season, 0),
+                download::save(&core.inner, show, 0)
+            );
+            assert_eq!(season_result.unwrap().len() + show_result.unwrap().len(), 3);
+        });
+        let saved = core.rt.block_on(core.inner.lib.read(copies::all)).unwrap();
+        assert_eq!(
+            saved
+                .into_iter()
+                .filter(|copy| copy.main_id.is_none())
+                .count(),
+            3
+        );
     }
 
     #[test]

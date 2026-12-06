@@ -51,6 +51,12 @@ Finder. **Downloads** shows progress and offers pause, resume, retry, and remova
 of the local copy. Completed downloads appear under **Saved Offline** and keep
 the same watched status and resume position as the original.
 
+On a show’s detail page, use **Save Show Offline** to save its available network
+episodes, or select a season and choose **Save Season Offline**. The batch
+control shows the number of episodes saved and lets you pause, resume, retry,
+or remove the copies for that show or season. Use **Play Season** to start its
+next episode. Individual episodes remain available in **Downloads**.
+
 Open **Network Shares** to connect to SMB, NFS, WebDAV, SFTP, FTP/FTPS, or S3
 with the Linux network backends. **Nearby Servers** searches automatically using
 Bonjour. Choose a server to fill in its address and protocol. For SMB, enter

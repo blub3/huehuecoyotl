@@ -81,6 +81,9 @@ struct LibraryDetailView: View {
                 } else {
                     Text("Not in Library").foregroundStyle(.secondary)
                 }
+                if detail.item.kind == .show {
+                    OfflineGroupControl(library: library, item: detail.item)
+                }
                 if movieOrShow {
                     Button("Fix Match…") { fixMatch(detail.item) }
                 }
@@ -141,9 +144,17 @@ struct LibraryDetailView: View {
                 Text(season.overview).foregroundStyle(.secondary)
             }
             if let season, season.onDisk {
-                Button(season.isWatched ? "Mark Season as Unwatched" : "Mark Season as Watched") {
-                    library.setWatched(!season.isWatched, itemID: season.id)
+                HStack {
+                    Button {
+                        play(season.id)
+                    } label: {
+                        Label("Play Season", systemImage: "play.fill")
+                    }
+                    Button(season.isWatched ? "Mark Season as Unwatched" : "Mark Season as Watched") {
+                        library.setWatched(!season.isWatched, itemID: season.id)
+                    }
                 }
+                OfflineGroupControl(library: library, item: season)
             }
             if let error = library.episodeError {
                 Label(error, systemImage: "exclamationmark.triangle")

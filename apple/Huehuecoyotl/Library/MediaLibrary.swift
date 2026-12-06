@@ -27,6 +27,7 @@ final class MediaLibrary: ObservableObject {
 
     @Published private(set) var sources: [LibrarySource] = []
     @Published private(set) var downloads: [OfflineDownload] = []
+    @Published private(set) var offlineGroupStates: [Int64: OfflineGroupState] = [:]
     @Published private(set) var isLoadingDownloads = false
     @Published private var offlineActions: [UInt64: Int64] = [:]
     @Published private(set) var items: [LibraryItem] = []
@@ -108,6 +109,8 @@ final class MediaLibrary: ObservableObject {
     private var sourceRequest: UInt64?
     private var downloadsRequest: UInt64?
     private var needsDownloadsRefresh = false
+    private var offlineGroupRequests: [Int64: UInt64] = [:]
+    private var pendingOfflineGroupRefresh: Set<Int64> = []
     private var lastSourceResponse: UInt64 = 0
     private var pageRequest: UInt64?
     private var browseDebounce: Task<Void, Never>?
@@ -237,6 +240,21 @@ final class MediaLibrary: ObservableObject {
         bridge.submit(.init(type: .deleteDownload, id: id, downloadId: download.id))
     }
 
+    func pauseOfflineGroup(_ itemID: Int64) {
+        bridge?.submit(.init(type: .pauseOfflineGroup, id: nil, itemId: itemID))
+    }
+
+    func resumeOfflineGroup(_ itemID: Int64) {
+        bridge?.submit(.init(type: .resumeOfflineGroup, id: nil, itemId: itemID))
+    }
+
+    func deleteOfflineGroup(_ itemID: Int64) {
+        guard let bridge, !isChangingOfflineCopy(for: itemID) else { return }
+        let id = nextID()
+        offlineActions[id] = itemID
+        bridge.submit(.init(type: .deleteOfflineGroup, id: id, itemId: itemID))
+    }
+
     func playDownload(_ download: OfflineDownload, session: MacPlaybackSession) {
         guard download.state == .done else { return }
         play(itemID: download.itemId, access: nil, session: session, startOver: false, fileID: download.fileId)
@@ -253,6 +271,28 @@ final class MediaLibrary: ObservableObject {
         isLoadingDownloads = true
         needsDownloadsRefresh = false
         bridge.submit(.init(type: .downloads, id: id))
+    }
+
+    private func refreshOfflineGroups() {
+        let showID = detail?.item.kind == .show ? detail?.item.id : nil
+        let active = Set([showID, seasonID].compactMap { $0 })
+        offlineGroupRequests = offlineGroupRequests.filter { active.contains($0.key) }
+        pendingOfflineGroupRefresh.formIntersection(active)
+        for id in Set(offlineGroupStates.keys).subtracting(active) {
+            offlineGroupStates.removeValue(forKey: id)
+        }
+        for id in active { requestOfflineGroup(id) }
+    }
+
+    private func requestOfflineGroup(_ itemID: Int64) {
+        guard let bridge else { return }
+        guard offlineGroupRequests[itemID] == nil else {
+            pendingOfflineGroupRefresh.insert(itemID)
+            return
+        }
+        let id = nextID()
+        offlineGroupRequests[itemID] = id
+        bridge.submit(.init(type: .offlineGroupState, id: id, itemId: itemID))
     }
 
     func select(_ collection: Collection) {
@@ -358,6 +398,7 @@ final class MediaLibrary: ObservableObject {
         detail = nil
         detailError = nil
         selectSeason(nil)
+        refreshOfflineGroups()
         refreshDetail()
     }
 
@@ -371,6 +412,7 @@ final class MediaLibrary: ObservableObject {
         isLoadingEpisodes = false
         episodeRequest = nil
         episodeError = nil
+        refreshOfflineGroups()
         requestEpisodes(at: 0)
     }
 
@@ -779,6 +821,7 @@ final class MediaLibrary: ObservableObject {
             guard let id = event.requestId, id == detailRequest, let detail = event.detail else { return }
             detailRequest = nil
             self.detail = detail
+            refreshOfflineGroups()
             if needsDetailRefresh { refreshDetail() }
         case .episodes:
             guard let id = event.requestId, id == episodeRequest, let items = event.items,
@@ -856,10 +899,12 @@ final class MediaLibrary: ObservableObject {
             refreshSources()
             if !running {
                 refreshPage()
+                refreshOfflineGroups()
             }
         case .changed:
             refreshSources()
             refreshItems()
+            refreshOfflineGroups()
         case .watchStateChanged:
             refreshItems()
         case .downloads:
@@ -871,9 +916,17 @@ final class MediaLibrary: ObservableObject {
                 if needsDownloadsRefresh { refreshDownloads() }
             } else if offlineActions.removeValue(forKey: id) != nil {
                 refreshDownloads()
+                refreshOfflineGroups()
             }
         case .downloadsChanged:
             refreshDownloads()
+            refreshOfflineGroups()
+        case .offlineGroupState:
+            guard let itemID = event.itemId, let id = event.requestId,
+                  offlineGroupRequests[itemID] == id, let state = event.offlineGroupState else { return }
+            offlineGroupRequests[itemID] = nil
+            if offlineGroupStates[itemID] != state { offlineGroupStates[itemID] = state }
+            if pendingOfflineGroupRefresh.remove(itemID) != nil { requestOfflineGroup(itemID) }
         case .error:
             guard let id = event.requestId else { return }
             if let change = sourceChange, change.requestID == id {
@@ -921,6 +974,10 @@ final class MediaLibrary: ObservableObject {
                 isLoadingDownloads = false
             } else if offlineActions.removeValue(forKey: id) != nil {
                 refreshDownloads()
+                refreshOfflineGroups()
+            } else if let group = offlineGroupRequests.first(where: { $0.value == id }) {
+                offlineGroupRequests[group.key] = nil
+                pendingOfflineGroupRefresh.remove(group.key)
             } else if followingEpisodeRequest == id {
                 followingEpisodeRequest = nil
                 let waiting = autoplayAfterLookup != nil

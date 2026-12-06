@@ -31,6 +31,92 @@ struct OfflineDownload: Decodable, Identifiable {
     }
 }
 
+struct OfflineGroupState: Decodable, Equatable {
+    let state: OfflineDownload.State?
+    let saved: Int
+    let saveable: Int
+    let bytesDone: UInt64
+    let size: UInt64
+    let error: String
+
+    var hasCopies: Bool { state != nil || saved > 0 }
+
+    var progress: Double? {
+        guard size > 0, state == .running || state == .queued || state == .paused else { return nil }
+        return min(1, Double(bytesDone) / Double(size))
+    }
+}
+
+struct OfflineGroupControl: View {
+    @ObservedObject var library: MediaLibrary
+    let item: LibraryItem
+    @State private var confirmsRemoval = false
+
+    var body: some View {
+        if let status = library.offlineGroupStates[item.id], status.saveable > 0 || status.hasCopies {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    if status.hasCopies {
+                        groupMenu(status)
+                    } else {
+                        Button {
+                            library.saveOffline(itemID: item.id)
+                        } label: {
+                            Label(saveTitle, systemImage: "arrow.down.circle")
+                        }
+                    }
+                    if status.hasCopies, status.saveable > 0 {
+                        Text("\(status.saved) of \(status.saveable) episodes saved")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(library.isChangingOfflineCopy(for: item.id))
+                if let progress = status.progress {
+                    ProgressView(value: progress)
+                        .frame(maxWidth: 240)
+                        .accessibilityLabel("Offline download progress")
+                }
+                if status.state == .failed, !status.error.isEmpty {
+                    Text(status.error).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            .confirmationDialog("Remove Offline Copies?", isPresented: $confirmsRemoval, titleVisibility: .visible) {
+                Button("Remove Offline Copies", role: .destructive) { library.deleteOfflineGroup(item.id) }
+            } message: {
+                Text("This removes the offline episodes in “\(item.title)” from this Mac.")
+            }
+        }
+    }
+
+    private var saveTitle: LocalizedStringKey {
+        item.kind == .season ? "Save Season Offline" : "Save Show Offline"
+    }
+
+    private func groupMenu(_ status: OfflineGroupState) -> some View {
+        Menu {
+            switch status.state {
+            case .queued, .running:
+                Button("Pause") { library.pauseOfflineGroup(item.id) }
+            case .paused:
+                Button("Resume") { library.resumeOfflineGroup(item.id) }
+            case .failed:
+                Button("Try Again") { library.resumeOfflineGroup(item.id) }
+            case .outdated:
+                Button("Save Again") { library.saveOffline(itemID: item.id) }
+            case nil:
+                Button("Save Remaining Episodes") { library.saveOffline(itemID: item.id) }
+            case .done:
+                EmptyView()
+            }
+            Button("Remove Offline Copies…", role: .destructive) { confirmsRemoval = true }
+        } label: {
+            Label(status.state?.title ?? saveTitle,
+                  systemImage: status.state == .done ? "checkmark.circle" : "arrow.down.circle")
+        }
+    }
+}
+
 struct OfflineSaveButton: View {
     @ObservedObject var library: MediaLibrary
     let item: LibraryItem
@@ -61,7 +147,7 @@ struct OfflineDownloadsView: View {
                 } else {
                     VStack(spacing: 8) {
                         Text("No Offline Downloads").font(.title2)
-                        Text("Use Save Offline on a network movie or episode to keep a local copy.")
+                        Text("Save a network movie, episode, season, or show to watch it offline.")
                             .foregroundStyle(.secondary)
                     }
                     .multilineTextAlignment(.center)

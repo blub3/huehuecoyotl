@@ -179,6 +179,15 @@ impl EventReceiver {
                     .collect(),
             },
             Event::DownloadProgress { kind, .. } if kind == "saved" => Message::DownloadsChanged,
+            Event::SaveState {
+                request_id,
+                item_id,
+                info,
+            } => Message::OfflineGroupState {
+                request_id,
+                item_id,
+                offline_group_state: info.into(),
+            },
             Event::KeyStatus {
                 request_id,
                 has_key,
@@ -304,6 +313,11 @@ enum Message {
         downloads: Vec<OfflineDownload>,
     },
     DownloadsChanged,
+    OfflineGroupState {
+        request_id: u64,
+        item_id: i64,
+        offline_group_state: OfflineGroupState,
+    },
     KeyStatus {
         request_id: u64,
         has_key: bool,
@@ -468,6 +482,29 @@ struct OfflineDownload {
 }
 
 #[derive(Serialize)]
+struct OfflineGroupState {
+    state: Option<String>,
+    saved: i64,
+    saveable: i64,
+    bytes_done: u64,
+    size: u64,
+    error: String,
+}
+
+impl From<huehuecoyotl_core::SaveInfo> for OfflineGroupState {
+    fn from(info: huehuecoyotl_core::SaveInfo) -> Self {
+        Self {
+            state: (info.state != "none").then_some(info.state),
+            saved: info.saved,
+            saveable: info.saveable,
+            bytes_done: info.bytes_done,
+            size: info.size,
+            error: info.error,
+        }
+    }
+}
+
+#[derive(Serialize)]
 struct Recent {
     id: i64,
     title: String,
@@ -601,6 +638,20 @@ enum Request {
         item_id: i64,
         #[serde(default)]
         file_id: i64,
+    },
+    OfflineGroupState {
+        id: u64,
+        item_id: i64,
+    },
+    PauseOfflineGroup {
+        item_id: i64,
+    },
+    ResumeOfflineGroup {
+        item_id: i64,
+    },
+    DeleteOfflineGroup {
+        id: u64,
+        item_id: i64,
     },
     PauseDownload {
         download_id: i64,
@@ -811,6 +862,10 @@ impl Request {
                 item_id,
                 file_id,
             } => core.save_item(id, item_id, file_id),
+            Self::OfflineGroupState { id, item_id } => core.save_state(id, item_id),
+            Self::PauseOfflineGroup { item_id } => core.pause_saved_item(item_id),
+            Self::ResumeOfflineGroup { item_id } => core.resume_saved_item(item_id),
+            Self::DeleteOfflineGroup { id, item_id } => core.delete_saved_item(id, item_id),
             Self::PauseDownload { download_id } => core.pause_download(download_id),
             Self::ResumeDownload { download_id } => core.resume_download(download_id),
             Self::DeleteDownload { id, download_id } => core.delete_download(id, download_id),
@@ -1129,6 +1184,14 @@ mod tests {
         assert_eq!(seasons.len(), 2);
         assert_eq!(seasons[0]["season_no"], 1);
         assert_eq!(seasons[1]["season_no"], 2);
+        library.send(json!({
+            "type": "offline_group_state", "id": 32, "item_id": seasons[0]["id"]
+        }));
+        let offline = library.event(|event| event["request_id"] == 32);
+        assert_eq!(offline["type"], "offline_group_state");
+        assert_eq!(offline["item_id"], seasons[0]["id"]);
+        assert_eq!(offline["offline_group_state"]["saveable"], 0);
+        assert_eq!(offline["offline_group_state"]["state"], Value::Null);
         assert_eq!(show_detail["detail"]["next_up"]["episode_no"], 1);
         library.send(json!({
             "type": "episodes", "id": 22, "season_id": seasons[0]["id"], "offset": 1, "limit": 1

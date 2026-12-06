@@ -843,6 +843,7 @@ async fn family(inner: &Arc<Inner>, id: i64) -> CResult<Vec<Copy>> {
 /// or of every episode of a season or show. Already saved or running copies are kept; failed
 /// and outdated ones are made again. Returns the new main rows.
 pub(crate) async fn save(inner: &Arc<Inner>, item_id: i64, file_id: i64) -> CResult<Vec<i64>> {
+    let _command = inner.download_commands.lock().await;
     // Issue #66: an audiobook saves all of its files that are on network sources.
     if let Some(files) = book_files(inner, item_id).await? {
         let mut made = Vec::new();
@@ -1631,6 +1632,7 @@ fn display_title(c: &rusqlite::Connection, id: i64) -> huehuecoyotl_library::Res
 
 /// Delete every saved copy (Settings → Storage), or those of one source (a removed library).
 pub(crate) async fn delete_saved(inner: &Arc<Inner>, source: Option<i64>) -> CResult<usize> {
+    let _command = inner.download_commands.lock().await;
     let ids: Vec<i64> = inner
         .lib
         .read(copies::all)
@@ -1684,6 +1686,7 @@ impl crate::Core {
     pub fn pause_download(&self, id: i64) {
         let inner = self.inner.clone();
         self.rt.spawn(async move {
+            let _command = inner.download_commands.lock().await;
             if let Err(e) = pause(&inner, id).await {
                 tracing::error!(id, "pausing a download failed: {}", e.message);
             }
@@ -1694,6 +1697,7 @@ impl crate::Core {
     pub fn resume_download(&self, id: i64) {
         let inner = self.inner.clone();
         self.rt.spawn(async move {
+            let _command = inner.download_commands.lock().await;
             if let Err(e) = resume(&inner, id).await {
                 tracing::error!(id, "resuming a download failed: {}", e.message);
             }
@@ -1704,6 +1708,7 @@ impl crate::Core {
     /// the source stays. A finished export is only forgotten (the file belongs to the user).
     pub fn delete_download(&self, request_id: u64, id: i64) {
         self.spawn(request_id, move |inner| async move {
+            let _command = inner.download_commands.lock().await;
             delete_copy(&inner, id).await?;
             inner.mark_changed();
             downloads_event(&inner, request_id).await
@@ -1713,6 +1718,7 @@ impl crate::Core {
     /// Delete the saved copies of an item (a movie, an episode, or all of a season or show).
     pub fn delete_saved_item(&self, request_id: u64, item_id: i64) {
         self.spawn(request_id, move |inner| async move {
+            let _command = inner.download_commands.lock().await;
             let items = inner
                 .lib
                 .read(move |c| copies::copy_owners(c, item_id))
@@ -1742,6 +1748,7 @@ impl crate::Core {
     fn each_saved(&self, item_id: i64, stop: bool) {
         let inner = self.inner.clone();
         self.rt.spawn(async move {
+            let _command = inner.download_commands.lock().await;
             let r: CResult<()> = async {
                 let items = inner
                     .lib
