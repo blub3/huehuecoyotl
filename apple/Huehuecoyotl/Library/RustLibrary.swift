@@ -31,6 +31,8 @@ struct LibraryItem: Decodable, Identifiable {
     let onDisk: Bool
     let watched: Bool
     let unwatched: Int
+    let saved: Bool
+    let canSave: Bool
 
     var isWatched: Bool {
         switch kind {
@@ -69,7 +71,8 @@ struct RecentVideo: Decodable, Identifiable {
 
 struct LibraryEvent: Decodable {
     enum Kind: String, Decodable {
-        case sources, page, detail, episodes, matching, playback, scan, changed, error
+        case sources, page, detail, episodes, matching, playback, scan, changed, downloads, error
+        case downloadsChanged = "downloads_changed"
         case continueWatching = "continue_watching"
         case watchStateChanged = "watch_state_changed"
         case keyStatus = "key_status"
@@ -83,6 +86,7 @@ struct LibraryEvent: Decodable {
     let items: [LibraryItem]?
     let detail: VideoDetail?
     let recent: [RecentVideo]?
+    let downloads: [OfflineDownload]?
     let matching: VideoMatchReply?
     let total: Int?
     let offset: Int?
@@ -109,7 +113,11 @@ struct LibraryEvent: Decodable {
 
 struct LibraryRequest: Encodable {
     enum Kind: String, Encodable {
-        case sources, browse, search, detail, episodes, play, rescan, progress
+        case sources, browse, search, detail, episodes, play, rescan, progress, downloads
+        case saveOffline = "save_offline"
+        case pauseDownload = "pause_download"
+        case resumeDownload = "resume_download"
+        case deleteDownload = "delete_download"
         case addFolder = "add_folder"
         case removeFolder = "remove_folder"
         case openPath = "open_path"
@@ -141,6 +149,8 @@ struct LibraryRequest: Encodable {
     var path: String?
     var sourceId: Int64?
     var itemId: Int64?
+    var fileId: Int64?
+    var downloadId: Int64?
     var seasonId: Int64?
     var kind: String?
     var offset: Int?

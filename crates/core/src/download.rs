@@ -639,7 +639,7 @@ async fn add_copy(
         }
     };
     // Issue #5: an export reads from a complete saved copy when there is one, not the network.
-    let saved = if kind == copies::EXPORT && t.source_kind != "local" {
+    let saved = if kind == copies::EXPORT && t.is_network {
         let f = t.file_id;
         inner.lib.read(move |c| copies::usable_path(c, f)).await?
     } else {
@@ -907,7 +907,7 @@ pub(crate) async fn save(inner: &Arc<Inner>, item_id: i64, file_id: i64) -> CRes
             // A file of the version on this computer needs no copy.
             let t = inner.lib.read(move |c| copies::target(c, f)).await?;
             match t {
-                Some(t) if t.source_kind != "local" => Some(f),
+                Some(t) if t.is_network => Some(f),
                 _ => None,
             }
         } else if single && file_id > 0 {
@@ -915,8 +915,9 @@ pub(crate) async fn save(inner: &Arc<Inner>, item_id: i64, file_id: i64) -> CRes
                 .lib
                 .read(move |c| copies::target(c, file_id))
                 .await?
+                .filter(|t| t.item_id == it)
                 .ok_or_else(|| CoreError::new(ErrorKind::NotFound, format!("file {file_id}")))?;
-            if t.source_kind == "local" {
+            if !t.is_network {
                 return Err(CoreError::new(
                     ErrorKind::Unsupported,
                     "This file is already on this computer.",

@@ -83,7 +83,10 @@ impl EventReceiver {
                 offset,
                 items: items
                     .into_iter()
-                    .map(|episode| episode.item.into())
+                    .map(|episode| Item {
+                        can_save: episode.save.saveable > 0,
+                        ..episode.item.into()
+                    })
                     .collect(),
             },
             Event::Playback { request_id, ticket } => Message::Playback {
@@ -156,6 +159,26 @@ impl EventReceiver {
             },
             Event::LibraryChanged { .. } => Message::Changed,
             Event::ItemChanged { .. } => Message::WatchStateChanged,
+            Event::Downloads {
+                request_id, items, ..
+            } => Message::Downloads {
+                request_id,
+                downloads: items
+                    .into_iter()
+                    .filter(|item| item.kind == "saved")
+                    .map(|item| OfflineDownload {
+                        id: item.id,
+                        item_id: item.item_id,
+                        file_id: item.file_id,
+                        title: item.title,
+                        state: item.state,
+                        bytes_done: item.bytes_done,
+                        size: item.size,
+                        error: item.error,
+                    })
+                    .collect(),
+            },
+            Event::DownloadProgress { kind, .. } if kind == "saved" => Message::DownloadsChanged,
             Event::KeyStatus {
                 request_id,
                 has_key,
@@ -276,6 +299,11 @@ enum Message {
     },
     Changed,
     WatchStateChanged,
+    Downloads {
+        request_id: u64,
+        downloads: Vec<OfflineDownload>,
+    },
+    DownloadsChanged,
     KeyStatus {
         request_id: u64,
         has_key: bool,
@@ -352,6 +380,8 @@ struct Item {
     on_disk: bool,
     watched: bool,
     unwatched: i64,
+    saved: bool,
+    can_save: bool,
 }
 
 impl From<Summary> for Item {
@@ -370,6 +400,8 @@ impl From<Summary> for Item {
             on_disk: item.on_disk,
             watched: item.watched,
             unwatched: item.unwatched,
+            saved: item.saved,
+            can_save: false,
         }
     }
 }
@@ -406,7 +438,10 @@ impl From<Detail> for VideoDetail {
             Vec::new()
         };
         Self {
-            item: detail.item.into(),
+            item: Item {
+                can_save: detail.save.saveable > 0,
+                ..detail.item.into()
+            },
             original_title: detail.original_title,
             rating: detail.rating,
             runtime_min: detail.runtime_min,
@@ -418,6 +453,18 @@ impl From<Detail> for VideoDetail {
             next_up: detail.next_up.map(Item::from),
         }
     }
+}
+
+#[derive(Serialize)]
+struct OfflineDownload {
+    id: i64,
+    item_id: i64,
+    file_id: i64,
+    title: String,
+    state: String,
+    bytes_done: u64,
+    size: u64,
+    error: String,
 }
 
 #[derive(Serialize)]
@@ -544,6 +591,26 @@ enum Request {
     Play {
         id: u64,
         item_id: i64,
+        file_id: Option<i64>,
+    },
+    Downloads {
+        id: u64,
+    },
+    SaveOffline {
+        id: u64,
+        item_id: i64,
+        #[serde(default)]
+        file_id: i64,
+    },
+    PauseDownload {
+        download_id: i64,
+    },
+    ResumeDownload {
+        download_id: i64,
+    },
+    DeleteDownload {
+        id: u64,
+        download_id: i64,
     },
     FollowingEpisode {
         id: u64,
@@ -726,10 +793,27 @@ impl Request {
                 core.match_choose(id, item_id, &serde_json::json!(choice).to_string());
             }
             Self::MatchAgain { id, item_id } => core.match_again(id, item_id, true),
-            Self::Play { id, item_id } => {
+            Self::Play {
+                id,
+                item_id,
+                file_id,
+            } => {
                 let _ = core.flush_catalog();
-                core.open_item(id, item_id);
+                if let Some(file_id) = file_id {
+                    core.open_item_file(id, item_id, file_id);
+                } else {
+                    core.open_item(id, item_id);
+                }
             }
+            Self::Downloads { id } => core.downloads(id),
+            Self::SaveOffline {
+                id,
+                item_id,
+                file_id,
+            } => core.save_item(id, item_id, file_id),
+            Self::PauseDownload { download_id } => core.pause_download(download_id),
+            Self::ResumeDownload { download_id } => core.resume_download(download_id),
+            Self::DeleteDownload { id, download_id } => core.delete_download(id, download_id),
             Self::FollowingEpisode { id, item_id } => core.following_episode(id, item_id),
             Self::OpenPath { id, path } => {
                 let _ = core.flush_catalog();
@@ -1032,6 +1116,10 @@ mod tests {
         let movie_detail = library.event(|event| event["request_id"] == 20);
         assert_eq!(movie_detail["detail"]["item"]["kind"], "movie");
         assert_eq!(movie_detail["detail"]["item"]["year"], 2021);
+        assert_eq!(movie_detail["detail"]["item"]["can_save"], false);
+        library.send(json!({"type": "downloads", "id": 31}));
+        let downloads = library.event(|event| event["request_id"] == 31);
+        assert_eq!(downloads["downloads"], json!([]));
 
         library.send(json!({
             "type": "detail", "id": 21, "item_id": show_page["items"][0]["id"]

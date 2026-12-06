@@ -237,6 +237,14 @@ async fn scan(inner: &Arc<Inner>, source_id: i64) -> Result<(), String> {
     let Some((kind, Some(root), content)) = row.map(|r| (r.kind, r.root, r.content)) else {
         return Ok(());
     };
+    #[cfg(target_os = "macos")]
+    if kind == "local" && content == "video" && is_network_mount(&root) {
+        inner
+            .lib
+            .write(move |c| catalog::record_network_mount(c, source_id))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     let remote = if kind == "local" {
         None
     } else {
@@ -341,6 +349,19 @@ async fn scan(inner: &Arc<Inner>, source_id: i64) -> Result<(), String> {
         message,
     });
     out
+}
+
+#[cfg(target_os = "macos")]
+fn is_network_mount(root: &str) -> bool {
+    let Ok(path) = std::ffi::CString::new(root) else {
+        return false;
+    };
+    let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: path is NUL-terminated and statfs initializes info on success.
+    unsafe {
+        libc::statfs(path.as_ptr(), info.as_mut_ptr()) == 0
+            && info.assume_init().f_flags & libc::MNT_LOCAL as u32 == 0
+    }
 }
 
 /// A music folder (issue #7): tags, albums and artists, then the albums' covers.

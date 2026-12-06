@@ -26,6 +26,9 @@ final class MediaLibrary: ObservableObject {
     }
 
     @Published private(set) var sources: [LibrarySource] = []
+    @Published private(set) var downloads: [OfflineDownload] = []
+    @Published private(set) var isLoadingDownloads = false
+    @Published private var offlineActions: [UInt64: Int64] = [:]
     @Published private(set) var items: [LibraryItem] = []
     @Published private(set) var recent: [RecentVideo] = []
     @Published private(set) var detail: VideoDetail?
@@ -103,6 +106,8 @@ final class MediaLibrary: ObservableObject {
     private var eventsTask: Task<Void, Never>?
     private var nextRequestID: UInt64 = 1
     private var sourceRequest: UInt64?
+    private var downloadsRequest: UInt64?
+    private var needsDownloadsRefresh = false
     private var lastSourceResponse: UInt64 = 0
     private var pageRequest: UInt64?
     private var browseDebounce: Task<Void, Never>?
@@ -176,6 +181,7 @@ final class MediaLibrary: ObservableObject {
             self.advanceAfterPlayback(mediaID: mediaID, session: session)
         }
         refreshSources()
+        refreshDownloads()
         requestPage(at: 0)
         if !searchText.isEmpty { refreshSearch() }
         refreshRecent()
@@ -199,6 +205,54 @@ final class MediaLibrary: ObservableObject {
 
     func flush() async {
         await bridge?.flush()
+    }
+
+    func offlineDownload(for itemID: Int64) -> OfflineDownload? {
+        downloads.last { $0.itemId == itemID }
+    }
+
+    func isChangingOfflineCopy(for itemID: Int64) -> Bool {
+        offlineActions.values.contains(itemID)
+    }
+
+    func saveOffline(itemID: Int64, fileID: Int64? = nil) {
+        guard let bridge, !isChangingOfflineCopy(for: itemID) else { return }
+        let id = nextID()
+        offlineActions[id] = itemID
+        bridge.submit(.init(type: .saveOffline, id: id, itemId: itemID, fileId: fileID))
+    }
+
+    func pauseDownload(_ download: OfflineDownload) {
+        bridge?.submit(.init(type: .pauseDownload, id: nil, downloadId: download.id))
+    }
+
+    func resumeDownload(_ download: OfflineDownload) {
+        bridge?.submit(.init(type: .resumeDownload, id: nil, downloadId: download.id))
+    }
+
+    func deleteDownload(_ download: OfflineDownload) {
+        guard let bridge, !isChangingOfflineCopy(for: download.itemId) else { return }
+        let id = nextID()
+        offlineActions[id] = download.itemId
+        bridge.submit(.init(type: .deleteDownload, id: id, downloadId: download.id))
+    }
+
+    func playDownload(_ download: OfflineDownload, session: MacPlaybackSession) {
+        guard download.state == .done else { return }
+        play(itemID: download.itemId, access: nil, session: session, startOver: false, fileID: download.fileId)
+    }
+
+    private func refreshDownloads() {
+        guard let bridge else { return }
+        guard downloadsRequest == nil else {
+            needsDownloadsRefresh = true
+            return
+        }
+        let id = nextID()
+        downloadsRequest = id
+        isLoadingDownloads = true
+        needsDownloadsRefresh = false
+        bridge.submit(.init(type: .downloads, id: id))
     }
 
     func select(_ collection: Collection) {
@@ -605,14 +659,14 @@ final class MediaLibrary: ObservableObject {
     }
 
     private func play(itemID: Int64, access: SecurityScopedGrant?, session: MacPlaybackSession, startOver: Bool,
-                      queueEntryID: UUID? = nil, presentsPlayer: Bool = true) {
+                      fileID: Int64? = nil, queueEntryID: UUID? = nil, presentsPlayer: Bool = true) {
         guard let bridge else { return }
         autoplayAfterLookup = nil
         session.checkpoint()
         let id = nextID()
         playbackRequest = PlaybackRequest(id: id, source: nil, access: access, startOver: startOver,
                                           queueEntryID: queueEntryID, presentsPlayer: presentsPlayer)
-        bridge.submit(LibraryRequest(type: .play, id: id, itemId: itemID))
+        bridge.submit(LibraryRequest(type: .play, id: id, itemId: itemID, fileId: fileID))
     }
 
     func open(_ source: MediaSource, session: MacPlaybackSession) {
@@ -808,6 +862,18 @@ final class MediaLibrary: ObservableObject {
             refreshItems()
         case .watchStateChanged:
             refreshItems()
+        case .downloads:
+            guard let id = event.requestId else { return }
+            if downloadsRequest == id {
+                downloadsRequest = nil
+                isLoadingDownloads = false
+                downloads = event.downloads ?? []
+                if needsDownloadsRefresh { refreshDownloads() }
+            } else if offlineActions.removeValue(forKey: id) != nil {
+                refreshDownloads()
+            }
+        case .downloadsChanged:
+            refreshDownloads()
         case .error:
             guard let id = event.requestId else { return }
             if let change = sourceChange, change.requestID == id {
@@ -850,6 +916,11 @@ final class MediaLibrary: ObservableObject {
                 isLoadingPage = false
             } else if searchRequests.removeValue(forKey: id) != nil {
                 finishSearchRequest()
+            } else if downloadsRequest == id {
+                downloadsRequest = nil
+                isLoadingDownloads = false
+            } else if offlineActions.removeValue(forKey: id) != nil {
+                refreshDownloads()
             } else if followingEpisodeRequest == id {
                 followingEpisodeRequest = nil
                 let waiting = autoplayAfterLookup != nil

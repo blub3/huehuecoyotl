@@ -1124,7 +1124,7 @@ pub(crate) async fn prepare_item(
             // Issue #4: a complete, current saved copy plays instead of the network file.
             let mut out = Vec::new();
             for f in files {
-                let saved = if f.kind == "local" {
+                let saved = if !f.is_network {
                     None
                 } else {
                     huehuecoyotl_library::copies::usable_path(c, f.file_id)?
@@ -1132,7 +1132,7 @@ pub(crate) async fn prepare_item(
                 out.push((f, saved, id));
             }
             // Files on this computer first, then saved copies, then network files.
-            out.sort_by_key(|(f, saved, _)| (f.kind != "local", saved.is_none()));
+            out.sort_by_key(|(f, saved, _)| (f.is_network, saved.is_none()));
             Ok(out)
         })
         .await?;
@@ -1140,13 +1140,12 @@ pub(crate) async fn prepare_item(
     let mut ticket = None;
     for (f, saved, played) in files {
         // A source marked offline is tried anyway: the user asked, and it may be back.
-        let r = if let Some(path) = saved {
-            match prepare_copy(inner, &path, played, f.file_id, ticket_id).await {
-                Ok(t) => Ok(t),
-                // The copy went missing: fall back to the network file.
-                Err(_) => network::prepare_remote(inner, f.source_id, &f.path, ticket_id).await,
-            }
-        } else if f.kind == "local"
+        if let Some(path) = saved
+            && let Ok(ticket) = prepare_copy(inner, &path, played, f.file_id, ticket_id).await
+        {
+            return Ok(ticket);
+        }
+        let r = if f.kind == "local"
             && huehuecoyotl_vfs::archive::split_archive_path(&VPath::new(&f.path)).is_none()
         {
             prepare_local(inner, &f.path, ticket_id).await
@@ -1262,6 +1261,70 @@ mod tests {
                 e => return e,
             }
         }
+    }
+
+    #[test]
+    fn saves_network_mount_movie_and_plays_after_mount_disappears() {
+        let (dir, core, rx) = core();
+        let mount = dir.path().join("mount");
+        std::fs::create_dir(&mount).unwrap();
+        let original = mount.join("Offline Movie.mkv");
+        std::fs::write(&original, b"offline movie fixture").unwrap();
+        core.add_library(100, mount.to_str().unwrap(), "video");
+        let source_id = loop {
+            if let Event::ScanState {
+                source_id,
+                running: false,
+                ..
+            } = next(&rx)
+            {
+                break source_id;
+            }
+        };
+        let path = original.to_string_lossy().into_owned();
+        let item_id = core
+            .rt
+            .block_on(core.inner.lib.write(move |c| {
+                huehuecoyotl_library::catalog::record_network_mount(c, source_id)?;
+                huehuecoyotl_library::catalog::library_item_for_path(c, &path)
+            }))
+            .unwrap()
+            .unwrap();
+
+        core.save_item(101, item_id, 0);
+        loop {
+            match next(&rx) {
+                Event::DownloadProgress {
+                    id, main_id, state, ..
+                } if id == main_id && state == "done" => break,
+                Event::Error {
+                    request_id: 101,
+                    message,
+                    ..
+                } => panic!("{message}"),
+                _ => {}
+            }
+        }
+        std::fs::rename(&mount, dir.path().join("disconnected")).unwrap();
+        core.open_item(102, item_id);
+        let ticket = loop {
+            match next(&rx) {
+                Event::Playback {
+                    request_id: 102,
+                    ticket,
+                } => break ticket,
+                Event::Error {
+                    request_id: 102,
+                    message,
+                    ..
+                } => panic!("{message}"),
+                _ => {}
+            }
+        };
+        assert_eq!(ticket.item_id, item_id);
+        assert!(!ticket.is_network);
+        assert!(Path::new(&ticket.url).starts_with(dir.path().join("data/Saved")));
+        assert_eq!(std::fs::read(ticket.url).unwrap(), b"offline movie fixture");
     }
 
     #[test]

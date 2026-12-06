@@ -45,6 +45,12 @@ Each word can be a prefix. In a collection, combine search with **All**,
 **Year**. A show is unwatched while it has a regular episode in the catalog
 that you have yet to watch.
 
+Choose **Save Offline** on a network movie or episode to keep it on this Mac.
+This works with folders from **Network Shares** and network volumes mounted in
+Finder. **Downloads** shows progress and offers pause, resume, retry, and removal
+of the local copy. Completed downloads appear under **Saved Offline** and keep
+the same watched status and resume position as the original.
+
 Open **Network Shares** to connect to SMB, NFS, WebDAV, SFTP, FTP/FTPS, or S3
 with the Linux network backends. **Nearby Servers** searches automatically using
 Bonjour. Choose a server to fill in its address and protocol. For SMB, enter

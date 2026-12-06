@@ -20,6 +20,7 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 - Change playback speed on macOS with preset rates, quarter-speed steps, and a return to normal speed.
 - Queue videos on macOS and automatically advance to the next available episode when playback ends.
 - Search movies and shows on macOS, with collection filters and sorting from the Linux catalog.
+- Save network movies and episodes for offline playback on macOS, with a Downloads view to manage copies.
 
 ## 3.1.0 – 2026-12-05 (Linux and Windows)
 

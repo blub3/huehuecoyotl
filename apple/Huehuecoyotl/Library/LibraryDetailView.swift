@@ -104,6 +104,10 @@ struct LibraryDetailView: View {
             Button("Add to Queue") { library.enqueue(PlaybackQueueEntry(entry), next: false) }
         }
 
+        if detail.item.kind == .movie || detail.item.kind == .episode {
+            OfflineSaveButton(library: library, item: detail.item)
+        }
+
         Button(detail.item.isWatched ? "Mark as Unwatched" : "Mark as Watched") {
             library.setWatched(!detail.item.isWatched, itemID: detail.item.id)
         }
@@ -218,6 +222,7 @@ struct LibraryDetailView: View {
                         library.setWatched(!episode.isWatched, itemID: episode.id)
                     }
                 }
+                OfflineSaveButton(library: library, item: episode)
             }
         }
         .padding(.vertical, 8)

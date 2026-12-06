@@ -150,6 +150,12 @@ struct LibraryCatalogView: View {
                     }
                 }
                 Spacer()
+                if item.saved {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Saved Offline")
+                        .help("Saved Offline")
+                }
                 if item.isWatched {
                     Label("Watched", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.secondary)

@@ -18,7 +18,7 @@ struct LibraryWindow: View {
     @State private var preferredSeason: Int64?
 
     private enum Destination: Hashable {
-        case home, movies, shows, search, sources, network, player, queue
+        case home, movies, shows, search, sources, network, player, queue, downloads
     }
 
     private var showsPlayer: Bool {
@@ -33,6 +33,7 @@ struct LibraryWindow: View {
                 Label("Movies", systemImage: "film").tag(Destination.movies)
                 Label("Shows", systemImage: "tv").tag(Destination.shows)
                 Label("Search", systemImage: "magnifyingglass").tag(Destination.search)
+                Label("Downloads", systemImage: "arrow.down.circle").tag(Destination.downloads)
                 Label("Sources", systemImage: "folder").tag(Destination.sources)
                 Label("Network Shares", systemImage: "network").tag(Destination.network)
                 if session.source != nil || selection == .player {
@@ -111,6 +112,8 @@ struct LibraryWindow: View {
             }
         } else if selection == .queue {
             PlaybackQueueView(library: library, session: session)
+        } else if selection == .downloads {
+            OfflineDownloadsView(library: library, session: session)
         } else if let itemID = selectedEpisodeID ?? selectedTitleID {
             LibraryDetailView(library: library, itemID: itemID, preferredSeason: $preferredSeason,
                               play: { library.play(itemID: $0, session: session) },

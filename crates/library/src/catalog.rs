@@ -157,6 +157,19 @@ pub fn set_source_config(c: &Connection, id: i64, config_json: &str) -> Result<(
     Ok(())
 }
 
+/// Remember that an OS-mounted folder may become unavailable with its network volume.
+pub fn record_network_mount(c: &Connection, id: i64) -> Result<()> {
+    c.execute(
+        "UPDATE source SET config_json = json_set(config_json, '$.network_mount', 1)
+         WHERE id = ?1 AND kind = 'local' AND json_extract(config_json, '$.network_mount') IS NOT 1",
+        [id],
+    )?;
+    Ok(())
+}
+
+pub(crate) const NETWORK_SOURCE_SQL: &str =
+    "(s.kind != 'local' OR coalesce(json_extract(s.config_json, '$.network_mount'), 0) = 1)";
+
 /// The item of a file given by its path inside a source.
 pub fn item_for_source_path(c: &Connection, source_id: i64, abs_path: &str) -> Result<Option<i64>> {
     let root: Option<String> = c
@@ -1223,6 +1236,7 @@ pub struct PlayableFile {
     pub file_id: i64,
     pub source_id: i64,
     pub kind: String,
+    pub is_network: bool,
     /// Absolute: an OS path for local files, the path inside the share for network ones.
     pub path: String,
 }
@@ -1231,8 +1245,9 @@ pub struct PlayableFile {
 /// The caller skips sources that are offline.
 pub fn playable_files(c: &Connection, item_id: i64) -> Result<Vec<PlayableFile>> {
     let mut st = c.prepare(&format!(
-        "SELECT f.source_id, s.kind, {ABS_PATH_SQL}, f.id FROM file f JOIN source s ON s.id = f.source_id
-         WHERE f.item_id = ?1 ORDER BY s.kind = 'local' DESC, f.size DESC"
+        "SELECT f.source_id, s.kind, {ABS_PATH_SQL}, f.id, {NETWORK_SOURCE_SQL}
+         FROM file f JOIN source s ON s.id = f.source_id
+         WHERE f.item_id = ?1 ORDER BY {NETWORK_SOURCE_SQL}, f.size DESC"
     ))?;
     let rows = st.query_map([item_id], |r| {
         Ok(PlayableFile {
@@ -1240,6 +1255,7 @@ pub fn playable_files(c: &Connection, item_id: i64) -> Result<Vec<PlayableFile>>
             kind: r.get(1)?,
             path: r.get(2)?,
             file_id: r.get(3)?,
+            is_network: r.get(4)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
