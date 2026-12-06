@@ -125,6 +125,29 @@ impl EventReceiver {
                 from_env,
                 message,
             },
+            Event::MusicDetail {
+                request_id,
+                kind,
+                json,
+            } => {
+                let action = match kind.as_str() {
+                    "matchCandidates" => MatchAction::Search,
+                    "matchPreview" => MatchAction::Preview,
+                    "matchChosen" => MatchAction::Choose,
+                    "matchAgain" => MatchAction::Again,
+                    _ => return,
+                };
+                match serde_json::from_str(&json) {
+                    Ok(data) => Message::Matching {
+                        request_id,
+                        matching: MatchReply { action, data },
+                    },
+                    Err(_) => Message::Error {
+                        request_id,
+                        message: "The library returned an invalid match response.".into(),
+                    },
+                }
+            }
             Event::Error {
                 request_id,
                 message,
@@ -184,6 +207,10 @@ enum Message {
         has_key: bool,
         from_env: bool,
         message: String,
+    },
+    Matching {
+        request_id: u64,
+        matching: MatchReply,
     },
     Error {
         request_id: u64,
@@ -293,6 +320,44 @@ struct Recent {
     duration_ms: u64,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum MatchAction {
+    Search,
+    Preview,
+    Choose,
+    Again,
+}
+
+#[derive(Serialize)]
+struct MatchReply {
+    action: MatchAction,
+    data: serde_json::Value,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum MatchKind {
+    Movie,
+    Show,
+}
+
+#[derive(Deserialize, Serialize)]
+struct MatchChoice {
+    id: String,
+    kind: MatchKind,
+    #[serde(default)]
+    files: Vec<MatchFile>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct MatchFile {
+    #[serde(rename(serialize = "fileId"))]
+    file_id: i64,
+    season: Option<i64>,
+    episode: Option<i64>,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Request {
@@ -334,6 +399,27 @@ enum Request {
     },
     ClearTmdbKey {
         id: u64,
+    },
+    MatchSearch {
+        id: u64,
+        item_id: i64,
+        text: String,
+        year: Option<u16>,
+        kind: MatchKind,
+    },
+    MatchPreview {
+        id: u64,
+        item_id: i64,
+        choice: MatchChoice,
+    },
+    MatchChoose {
+        id: u64,
+        item_id: i64,
+        choice: MatchChoice,
+    },
+    MatchAgain {
+        id: u64,
+        item_id: i64,
     },
     Play {
         id: u64,
@@ -400,6 +486,31 @@ impl Request {
             Self::KeyStatus { id } => core.key_status(id),
             Self::SetTmdbKey { id, key } => core.set_tmdb_key(id, &key),
             Self::ClearTmdbKey { id } => core.clear_tmdb_key(id),
+            Self::MatchSearch {
+                id,
+                item_id,
+                text,
+                year,
+                kind,
+            } => {
+                let query = serde_json::json!({ "text": text, "year": year, "kind": kind });
+                core.match_search(id, item_id, &query.to_string());
+            }
+            Self::MatchPreview {
+                id,
+                item_id,
+                choice,
+            } => {
+                core.match_preview(id, item_id, &serde_json::json!(choice).to_string());
+            }
+            Self::MatchChoose {
+                id,
+                item_id,
+                choice,
+            } => {
+                core.match_choose(id, item_id, &serde_json::json!(choice).to_string());
+            }
+            Self::MatchAgain { id, item_id } => core.match_again(id, item_id, true),
             Self::Play { id, item_id } => {
                 let _ = core.flush_catalog();
                 core.open_item(id, item_id);
@@ -510,6 +621,8 @@ mod tests {
     use std::fs;
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::time::{Duration, Instant};
+
+    mod matching;
 
     extern "C" fn receive(context: *mut c_void, bytes: *const u8, count: usize) {
         let sender = unsafe { &*context.cast::<Sender<Value>>() };
@@ -723,5 +836,9 @@ mod tests {
         let removed = reopened.event(|event| event["request_id"] == 13);
         assert_eq!(removed["sources"], json!([]));
         assert!(movie.is_file());
+        drop(reopened);
+
+        matching::verify(&root, &root, 2, 3);
+        matching::verify_afp();
     }
 }

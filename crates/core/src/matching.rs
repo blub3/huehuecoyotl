@@ -727,6 +727,12 @@ pub(crate) async fn search(inner: &Arc<Inner>, item: i64, q: &Value) -> crate::C
                 MediaType::Movie
             };
             let cur = current["tmdbId"].as_i64();
+            let current_type = if kind == "movie" {
+                MediaType::Movie
+            } else {
+                MediaType::Show
+            };
+            let current_id = |ty| cur.filter(|_| ty == current_type);
             match reference {
                 Some(Ref::Tmdb { show, id }) => {
                     let ty = if show {
@@ -743,14 +749,14 @@ pub(crate) async fn search(inner: &Arc<Inner>, item: i64, q: &Value) -> crate::C
                         poster_path: d.poster_path,
                         ..Default::default()
                     };
-                    vec![tmdb_candidate(ty, &c, 1.0, cur)]
+                    vec![tmdb_candidate(ty, &c, 1.0, current_id(ty))]
                 }
                 Some(Ref::Imdb(imdb)) => p
                     .find_imdb(&imdb)
                     .await
                     .map_err(crate::books::meta_err)?
                     .iter()
-                    .map(|(ty, c)| tmdb_candidate(*ty, c, 1.0, cur))
+                    .map(|(ty, c)| tmdb_candidate(*ty, c, 1.0, current_id(*ty)))
                     .collect(),
                 _ => {
                     let title = if text.is_empty() {
@@ -767,7 +773,7 @@ pub(crate) async fn search(inner: &Arc<Inner>, item: i64, q: &Value) -> crate::C
                     found
                         .iter()
                         .zip(scores)
-                        .map(|(c, s)| tmdb_candidate(ty, c, s, cur))
+                        .map(|(c, s)| tmdb_candidate(ty, c, s, current_id(ty)))
                         .collect()
                 }
             }

@@ -65,7 +65,7 @@ struct RecentVideo: Decodable, Identifiable {
 
 struct LibraryEvent: Decodable {
     enum Kind: String, Decodable {
-        case sources, page, detail, episodes, playback, scan, changed, error
+        case sources, page, detail, episodes, matching, playback, scan, changed, error
         case continueWatching = "continue_watching"
         case watchStateChanged = "watch_state_changed"
         case keyStatus = "key_status"
@@ -77,6 +77,7 @@ struct LibraryEvent: Decodable {
     let items: [LibraryItem]?
     let detail: VideoDetail?
     let recent: [RecentVideo]?
+    let matching: VideoMatchReply?
     let total: Int?
     let offset: Int?
     let path: String?
@@ -101,6 +102,10 @@ struct LibraryRequest: Encodable {
         case keyStatus = "key_status"
         case setTmdbKey = "set_tmdb_key"
         case clearTmdbKey = "clear_tmdb_key"
+        case matchSearch = "match_search"
+        case matchPreview = "match_preview"
+        case matchChoose = "match_choose"
+        case matchAgain = "match_again"
     }
 
     enum ProgressState: String, Encodable {
@@ -122,6 +127,9 @@ struct LibraryRequest: Encodable {
     var positionMs: UInt64?
     var durationMs: UInt64?
     var state: ProgressState?
+    var text: String?
+    var year: Int?
+    var choice: VideoMatchChoice?
 }
 
 // All native handle access takes place on the serial queue. The receiver

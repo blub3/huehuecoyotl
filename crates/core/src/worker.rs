@@ -732,7 +732,7 @@ pub(crate) async fn enqueue_details(inner: &Arc<Inner>, item: i64, tmdb_id: i64,
                 "details",
                 &payload,
                 prio,
-                Some(&format!("details:{item}")),
+                Some(&format!("details:{item}:{tmdb_id}")),
             )
         })
         .await;
@@ -754,17 +754,13 @@ async fn details(
     else {
         return Ok(());
     };
+    if t.locked && t.tmdb_id != Some(tmdb_id) {
+        return Ok(());
+    }
     let Some(ty) = media_type(&t.kind) else {
         return Ok(());
     };
     let d = p.details(ty, tmdb_id).await?;
-    // The TMDB id is the identity (issue #32): if another movie or show already has it, the
-    // two become one item, and the details go to the survivor.
-    let item = inner
-        .lib
-        .write(move |c| merge::claim_tmdb(c, item, tmdb_id))
-        .await
-        .map_err(db)?;
     let meta = json!({ "genres": d.genres, "cast": d.cast }).to_string();
     let update = catalog::MetaUpdate {
         tmdb_id: Some(tmdb_id),
@@ -779,17 +775,30 @@ async fn details(
         match_state: Some("matched"),
     };
     let (poster, backdrop) = (d.poster_path.clone(), d.backdrop_path.clone());
-    inner
+    let Some(item) = inner
         .lib
         .write(move |c| {
-            catalog::apply_meta(c, item, &update)?;
-            catalog::set_artwork(c, item, "poster", poster.as_deref())?;
-            catalog::set_artwork(c, item, "poster_grid", poster.as_deref())?;
-            catalog::set_artwork(c, item, "backdrop", backdrop.as_deref())?;
-            Ok(())
+            let tx = c.transaction()?;
+            // A manual match can change while the provider request is in flight.
+            if !catalog::match_target(&tx, item)?.is_some_and(|current| {
+                current.kind == t.kind && (!current.locked || current.tmdb_id == Some(tmdb_id))
+            }) {
+                return Ok(None);
+            }
+            // The TMDB id is the identity. Apply metadata to the surviving item after a merge.
+            let item = merge::claim_tmdb(&tx, item, tmdb_id)?;
+            catalog::apply_meta(&tx, item, &update)?;
+            catalog::set_artwork(&tx, item, "poster", poster.as_deref())?;
+            catalog::set_artwork(&tx, item, "poster_grid", poster.as_deref())?;
+            catalog::set_artwork(&tx, item, "backdrop", backdrop.as_deref())?;
+            tx.commit()?;
+            Ok(Some(item))
         })
         .await
-        .map_err(db)?;
+        .map_err(db)?
+    else {
+        return Ok(());
+    };
 
     if ty == MediaType::Show {
         // Every season TMDB lists, also the ones not on disk: the show page shows them dimmed.
@@ -801,6 +810,9 @@ async fn details(
         let structure = inner
             .lib
             .write(move |c| {
+                if !catalog::match_target(c, item)?.is_some_and(|t| t.tmdb_id == Some(tmdb_id)) {
+                    return Ok(vec![]);
+                }
                 for (no, name) in &tmdb_seasons {
                     let title = if name.is_empty() {
                         format!("Season {no}")
@@ -846,9 +858,13 @@ async fn details(
                     )
                 })
                 .collect();
-            inner
+            let applied = inner
                 .lib
                 .write(move |c| {
+                    if !catalog::match_target(c, item)?.is_some_and(|t| t.tmdb_id == Some(tmdb_id))
+                    {
+                        return Ok(false);
+                    }
                     catalog::apply_meta(c, season_item, &season_update)?;
                     catalog::set_artwork(c, season_item, "poster_grid", season_poster.as_deref())?;
                     for (no, title, u, still) in &eps {
@@ -861,10 +877,13 @@ async fn details(
                         catalog::apply_meta(c, eid, u)?;
                         catalog::set_artwork(c, eid, "still", still.as_deref())?;
                     }
-                    Ok(())
+                    Ok(true)
                 })
                 .await
                 .map_err(db)?;
+            if !applied {
+                return Ok(());
+            }
         }
     }
     let payload = json!({ "item_id": item }).to_string();

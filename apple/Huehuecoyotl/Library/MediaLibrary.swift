@@ -22,6 +22,7 @@ final class MediaLibrary: ObservableObject {
     @Published private(set) var metadataKeyFromEnvironment = false
     @Published private(set) var isSavingMetadataKey = false
     @Published private(set) var metadataMessage: String?
+    @Published private(set) var matching: VideoMatchFlow?
     @Published private(set) var total = 0
     @Published private(set) var offset = 0
     @Published private(set) var isLoadingPage = false
@@ -179,6 +180,55 @@ final class MediaLibrary: ObservableObject {
         bridge.submit(LibraryRequest(type: key == nil ? .clearTmdbKey : .setTmdbKey, id: id, key: key))
     }
 
+    func beginMatching(_ item: LibraryItem) {
+        guard item.kind == .movie || item.kind == .show else { return }
+        matching = VideoMatchFlow(item: item)
+    }
+
+    func closeMatching() {
+        guard matching?.isUpdating != true else { return }
+        matching = nil
+    }
+
+    func searchMatches(text: String, year: Int?, kind: VideoMatchKind) {
+        guard let itemID = matching?.item.id, matching?.isUpdating == false else { return }
+        matching?.candidate = nil
+        matching?.preview = nil
+        matching?.search = nil
+        matching?.message = nil
+        submitMatch(LibraryRequest(type: .matchSearch, id: nextID(), itemId: itemID,
+                                   kind: kind.rawValue, text: text, year: year))
+    }
+
+    func previewMatch(_ candidate: VideoMatchCandidate) {
+        guard let itemID = matching?.item.id, matching?.pending == nil, !candidate.current else { return }
+        matching?.candidate = candidate
+        matching?.preview = nil
+        submitMatch(LibraryRequest(type: .matchPreview, id: nextID(), itemId: itemID,
+                                   choice: VideoMatchChoice(id: candidate.id, kind: candidate.kind)))
+    }
+
+    func leaveMatchPreview() {
+        guard matching?.isUpdating == false else { return }
+        matching?.pending = nil
+        matching?.candidate = nil
+        matching?.preview = nil
+        matching?.error = nil
+    }
+
+    func chooseMatch(files: [VideoMatchChoice.File]) {
+        guard let flow = matching, flow.pending == nil, flow.preview != nil,
+              let candidate = flow.candidate else { return }
+        submitMatch(LibraryRequest(type: .matchChoose, id: nextID(), itemId: flow.item.id,
+                                   choice: VideoMatchChoice(id: candidate.id, kind: candidate.kind, files: files)))
+    }
+
+    func matchAutomaticallyAgain() {
+        guard let itemID = matching?.item.id, matching?.pending == nil else { return }
+        matching?.message = nil
+        submitMatch(LibraryRequest(type: .matchAgain, id: nextID(), itemId: itemID))
+    }
+
     func addFolder(_ url: URL, replacingRoot: String? = nil) {
         guard let bridge, sourceChange == nil else { return }
         let root = url.standardizedFileURL.path
@@ -325,6 +375,8 @@ final class MediaLibrary: ObservableObject {
                 isSavingMetadataKey = false
                 metadataMessage = event.message?.isEmpty == false ? event.message : nil
             }
+        case .matching:
+            receiveMatch(event)
         case .playback:
             guard let ticket = event.ticket else { return }
             guard let request = playbackRequest, request.id == event.requestId else {
@@ -365,6 +417,10 @@ final class MediaLibrary: ObservableObject {
             guard let id = event.requestId else { return }
             if let change = sourceChange, change.requestID == id {
                 finishSourceChange(change, succeeded: false)
+            } else if matching?.pending?.id == id {
+                matching?.pending = nil
+                matching?.error = event.message
+                return
             } else if detailRequest == id {
                 detailRequest = nil
                 detailError = event.message
@@ -399,6 +455,42 @@ final class MediaLibrary: ObservableObject {
         let id = nextID()
         sourceRequest = id
         bridge.submit(LibraryRequest(type: .sources, id: id))
+    }
+
+    private func submitMatch(_ request: LibraryRequest) {
+        guard let bridge, let id = request.id else { return }
+        matching?.error = nil
+        matching?.pending = VideoMatchFlow.Pending(id: id, action: request.type)
+        bridge.submit(request)
+    }
+
+    private func receiveMatch(_ event: LibraryEvent) {
+        guard let id = event.requestId, var flow = matching, flow.pending?.id == id,
+              let reply = event.matching else { return }
+        flow.pending = nil
+        switch reply {
+        case .search(let results):
+            flow.search = results
+        case .preview(let preview):
+            flow.preview = preview
+        case .choose(let outcome):
+            flow.completedID = outcome.newItemId
+            refreshItems()
+        case .again(let outcome):
+            flow.search = nil
+            switch outcome.result {
+            case .newly, .changed:
+                flow.completedID = outcome.newItemId
+            case .review:
+                flow.message = String(localized: "Several matches fit. Search to choose one.")
+            case .notFound:
+                flow.message = String(localized: "The current match was kept. Search for another match.")
+            case .unchanged, .locked, nil:
+                flow.message = String(localized: "The current match was kept.")
+            }
+            refreshItems()
+        }
+        matching = flow
     }
 
     private func refreshRecent() {

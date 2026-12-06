@@ -2,14 +2,15 @@ import SwiftUI
 
 struct LibraryDetailView: View {
     @ObservedObject var library: MediaLibrary
-    let item: LibraryItem
+    let itemID: Int64
     @Binding var preferredSeason: Int64?
     let play: (Int64) -> Void
     let showEpisode: (LibraryItem) -> Void
+    let fixMatch: (LibraryItem) -> Void
 
     var body: some View {
         Group {
-            if let detail = library.detail, detail.item.id == item.id {
+            if let detail = library.detail, detail.item.id == itemID {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 26) {
                         header(detail)
@@ -29,7 +30,7 @@ struct LibraryDetailView: View {
                 ProgressView("Loading details…")
             }
         }
-        .navigationTitle(item.title)
+        .navigationTitle(library.detail?.item.title ?? String(localized: "Details"))
         .frame(minWidth: 480, maxWidth: .infinity, minHeight: 320, maxHeight: .infinity)
     }
 
@@ -79,6 +80,9 @@ struct LibraryDetailView: View {
                     }
                 } else {
                     Text("Not in Library").foregroundStyle(.secondary)
+                }
+                if movieOrShow {
+                    Button("Fix Match…") { fixMatch(detail.item) }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -21,6 +21,12 @@ episode to see its details or play it. To download posters, episode stills, and
 metadata, add a TMDB API key in **Huehuecoyotl → Settings**. Titles and episode
 numbers come from the filenames until online metadata is available.
 
+Open **Fix Match…** on a movie or show to search TMDB by title and year or
+paste a TMDB link or IMDb ID. Review the selected match before applying it.
+If the entry belongs in the other collection, switch between Movie and TV Show
+and review which files will move. Manual choices survive rescans. Use
+**Match Automatically Again** to ask TMDB for a fresh automatic match.
+
 **Continue Watching** on Home lists unfinished videos. Choose a title to resume,
 or use its context menu to start over or mark it watched. Movies and shows also
 have a watched toggle. Like Linux, the app remembers video positions from 30
@@ -55,7 +61,7 @@ The development bundle and build products live under the repository’s ignored 
 
 Try an H.264/AAC MP4 or an MP3 first. Container and codec support follows the OS and
 hardware. The first library views list movies and shows from local folders, drives,
-and network shares mounted in Finder. Manual metadata matching, archive
+and network shares mounted in Finder. Archive
 playback, and direct network-share protocols are future work.
 
 ## Code and tests

@@ -12,8 +12,8 @@ struct LibraryWindow: View {
     @State private var showsFolderPicker = false
     @State private var replacingRoot: String?
     @State private var pendingRemoval: LibrarySource?
-    @State private var selectedTitle: LibraryItem?
-    @State private var selectedEpisode: LibraryItem?
+    @State private var selectedTitleID: Int64?
+    @State private var selectedEpisodeID: Int64?
     @State private var preferredSeason: Int64?
 
     private enum Destination: Hashable {
@@ -37,11 +37,12 @@ struct LibraryWindow: View {
                 home
             } else if selection == .sources {
                 sources
-            } else if let item = selectedEpisode ?? selectedTitle {
-                LibraryDetailView(library: library, item: item, preferredSeason: $preferredSeason,
+            } else if let itemID = selectedEpisodeID ?? selectedTitleID {
+                LibraryDetailView(library: library, itemID: itemID, preferredSeason: $preferredSeason,
                                   play: { library.play(itemID: $0, session: session) },
-                                  showEpisode: { showEpisode($0) })
-                    .id(item.id)
+                                  showEpisode: { showEpisode($0) },
+                                  fixMatch: { library.beginMatching($0) })
+                    .id(itemID)
                     .toolbar {
                         Button {
                             backFromDetails()
@@ -56,14 +57,25 @@ struct LibraryWindow: View {
         }
         .onChange(of: selection) { section in
             library.cancelPendingPlayback()
-            selectedTitle = nil
-            selectedEpisode = nil
+            selectedTitleID = nil
+            selectedEpisodeID = nil
             preferredSeason = nil
             library.showDetails(nil)
             switch section {
             case .movies: library.select(.movie)
             case .shows: library.select(.show)
             default: break
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { library.matching != nil },
+            set: { if !$0 { library.closeMatching() } }
+        )) {
+            if let item = library.matching?.item {
+                VideoMatchSheet(library: library, item: item) { itemID in
+                    library.closeMatching()
+                    showTitle(itemID)
+                }
             }
         }
         .alert("Media Library", isPresented: Binding(
@@ -227,7 +239,7 @@ struct LibraryWindow: View {
                 VStack(spacing: 0) {
                     List(library.items) { item in
                         Button {
-                            showTitle(item)
+                            showTitle(item.id)
                         } label: {
                             HStack(spacing: 12) {
                                 LibraryArtwork(path: item.poster, symbol: item.kind == .show ? "tv" : "film",
@@ -286,23 +298,26 @@ struct LibraryWindow: View {
         showsFolderPicker = true
     }
 
-    private func showTitle(_ item: LibraryItem) {
-        selectedTitle = item
-        preferredSeason = nil
-        library.showDetails(item.id)
+    private func showTitle(_ itemID: Int64) {
+        if selectedTitleID != itemID {
+            selectedTitleID = itemID
+            preferredSeason = nil
+        }
+        selectedEpisodeID = nil
+        library.showDetails(itemID)
     }
 
     private func showEpisode(_ item: LibraryItem) {
-        selectedEpisode = item
+        selectedEpisodeID = item.id
         library.showDetails(item.id)
     }
 
     private func backFromDetails() {
-        if selectedEpisode != nil {
-            selectedEpisode = nil
-            library.showDetails(selectedTitle?.id)
+        if selectedEpisodeID != nil {
+            selectedEpisodeID = nil
+            library.showDetails(selectedTitleID)
         } else {
-            selectedTitle = nil
+            selectedTitleID = nil
             preferredSeason = nil
             library.showDetails(nil)
         }

@@ -16,6 +16,9 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+huehuecoyotl-metadata.workspace = true
 tempfile.workspace = true
 
 [lints]
