@@ -36,6 +36,8 @@ final class MKVPlayback: ObservableObject {
     weak var view: CoyotlMKVView?
     @Published private(set) var status = Status()
     @Published private(set) var tracks: [CoyotlMediaTrack] = []
+    @Published private(set) var chapters: [PlaybackChapter] = []
+    @Published private(set) var currentChapter: Int?
     @Published private(set) var isAddingSubtitle = false
     @Published private(set) var subtitleError: String?
 
@@ -73,6 +75,13 @@ final class MKVPlayback: ObservableObject {
         view.subtitlesOff = preferences.subOff
         view.startsPaused = startsPaused
         view.tracksChanged = { [weak self] tracks in self?.tracks = tracks }
+        view.chaptersChanged = { [weak self] entries in
+            let chapters = entries.map { PlaybackChapter(id: $0.index, title: $0.title, start: $0.start) }
+            if let self, self.chapters != chapters {
+                self.chapters = chapters
+            }
+        }
+        view.chapterChanged = { [weak self] index in self?.currentChapter = index >= 0 ? index : nil }
         self.view = view
         return view
     }
@@ -179,6 +188,11 @@ struct MKVPlayer: View {
                 })
                 .accessibilityLabel("Playback position")
                 .disabled(status.duration <= 0)
+                .overlay(alignment: .bottom) {
+                    if status.duration > 0, !playback.chapters.isEmpty {
+                        chapterMarks(duration: status.duration)
+                    }
+                }
                 Text(time(status.duration))
                     .monospacedDigit()
             }
@@ -192,6 +206,12 @@ struct MKVPlayer: View {
                 }
                 Button { playback.view?.skip(by: 10) } label: {
                     Label("Forward 10 Seconds", systemImage: "goforward.10").labelStyle(.iconOnly)
+                }
+                if !playback.chapters.isEmpty {
+                    ChapterControls(chapters: playback.chapters, current: playback.currentChapter,
+                                    position: status.position) { chapter in
+                        playback.view?.jump(toChapter: chapter.id)
+                    }
                 }
                 Spacer()
                 audioMenu
@@ -208,6 +228,20 @@ struct MKVPlayer: View {
             }
         }
         .buttonStyle(.borderless)
+    }
+
+    private func chapterMarks(duration: Double) -> some View {
+        Canvas { context, size in
+            for chapter in playback.chapters where chapter.start > 0 && chapter.start < duration {
+                let x = size.width * (chapter.start / duration)
+                let tick = Path(CGRect(x: x - 1, y: 0, width: 2, height: size.height))
+                context.fill(tick, with: .color(chapter.id == playback.currentChapter ? .accentColor : .secondary))
+            }
+        }
+        .frame(height: 4)
+        .padding(.horizontal, 7)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private var audioMenu: some View {

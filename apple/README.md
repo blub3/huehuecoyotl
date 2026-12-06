@@ -14,6 +14,11 @@ open a separate subtitle file for the current video. For videos playing in
 AVKit, this action opens the video in libmpv at its current position. The
 library remembers libmpv audio and subtitle languages and the **Off** setting.
 
+Open **Chapters** to browse the current video's chapter titles and start times.
+Choose a chapter to jump to it, or use **Previous Chapter** and **Next Chapter**
+with the buttons or the Page Up and Page Down keys. The libmpv seek bar marks
+chapter starts.
+
 Linux is the reference for macOS feature and playback behavior. The Mac app uses
 the same Rust core and SQLite catalog to scan movie and show folders. Under
 **Sources**, add a folder, rescan, or remove it from the catalog. Open a movie or

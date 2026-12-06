@@ -24,6 +24,12 @@ typedef void (^CoyotlMKVUpdate)(BOOL ready, BOOL paused, BOOL ended, double posi
 - (instancetype)initWithPath:(NSString *)path language:(NSString *)language forced:(BOOL)forced;
 @end
 
+@interface CoyotlChapter : NSObject
+@property (nonatomic, readonly) NSInteger index;
+@property (nonatomic, readonly) NSString *title;
+@property (nonatomic, readonly) double start;
+@end
+
 @interface CoyotlMKVView : NSView
 
 @property (nonatomic, readonly) NSUInteger renderedFrames;
@@ -32,6 +38,8 @@ typedef void (^CoyotlMKVUpdate)(BOOL ready, BOOL paused, BOOL ended, double posi
 @property (nonatomic) BOOL subtitlesOff;
 @property (nonatomic) BOOL startsPaused;
 @property (nonatomic, copy, nullable) void (^tracksChanged)(NSArray<CoyotlMediaTrack *> *tracks);
+@property (nonatomic, copy, nullable) void (^chaptersChanged)(NSArray<CoyotlChapter *> *chapters);
+@property (nonatomic, copy, nullable) void (^chapterChanged)(NSInteger index);
 
 - (instancetype)initWithURL:(NSURL *)url
         startAtMilliseconds:(uint64_t)start
@@ -44,6 +52,7 @@ typedef void (^CoyotlMKVUpdate)(BOOL ready, BOOL paused, BOOL ended, double posi
 - (void)changeVolume:(double)volume;
 - (void)selectAudioTrack:(int64_t)trackID;
 - (void)selectSubtitleTrack:(int64_t)trackID;
+- (void)jumpToChapter:(NSInteger)index;
 - (void)addSubtitleFile:(NSURL *)url completion:(void (^)(NSString *_Nullable error))completion;
 - (void)stop;
 

@@ -3,6 +3,7 @@
 
 #import <OpenGL/gl3.h>
 #import <dlfcn.h>
+#import <math.h>
 #import <mpv/client.h>
 #import <mpv/render_gl.h>
 #import <mpv/stream_cb.h>
@@ -31,6 +32,15 @@ typedef NS_ENUM(uint64_t, CoyotlCommand) {
 @implementation CoyotlMediaTrack
 @end
 
+@interface CoyotlChapter ()
+@property (nonatomic, readwrite) NSInteger index;
+@property (nonatomic, readwrite) NSString *title;
+@property (nonatomic, readwrite) double start;
+@end
+
+@implementation CoyotlChapter
+@end
+
 @implementation CoyotlSubtitleFile
 - (instancetype)initWithPath:(NSString *)path language:(NSString *)language forced:(BOOL)forced {
     self = [super init];
@@ -43,27 +53,27 @@ typedef NS_ENUM(uint64_t, CoyotlCommand) {
 }
 @end
 
-static const mpv_node *trackField(const mpv_node *track, const char *key) {
-    if (track->format != MPV_FORMAT_NODE_MAP) return NULL;
-    const mpv_node_list *fields = track->u.list;
+static const mpv_node *nodeField(const mpv_node *node, const char *key) {
+    if (node->format != MPV_FORMAT_NODE_MAP) return NULL;
+    const mpv_node_list *fields = node->u.list;
     for (int i = 0; i < fields->num; ++i) {
         if (strcmp(fields->keys[i], key) == 0) return &fields->values[i];
     }
     return NULL;
 }
 
-static NSString *trackString(const mpv_node *track, const char *key) {
-    const mpv_node *field = trackField(track, key);
+static NSString *nodeString(const mpv_node *node, const char *key) {
+    const mpv_node *field = nodeField(node, key);
     return field && field->format == MPV_FORMAT_STRING ? (@(field->u.string) ?: @"") : @"";
 }
 
 static int64_t trackNumber(const mpv_node *track, const char *key) {
-    const mpv_node *field = trackField(track, key);
+    const mpv_node *field = nodeField(track, key);
     return field && field->format == MPV_FORMAT_INT64 ? field->u.int64 : 0;
 }
 
 static BOOL trackFlag(const mpv_node *track, const char *key) {
-    const mpv_node *field = trackField(track, key);
+    const mpv_node *field = nodeField(track, key);
     return field && field->format == MPV_FORMAT_FLAG && field->u.flag != 0;
 }
 
@@ -221,6 +231,8 @@ static void *getGLSymbol(void *context, const char *name) {
         return;
     }
     mpv_observe_property(_player, 0, "track-list", MPV_FORMAT_NODE);
+    mpv_observe_property(_player, 0, "chapter-list", MPV_FORMAT_NODE);
+    mpv_observe_property(_player, 0, "chapter", MPV_FORMAT_INT64);
     if ([_url.scheme isEqualToString:@"coyotl"]) {
         result = mpv_stream_cb_add_ro(_player, "coyotl", NULL, coyotl_stream_open);
         if (result < 0) {
@@ -309,6 +321,10 @@ static void *getGLSymbol(void *context, const char *name) {
             const mpv_event_property *property = event->data;
             if (strcmp(property->name, "track-list") == 0 && property->format == MPV_FORMAT_NODE) {
                 [self publishTracks:[self tracksFromNode:property->data]];
+            } else if (strcmp(property->name, "chapter-list") == 0 && _chaptersChanged) {
+                _chaptersChanged([self chaptersFromNode:property->format == MPV_FORMAT_NODE ? property->data : NULL]);
+            } else if (strcmp(property->name, "chapter") == 0 && _chapterChanged) {
+                _chapterChanged(property->format == MPV_FORMAT_INT64 ? *(int64_t *)property->data : -1);
             }
         } else if (event->event_id == MPV_EVENT_COMMAND_REPLY) {
             if (event->reply_userdata == CoyotlLoad && event->error < 0) {
@@ -385,22 +401,22 @@ static void *getGLSymbol(void *context, const char *name) {
     NSMutableArray<CoyotlMediaTrack *> *tracks = [NSMutableArray array];
     for (int i = 0; i < node->u.list->num; ++i) {
         const mpv_node *entry = &node->u.list->values[i];
-        NSString *type = trackString(entry, "type");
+        NSString *type = nodeString(entry, "type");
         BOOL subtitle = [type isEqualToString:@"sub"];
         int64_t trackID = trackNumber(entry, "id");
         if ((!subtitle && ![type isEqualToString:@"audio"]) || trackID <= 0) continue;
         CoyotlMediaTrack *track = [CoyotlMediaTrack new];
         track.trackID = trackID;
-        track.title = trackString(entry, "title");
-        track.language = trackString(entry, "lang");
-        track.codec = trackString(entry, "codec");
+        track.title = nodeString(entry, "title");
+        track.language = nodeString(entry, "lang");
+        track.codec = nodeString(entry, "codec");
         track.channels = trackNumber(entry, "demux-channel-count");
         track.isSubtitle = subtitle;
         track.isExternal = trackFlag(entry, "external");
         BOOL forcedSidecar = subtitle && track.isExternal &&
             [track.title isEqualToString:NSLocalizedString(@"Forced", nil)];
         if (track.isExternal && (forcedSidecar || !track.title.length)) {
-            NSString *path = trackString(entry, "external-filename");
+            NSString *path = nodeString(entry, "external-filename");
             track.title = [path hasPrefix:@"coyotl://"]
                 ? ([NSURL URLWithString:path].lastPathComponent ?: @"")
                 : path.lastPathComponent;
@@ -410,6 +426,22 @@ static void *getGLSymbol(void *context, const char *name) {
         [tracks addObject:track];
     }
     return tracks;
+}
+
+- (NSArray<CoyotlChapter *> *)chaptersFromNode:(const mpv_node *)node {
+    if (!node || node->format != MPV_FORMAT_NODE_ARRAY) return @[];
+    NSMutableArray<CoyotlChapter *> *chapters = [NSMutableArray array];
+    for (int i = 0; i < node->u.list->num; ++i) {
+        const mpv_node *entry = &node->u.list->values[i];
+        const mpv_node *time = nodeField(entry, "time");
+        if (!time || time->format != MPV_FORMAT_DOUBLE || !isfinite(time->u.double_)) continue;
+        CoyotlChapter *chapter = [CoyotlChapter new];
+        chapter.index = i;
+        chapter.title = nodeString(entry, "title");
+        chapter.start = fmax(0, time->u.double_);
+        [chapters addObject:chapter];
+    }
+    return chapters;
 }
 
 - (void)publishTracks:(NSArray<CoyotlMediaTrack *> *)tracks {
@@ -463,6 +495,12 @@ static void *getGLSymbol(void *context, const char *name) {
 - (void)selectSubtitleTrack:(int64_t)trackID {
     _subtitleChosenByUser = YES;
     [self setTrack:trackID property:"sid"];
+}
+
+- (void)jumpToChapter:(NSInteger)index {
+    if (!_player || !_ready || index < 0) return;
+    int64_t chapter = index;
+    mpv_set_property_async(_player, 0, "chapter", MPV_FORMAT_INT64, &chapter);
 }
 
 - (void)addSubtitleFile:(NSURL *)url completion:(void (^)(NSString *_Nullable))completion {

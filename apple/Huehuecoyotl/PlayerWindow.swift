@@ -1,3 +1,4 @@
+@preconcurrency import AVFoundation
 import AVKit
 import HuehuecoyotlPlayback
 import SwiftUI
@@ -24,7 +25,7 @@ struct PlayerWindow: View {
                 case .idle:
                     welcome
                 case .loading, .ready:
-                    NativePlayerView(player: session.native.player)
+                    NativePlayback(player: session.native.player, ready: session.native.state.isReady)
                         .overlay {
                             if case .loading = session.native.state {
                                 ProgressView("Opening media…")
@@ -127,6 +128,67 @@ struct PlayerWindow: View {
         }
         .frame(maxWidth: 420)
         .padding(28)
+    }
+}
+
+private struct NativePlayback: View {
+    let player: AVPlayer
+    let ready: Bool
+    @State private var chapters: [PlaybackChapter] = []
+
+    var body: some View {
+        let item = ready ? player.currentItem : nil
+        VStack(spacing: 0) {
+            NativePlayerView(player: player)
+            if ready, !chapters.isEmpty {
+                TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                    let position = player.currentTime().seconds
+                    ChapterControls(chapters: chapters, current: PlaybackChapter.current(in: chapters, at: position),
+                                    position: position) { chapter in
+                        player.seek(to: CMTime(seconds: chapter.start, preferredTimescale: 1_000),
+                                    toleranceBefore: .zero, toleranceAfter: .zero)
+                    }
+                }
+                .padding(8)
+            }
+        }
+        .task(id: item.map(ObjectIdentifier.init)) {
+            chapters = []
+            guard let item else { return }
+            let loaded = await PlaybackChapter.load(from: item.asset)
+            guard !Task.isCancelled, player.currentItem === item else { return }
+            chapters = loaded
+        }
+    }
+}
+
+extension PlaybackChapter {
+    static func load(from asset: AVAsset) async -> [Self] {
+        var groups = (try? await asset.loadChapterMetadataGroups(
+            bestMatchingPreferredLanguages: Locale.preferredLanguages + ["und"]
+        )) ?? []
+        if groups.isEmpty, let locale = (try? await asset.load(.availableChapterLocales))?.first {
+            groups = (try? await asset.loadChapterMetadataGroups(
+                withTitleLocale: locale, containingItemsWithCommonKeys: []
+            )) ?? []
+        }
+        var chapters: [Self] = []
+        for (index, group) in groups.enumerated() {
+            guard !Task.isCancelled else { return [] }
+            let start = group.timeRange.start.seconds
+            guard start.isFinite, start >= 0 else { continue }
+            let titleItem = group.items.first { $0.commonKey == .commonKeyTitle }
+            let title = try? await titleItem?.load(.stringValue)
+            chapters.append(Self(id: index, title: title ?? "", start: start))
+        }
+        return chapters.sorted { $0.start < $1.start }
+    }
+}
+
+private extension PlaybackSession.State {
+    var isReady: Bool {
+        if case .ready = self { return true }
+        return false
     }
 }
 
