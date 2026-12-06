@@ -60,12 +60,16 @@ static void *getGLSymbol(void *context, const char *name) {
     BOOL _started;
     BOOL _scoped;
     BOOL _ready;
+    BOOL _awaitingResume;
+    uint64_t _startMilliseconds;
 }
 
-- (instancetype)initWithURL:(NSURL *)url update:(CoyotlMKVUpdate)update {
+- (instancetype)initWithURL:(NSURL *)url startAtMilliseconds:(uint64_t)start update:(CoyotlMKVUpdate)update {
     self = [super initWithFrame:NSZeroRect];
     if (self) {
         _url = url;
+        _startMilliseconds = start;
+        _awaitingResume = start > 0;
         _update = [update copy];
         self.wantsLayer = YES;
         self.layer.backgroundColor = NSColor.blackColor.CGColor;
@@ -152,7 +156,11 @@ static void *getGLSymbol(void *context, const char *name) {
     mpv_render_context_set_update_callback(_renderer, requestFrame, (__bridge void *)_relay);
 
     const char *path = _url.fileSystemRepresentation;
-    const char *load[] = {"loadfile", path, NULL};
+    char start[64];
+    snprintf(start, sizeof start, "start=%llu.%03llu",
+             (unsigned long long)(_startMilliseconds / 1000),
+             (unsigned long long)(_startMilliseconds % 1000));
+    const char *load[] = {"loadfile", path, "replace", "-1", start, NULL};
     result = path ? mpv_command_async(_player, 1, load) : MPV_ERROR_INVALID_PARAMETER;
     if (result < 0) {
         [self fail:@(mpv_error_string(result))];
@@ -213,16 +221,24 @@ static void *getGLSymbol(void *context, const char *name) {
     }
     if (!_ready) return;
     double position = 0, duration = 0, volume = 100;
-    int paused = 0;
-    mpv_get_property(_player, "time-pos", MPV_FORMAT_DOUBLE, &position);
+    int paused = 0, ended = 0;
+    int positionResult = mpv_get_property(_player, "time-pos", MPV_FORMAT_DOUBLE, &position);
     mpv_get_property(_player, "duration", MPV_FORMAT_DOUBLE, &duration);
     mpv_get_property(_player, "volume", MPV_FORMAT_DOUBLE, &volume);
     mpv_get_property(_player, "pause", MPV_FORMAT_FLAG, &paused);
-    _update(YES, paused != 0, position, duration, volume, nil);
+    mpv_get_property(_player, "eof-reached", MPV_FORMAT_FLAG, &ended);
+    if (_awaitingResume) {
+        // A file-loaded event can precede mpv's initial seek. Keep the saved
+        // checkpoint intact if the window closes before playback reaches it.
+        if (positionResult < 0 || (!ended && position + 1 < _startMilliseconds / 1000.0)) return;
+        _awaitingResume = NO;
+        os_log(OS_LOG_DEFAULT, "libmpv reached saved MKV position %{public}.3f s", position);
+    }
+    _update(YES, paused != 0, ended != 0, position, duration, volume, nil);
 }
 
 - (void)fail:(NSString *)message {
-    _update(NO, YES, 0, 0, 100, message);
+    _update(NO, YES, NO, 0, 0, 100, message);
     [self stop];
 }
 

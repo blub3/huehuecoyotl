@@ -1078,12 +1078,15 @@ pub async fn enqueue_tiers(inner: &Arc<Inner>, prio: i64, key: &str) {
 }
 
 /// Mark a whole show or season (or one item) watched or unwatched.
-pub async fn set_watched_tree(inner: &Arc<Inner>, item: i64, watched: bool) -> Result<(), String> {
-    inner
-        .lib
-        .write(move |c| {
+pub fn set_watched_tree(
+    inner: &Arc<Inner>,
+    item: i64,
+    watched: bool,
+) -> impl std::future::Future<Output = Result<(), String>> + Send + 'static {
+    let update = inner.lib.submit(move |c| {
+            let tx = c.transaction()?;
             let ids: Vec<i64> = {
-                let mut st = c.prepare(
+                let mut st = tx.prepare(
                     "SELECT id FROM item WHERE id = ?1 AND kind IN ('movie','episode','video')
                      UNION SELECT id FROM item WHERE parent_id = ?1 AND kind = 'episode'
                      UNION SELECT e.id FROM item e JOIN item s ON e.parent_id = s.id WHERE s.parent_id = ?1",
@@ -1091,10 +1094,10 @@ pub async fn set_watched_tree(inner: &Arc<Inner>, item: i64, watched: bool) -> R
                 st.query_map([item], |r| r.get(0))?.collect::<Result<_, _>>()?
             };
             for id in ids {
-                queries::set_watched(c, id, watched)?;
+                queries::set_watched(&tx, id, watched)?;
             }
+            tx.commit()?;
             Ok(())
-        })
-        .await
-        .map_err(|e| e.to_string())
+        });
+    async move { update.await.map_err(|e| e.to_string()) }
 }

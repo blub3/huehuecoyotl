@@ -2,14 +2,14 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-typedef void (^CoyotlMKVUpdate)(BOOL ready, BOOL paused, double position, double duration,
+typedef void (^CoyotlMKVUpdate)(BOOL ready, BOOL paused, BOOL ended, double position, double duration,
                                double volume, NSString *_Nullable error);
 
 @interface CoyotlMKVView : NSView
 
 @property (nonatomic, readonly) NSUInteger renderedFrames;
 
-- (instancetype)initWithURL:(NSURL *)url update:(CoyotlMKVUpdate)update;
+- (instancetype)initWithURL:(NSURL *)url startAtMilliseconds:(uint64_t)start update:(CoyotlMKVUpdate)update;
 - (void)togglePlayback;
 - (void)seekTo:(double)seconds;
 - (void)skipBy:(double)seconds;

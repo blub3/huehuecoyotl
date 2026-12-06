@@ -1,5 +1,6 @@
 import Foundation
 import HuehuecoyotlPlayback
+import UniformTypeIdentifiers
 
 @MainActor
 final class MediaLibrary: ObservableObject {
@@ -9,6 +10,7 @@ final class MediaLibrary: ObservableObject {
 
     @Published private(set) var sources: [LibrarySource] = []
     @Published private(set) var items: [LibraryItem] = []
+    @Published private(set) var recent: [RecentVideo] = []
     @Published private(set) var total = 0
     @Published private(set) var offset = 0
     @Published private(set) var isLoadingPage = false
@@ -28,21 +30,35 @@ final class MediaLibrary: ObservableObject {
         let adding: Bool
     }
 
+    private struct PlaybackRequest {
+        let id: UInt64
+        let source: MediaSource?
+        let access: SecurityScopedGrant?
+        let startOver: Bool
+    }
+
     private var bridge: RustLibrary?
+    private var eventsTask: Task<Void, Never>?
     private var nextRequestID: UInt64 = 1
     private var sourceRequest: UInt64?
     private var lastSourceResponse: UInt64 = 0
     private var pageRequest: UInt64?
-    private var playbackRequest: UInt64?
+    private var playbackRequest: PlaybackRequest?
+    private var recentRequest: UInt64?
     private var sourceChange: SourceChange?
     private var collection: Collection = .movie
     private var needsPageRefresh = false
 
     private let bookmarkKey = "MediaLibraryBookmarks"
+    private let fileBookmarkKey = "PlaybackFileBookmarks"
     private var bookmarks: [String: Data] = [:]
-    private var grants: [String: FolderGrant] = [:]
+    private var grants: [String: SecurityScopedGrant] = [:]
 
-    func run(session: MacPlaybackSession) async {
+    deinit {
+        eventsTask?.cancel()
+    }
+
+    func start(session: MacPlaybackSession) {
         guard bridge == nil else { return }
         restoreBookmarks()
         let support: URL
@@ -59,18 +75,26 @@ final class MediaLibrary: ObservableObject {
         self.bridge = bridge
         refreshSources()
         requestPage(at: 0)
+        refreshRecent()
 
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        for await bytes in bridge.events {
-            do {
-                receive(try decoder.decode(LibraryEvent.self, from: bytes), session: session)
-            } catch {
-                errorMessage = error.localizedDescription
+        eventsTask = Task { [weak self, weak session] in
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            for await bytes in bridge.events {
+                guard let self, let session else { break }
+                do {
+                    receive(try decoder.decode(LibraryEvent.self, from: bytes), session: session)
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
             }
+            self?.bridge = nil
+            self?.isLoadingPage = false
         }
-        self.bridge = nil
-        isLoadingPage = false
+    }
+
+    func flush() async {
+        await bridge?.flush()
     }
 
     func select(_ collection: Collection) {
@@ -103,7 +127,7 @@ final class MediaLibrary: ObservableObject {
             return
         }
         do {
-            let grant = try FolderGrant(url: url)
+            let grant = try SecurityScopedGrant(url: url)
             let bookmark = try grant.bookmark()
             let id = nextID()
             sourceChange = SourceChange(requestID: id, root: root, previousBookmark: bookmarks[root], adding: true)
@@ -135,10 +159,46 @@ final class MediaLibrary: ObservableObject {
         bridge.submit(LibraryRequest(type: .removeFolder, id: id, sourceId: source.id))
     }
 
-    func play(_ item: LibraryItem) {
+    func play(itemID: Int64, session: MacPlaybackSession, startOver: Bool = false) {
+        play(itemID: itemID, access: nil, session: session, startOver: startOver)
+    }
+
+    func play(_ item: RecentVideo, session: MacPlaybackSession, startOver: Bool = false) {
+        let access = fileBookmark(for: item.path).flatMap { try? SecurityScopedGrant.resolve($0).grant }
+        play(itemID: item.id, access: access, session: session, startOver: startOver)
+    }
+
+    private func play(itemID: Int64, access: SecurityScopedGrant?, session: MacPlaybackSession, startOver: Bool) {
+        guard let bridge else { return }
+        session.close()
         let id = nextID()
-        playbackRequest = id
-        bridge?.submit(LibraryRequest(type: .play, id: id, itemId: item.id))
+        playbackRequest = PlaybackRequest(id: id, source: nil, access: access, startOver: startOver)
+        bridge.submit(LibraryRequest(type: .play, id: id, itemId: itemID))
+    }
+
+    func open(_ source: MediaSource, session: MacPlaybackSession) {
+        cancelPendingPlayback()
+        let ext = source.url.pathExtension.lowercased()
+        let type = UTType(filenameExtension: ext)
+        guard source.url.isFileURL, ext == "mkv" || type?.conforms(to: .movie) == true else {
+            session.open(source)
+            return
+        }
+        start(session: session)
+        guard let bridge else {
+            session.open(source)
+            return
+        }
+        session.close()
+        let access = try? SecurityScopedGrant(url: source.url, requiresScope: false)
+        rememberFile(access)
+        let id = nextID()
+        playbackRequest = PlaybackRequest(id: id, source: source, access: access, startOver: false)
+        bridge.submit(LibraryRequest(type: .openPath, id: id, path: source.url.path))
+    }
+
+    func setWatched(_ watched: Bool, itemID: Int64) {
+        bridge?.submit(LibraryRequest(type: .setWatched, id: nil, itemId: itemID, watched: watched))
     }
 
     func cancelPendingPlayback() {
@@ -176,13 +236,29 @@ final class MediaLibrary: ObservableObject {
                 requestPage(at: offset)
             }
         case .playback:
-            guard let id = event.requestId, id == playbackRequest else { return }
+            guard let ticket = event.ticket else { return }
+            guard let request = playbackRequest, request.id == event.requestId else {
+                release(ticket)
+                return
+            }
             playbackRequest = nil
-            guard let path = event.path, let source = MediaSource(fileURL: URL(fileURLWithPath: path)) else {
+            guard let path = event.path, let bridge else {
+                release(ticket)
                 errorMessage = String(localized: "This item needs archive or network playback, which is not available in this build.")
                 return
             }
-            session.open(source)
+            let url = URL(fileURLWithPath: path)
+            let selectedURL = request.access?.url ?? request.source?.url
+            let originalURL = selectedURL?.standardizedFileURL == url.standardizedFileURL ? selectedURL : nil
+            guard let source = MediaSource(fileURL: originalURL ?? url) else {
+                release(ticket)
+                return
+            }
+            session.open(source, startAt: request.startOver ? 0 : (event.resumeMs ?? 0),
+                         tracking: .init(ticket: ticket, library: bridge), access: request.access)
+        case .continueWatching:
+            guard let id = event.requestId, id == recentRequest, let items = event.recent else { return }
+            recent = items
         case .scan:
             guard let id = event.sourceId, let running = event.running else { return }
             scanStatus[id] = ScanStatus(running: running, message: event.message ?? "")
@@ -193,15 +269,23 @@ final class MediaLibrary: ObservableObject {
         case .changed:
             refreshSources()
             refreshPage()
+            refreshRecent()
+        case .watchStateChanged:
+            refreshPage()
+            refreshRecent()
         case .error:
             guard let id = event.requestId else { return }
             if let change = sourceChange, change.requestID == id {
                 finishSourceChange(change, succeeded: false)
             } else if pageRequest == id {
                 isLoadingPage = false
-            } else if playbackRequest == id {
+            } else if let request = playbackRequest, request.id == id {
                 playbackRequest = nil
-            } else if id != 0, id != sourceRequest {
+                if let source = request.source {
+                    session.open(source, access: request.access)
+                    return
+                }
+            } else if id != 0, id != sourceRequest, id != recentRequest {
                 return
             }
             errorMessage = event.message
@@ -215,6 +299,17 @@ final class MediaLibrary: ObservableObject {
         bridge.submit(LibraryRequest(type: .sources, id: id))
     }
 
+    private func refreshRecent() {
+        guard let bridge else { return }
+        let id = nextID()
+        recentRequest = id
+        bridge.submit(LibraryRequest(type: .continueWatching, id: id))
+    }
+
+    private func release(_ ticket: UInt64) {
+        bridge?.submit(LibraryRequest(type: .releaseTicket, id: nil, ticket: ticket))
+    }
+
     private func refreshPage() {
         if !isLoadingPage {
             requestPage(at: offset)
@@ -226,7 +321,7 @@ final class MediaLibrary: ObservableObject {
     private func finishSourceChange(_ change: SourceChange, succeeded: Bool) {
         if change.adding && !succeeded {
             bookmarks[change.root] = change.previousBookmark
-            grants[change.root] = change.previousBookmark.flatMap { try? FolderGrant.resolve($0).grant }
+            grants[change.root] = change.previousBookmark.flatMap { try? SecurityScopedGrant.resolve($0).grant }
         } else if !change.adding && succeeded {
             bookmarks.removeValue(forKey: change.root)
             grants.removeValue(forKey: change.root)
@@ -241,7 +336,7 @@ final class MediaLibrary: ObservableObject {
     private func restoreBookmarks() {
         bookmarks = UserDefaults.standard.dictionary(forKey: bookmarkKey) as? [String: Data] ?? [:]
         for (root, data) in bookmarks {
-            guard let resolved = try? FolderGrant.resolve(data),
+            guard let resolved = try? SecurityScopedGrant.resolve(data),
                   resolved.grant.url.standardizedFileURL.path == root else {
                 continue
             }
@@ -255,6 +350,18 @@ final class MediaLibrary: ObservableObject {
 
     private func saveBookmarks() {
         UserDefaults.standard.set(bookmarks, forKey: bookmarkKey)
+    }
+
+    private func rememberFile(_ grant: SecurityScopedGrant?) {
+        guard let grant, let data = try? grant.bookmark() else { return }
+        var stored = UserDefaults.standard.dictionary(forKey: fileBookmarkKey) as? [String: Data] ?? [:]
+        stored[grant.url.standardizedFileURL.path] = data
+        UserDefaults.standard.set(stored, forKey: fileBookmarkKey)
+    }
+
+    private func fileBookmark(for path: String) -> Data? {
+        let key = URL(fileURLWithPath: path).standardizedFileURL.path
+        return UserDefaults.standard.dictionary(forKey: fileBookmarkKey)?[key] as? Data
     }
 
     private func pruneBookmarks(for sources: [LibrarySource]) {
@@ -274,23 +381,26 @@ final class MediaLibrary: ObservableObject {
     }
 }
 
-private final class FolderGrant {
+final class SecurityScopedGrant {
     let url: URL
+    private let scoped: Bool
 
-    init(url: URL) throws {
-        guard url.startAccessingSecurityScopedResource() else {
+    init(url: URL, requiresScope: Bool = true) throws {
+        let scoped = url.startAccessingSecurityScopedResource()
+        guard scoped || !requiresScope else {
             throw CocoaError(.fileReadNoPermission)
         }
         self.url = url
+        self.scoped = scoped
     }
 
-    static func resolve(_ data: Data) throws -> (grant: FolderGrant, stale: Bool) {
+    static func resolve(_ data: Data) throws -> (grant: SecurityScopedGrant, stale: Bool) {
         var stale = false
         let url = try URL(
             resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI],
             relativeTo: nil, bookmarkDataIsStale: &stale
         )
-        return (try FolderGrant(url: url), stale)
+        return (try SecurityScopedGrant(url: url), stale)
     }
 
     func bookmark() throws -> Data {
@@ -298,6 +408,6 @@ private final class FolderGrant {
     }
 
     deinit {
-        url.stopAccessingSecurityScopedResource()
+        if scoped { url.stopAccessingSecurityScopedResource() }
     }
 }

@@ -12,8 +12,13 @@ and fullscreen.
 Linux is the reference for macOS feature and playback behavior. The Mac app uses
 the same Rust core and SQLite catalog to scan movie and show folders. Under
 **Sources**, add a folder, rescan, or remove it from the catalog. Open a movie or
-show from the corresponding library view to play a local file supported by AVKit.
+show from the corresponding library view to play a local file supported by AVKit or libmpv.
 The app remembers read-only access to the folders you choose.
+
+**Continue Watching** on Home lists unfinished videos. Choose a title to resume,
+or use its context menu to start over or mark it watched. Movies and shows also
+have a watched toggle. Like Linux, the app remembers video positions from 30
+seconds onward and marks a video watched at 92% or when playback ends.
 
 ## Run on macOS
 
@@ -44,7 +49,7 @@ The development bundle and build products live under the repository’s ignored 
 
 Try an H.264/AAC MP4 or an MP3 first. Container and codec support follows the OS and
 hardware. The first library views list movies and shows from local folders, drives,
-and network shares mounted in Finder. Watch history, metadata controls, archive
+and network shares mounted in Finder. Metadata controls, archive
 playback, and direct network-share protocols are future work.
 
 ## Code and tests

@@ -32,8 +32,7 @@ struct HuehuecoyotlApp: App {
             }
             .sheet(isPresented: $showsURLEntry) {
                 OpenURLSheet {
-                    appDelegate.library.cancelPendingPlayback()
-                    session.open($0)
+                    appDelegate.library.open($0, session: session)
                 }
             }
             .alert("Couldn’t open file", isPresented: Binding(
@@ -44,7 +43,7 @@ struct HuehuecoyotlApp: App {
             } message: {
                 Text(fileError ?? "")
             }
-            .task { await appDelegate.library.run(session: session) }
+            .task { appDelegate.library.start(session: session) }
             .onDisappear { session.close() }
         }
         .defaultSize(width: 920, height: 600)
@@ -63,8 +62,7 @@ struct HuehuecoyotlApp: App {
             fileError = String(localized: "Choose an audio or video file.")
             return
         }
-        appDelegate.library.cancelPendingPlayback()
-        appDelegate.session.open(source)
+        appDelegate.library.open(source, session: appDelegate.session)
     }
 }
 
@@ -75,8 +73,16 @@ private final class PlayerAppDelegate: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         if let source = urls.lazy.compactMap({ MediaSource(fileURL: $0) }).first {
-            library.cancelPendingPlayback()
-            session.open(source)
+            library.open(source, session: session)
         }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        session.close()
+        Task {
+            await library.flush()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 }

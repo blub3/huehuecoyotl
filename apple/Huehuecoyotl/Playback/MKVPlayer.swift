@@ -6,6 +6,7 @@ final class MKVPlayback: ObservableObject {
     struct Status: Equatable {
         var ready = false
         var paused = false
+        var ended = false
         var position = 0.0
         var duration = 0.0
         var volume = 100.0
@@ -13,18 +14,20 @@ final class MKVPlayback: ObservableObject {
     }
 
     let source: MediaSource
+    let startAt: UInt64
     let id = UUID()
     weak var view: CoyotlMKVView?
     @Published private(set) var status = Status()
 
-    init(source: MediaSource) {
+    init(source: MediaSource, startAt: UInt64) {
         self.source = source
+        self.startAt = startAt
     }
 
     func makeView() -> CoyotlMKVView {
-        let view = CoyotlMKVView(url: source.url) { [weak self] ready, paused, position, duration, volume, error in
+        let view = CoyotlMKVView(url: source.url, startAtMilliseconds: startAt) { [weak self] ready, paused, ended, position, duration, volume, error in
             guard let self else { return }
-            let status = Status(ready: ready, paused: paused, position: position,
+            let status = Status(ready: ready, paused: paused, ended: ended, position: position,
                                 duration: duration, volume: volume, error: error)
             if self.status != status {
                 self.status = status

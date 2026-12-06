@@ -29,7 +29,7 @@ public final class PlaybackSession: ObservableObject {
 
     public init() {}
 
-    public func open(_ source: MediaSource) {
+    public func open(_ source: MediaSource, startAt position: TimeInterval = 0) {
         removeCurrentItem()
         if source.url.isFileURL {
             fileAccess = SecurityScopedAccess(url: source.url)
@@ -41,12 +41,13 @@ public final class PlaybackSession: ObservableObject {
 
         statusObservation = item.publisher(for: \.status, options: [.initial, .new])
             .receive(on: DispatchQueue.main)
+            .removeDuplicates()
             .sink { [weak self, weak item] status in
                 guard let self, let item, self.player.currentItem === item else { return }
                 switch status {
                 case .readyToPlay:
-                    self.state = .ready(source)
-                    self.logger.info("Media is ready to play")
+                    guard case .loading = self.state else { return }
+                    self.start(source, item: item, position: position)
                 case .failed:
                     self.fail(source, error: item.error)
                 default:
@@ -65,7 +66,9 @@ public final class PlaybackSession: ObservableObject {
             self.fail(source, error: error ?? item.error)
         }
 
-        player.play()
+        if !position.isFinite || position <= 0 {
+            player.play()
+        }
     }
 
     public func close() {
@@ -73,12 +76,42 @@ public final class PlaybackSession: ObservableObject {
         state = .idle
     }
 
+    private func start(_ source: MediaSource, item: AVPlayerItem, position: TimeInterval) {
+        let resume = position.isFinite && position > 0
+        let duration = item.duration.seconds
+        if resume, !duration.isFinite || position < duration {
+            player.seek(to: CMTime(seconds: position, preferredTimescale: 1_000),
+                        toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak item] completed in
+                Task { @MainActor in
+                    guard let self, let item, self.player.currentItem === item else { return }
+                    if completed {
+                        self.ready(source, startPlayback: true)
+                    } else {
+                        self.fail(source, message: String(localized: "Couldn’t seek to the saved position."))
+                    }
+                }
+            }
+        } else {
+            ready(source, startPlayback: resume)
+        }
+    }
+
+    private func ready(_ source: MediaSource, startPlayback: Bool) {
+        state = .ready(source)
+        if startPlayback { player.play() }
+        logger.info("Media is ready to play")
+    }
+
     private func fail(_ source: MediaSource, error: Error?) {
         if let error = error as NSError? {
             logger.error("Playback failed (\(error.domain, privacy: .public), \(error.code, privacy: .public))")
         }
+        fail(source, message: error?.localizedDescription ?? String(localized: "Playback failed."))
+    }
+
+    private func fail(_ source: MediaSource, message: String) {
         removeCurrentItem()
-        state = .failed(source, message: error?.localizedDescription ?? String(localized: "Playback failed."))
+        state = .failed(source, message: message)
     }
 
     private func removeCurrentItem() {

@@ -1994,7 +1994,7 @@ mod tests {
              INSERT INTO item_fts(rowid, title) VALUES (1,'The Matrix'), (2,'Alien'), (3,'Firefly');"
         ))
         .unwrap();
-        crate::queries::set_watched(&mut c, 5, true).unwrap();
+        crate::queries::set_watched(&c, 5, true).unwrap();
 
         let q = |sort| Query {
             kind: "movie".into(),
@@ -2159,12 +2159,12 @@ mod tests {
         crate::queries::save_progress(&mut c, 112, 600_000, 2_700_000, false).unwrap();
         assert_eq!(next(&c), (112, false));
         // Season 1 finished: the next season.
-        crate::queries::set_watched(&mut c, 111, true).unwrap();
-        crate::queries::set_watched(&mut c, 112, true).unwrap();
+        crate::queries::set_watched(&c, 111, true).unwrap();
+        crate::queries::set_watched(&c, 112, true).unwrap();
         assert_eq!(next(&c), (121, false));
         // Everything on disk watched: start again at S01E01 (the page says "Play again").
-        crate::queries::set_watched(&mut c, 121, true).unwrap();
-        crate::queries::set_watched(&mut c, 100, true).unwrap();
+        crate::queries::set_watched(&c, 121, true).unwrap();
+        crate::queries::set_watched(&c, 100, true).unwrap();
         assert_eq!(next(&c), (111, true));
     }
 

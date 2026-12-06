@@ -9,6 +9,8 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 - Add native macOS Sources, Movies and Shows views using the Linux app's Rust scanner
   and catalog, with remembered read-only folder access and local playback from the library.
 - Play local MKV files in the native macOS app with libmpv, including files on mounted shares.
+- Resume videos, set watched status, and find unfinished videos on the macOS Continue Watching
+  list using the same playback state rules as Linux.
 
 ## 3.1.0 – 2026-12-05 (Linux and Windows)
 

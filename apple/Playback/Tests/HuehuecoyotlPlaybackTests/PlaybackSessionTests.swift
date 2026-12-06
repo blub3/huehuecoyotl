@@ -35,6 +35,29 @@ final class PlaybackSessionTests: XCTestCase {
     }
 
     @MainActor
+    func testOpeningAtSavedPositionSeeksBeforePlaying() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension("wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try writeAudioFixture(to: url)
+        let source = try XCTUnwrap(MediaSource(fileURL: url))
+        let session = PlaybackSession()
+        session.player.isMuted = true
+        let ready = expectation(description: "The item is ready at its saved position")
+        let observation = session.$state.sink { state in
+            guard state == .ready(source) else { return }
+            XCTAssertEqual(session.player.currentTime().seconds, 1, accuracy: 0.05)
+            ready.fulfill()
+        }
+        defer { observation.cancel() }
+
+        session.open(source, startAt: 1)
+        await fulfillment(of: [ready], timeout: 8)
+        session.close()
+    }
+
+    @MainActor
     func testMissingMediaReportsFailureAndDetachesItem() async throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString)

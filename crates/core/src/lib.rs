@@ -879,6 +879,19 @@ impl Core {
         }
     }
 
+    /// Releases the bookkeeping for a player that has closed or skipped a ticket.
+    pub fn release_playback_ticket(&self, ticket: u64) {
+        self.inner.tickets.lock().unwrap().remove(&ticket);
+        self.inner.ticket_files.lock().unwrap().remove(&ticket);
+    }
+
+    /// Wait for writes already submitted to the catalog, including the last
+    /// playback checkpoint. Call from outside the core's runtime.
+    pub fn flush_catalog(&self) -> CResult<()> {
+        self.rt.block_on(self.inner.lib.write(|_| Ok(())))?;
+        Ok(())
+    }
+
     /// What mpv reports about the playing file (issue #33 fallback): stored as the file's
     /// technical details when it has none, or only an error or older mpv data.
     pub fn report_media_info(&self, ticket: u64, mpv_json: &str) {
@@ -960,8 +973,9 @@ impl Core {
     /// Mark an item watched or unwatched; shows and seasons apply to all their episodes.
     pub fn set_watched(&self, item_id: i64, watched: bool) {
         let inner = self.inner.clone();
+        let update = worker::set_watched_tree(&inner, item_id, watched);
         self.rt.spawn(async move {
-            match worker::set_watched_tree(&inner, item_id, watched).await {
+            match update.await {
                 Ok(()) => {
                     inner.sink.post(Event::ItemChanged { item_id });
                     inner.mark_changed();

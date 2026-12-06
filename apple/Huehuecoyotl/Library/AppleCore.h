@@ -15,6 +15,7 @@ typedef void (*CoyotlReleaseCallback)(void *context);
 CoyotlCore *coyotl_apple_open(const char *directory, const char *language, void *context,
                              CoyotlEventCallback emit, CoyotlReleaseCallback release);
 bool coyotl_apple_request(CoyotlCore *core, const char *request);
+bool coyotl_apple_flush(CoyotlCore *core);
 void coyotl_apple_close(CoyotlCore *core);
 
 #endif

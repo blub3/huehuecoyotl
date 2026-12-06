@@ -8,28 +8,30 @@ struct LibraryWindow: View {
     let openFile: () -> Void
     let openURL: () -> Void
 
-    @State private var selection: Section? = .home
+    @State private var selection: Destination? = .home
     @State private var showsFolderPicker = false
     @State private var replacingRoot: String?
     @State private var pendingRemoval: LibrarySource?
 
-    private enum Section: Hashable {
+    private enum Destination: Hashable {
         case home, movies, shows, sources
     }
 
     var body: some View {
         NavigationSplitView {
             List(selection: $selection) {
-                Label("Home", systemImage: "house").tag(Section.home)
-                Label("Movies", systemImage: "film").tag(Section.movies)
-                Label("Shows", systemImage: "tv").tag(Section.shows)
-                Label("Sources", systemImage: "folder").tag(Section.sources)
+                Label("Home", systemImage: "house").tag(Destination.home)
+                Label("Movies", systemImage: "film").tag(Destination.movies)
+                Label("Shows", systemImage: "tv").tag(Destination.shows)
+                Label("Sources", systemImage: "folder").tag(Destination.sources)
             }
             .listStyle(.sidebar)
             .navigationSplitViewColumnWidth(min: 140, ideal: 180)
         } detail: {
-            if session.source != nil || selection == .home || selection == nil {
+            if session.source != nil || ((selection == .home || selection == nil) && library.recent.isEmpty) {
                 PlayerWindow(session: session, openFile: openFile, openURL: openURL)
+            } else if selection == .home || selection == nil {
+                home
             } else if selection == .sources {
                 sources
             } else {
@@ -51,6 +53,50 @@ struct LibraryWindow: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(library.errorMessage ?? "")
+        }
+    }
+
+    private var home: some View {
+        List {
+            Section("Continue Watching") {
+                ForEach(library.recent) { item in
+                    Button {
+                        library.play(item, session: session)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "play.circle")
+                                .font(.title2)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(item.title)
+                                    .font(.headline)
+                                if item.durationMs > 0 {
+                                    ProgressView(value: Double(item.positionMs), total: Double(item.durationMs))
+                                        .frame(maxWidth: 240)
+                                        .accessibilityLabel("Watched progress")
+                                }
+                            }
+                            Spacer()
+                            Text(Duration.milliseconds(item.positionMs).formatted(.time(pattern: .hourMinuteSecond)))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        .contentShape(Rectangle())
+                        .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button("Resume") { library.play(item, session: session) }
+                        Button("Start Over") { library.play(item, session: session, startOver: true) }
+                        Button("Mark as Watched") { library.setWatched(true, itemID: item.id) }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Home")
+        .toolbar {
+            Button(action: openFile) { Label("Open File…", systemImage: "folder") }
+            Button(action: openURL) { Label("Open URL…", systemImage: "link") }
         }
     }
 
@@ -160,14 +206,19 @@ struct LibraryWindow: View {
             } else {
                 VStack(spacing: 0) {
                     List(library.items) { item in
+                        let watched = selection == .shows ? item.unwatched == 0 : item.watched
                         Button {
-                            library.play(item)
+                            library.play(itemID: item.id, session: session)
                         } label: {
                             HStack {
                                 Label(item.title, systemImage: selection == .shows ? "tv" : "film")
                                 Spacer()
                                 if let year = item.year {
                                     Text(verbatim: String(year))
+                                        .foregroundStyle(.secondary)
+                                }
+                                if watched {
+                                    Label("Watched", systemImage: "checkmark.circle.fill")
                                         .foregroundStyle(.secondary)
                                 }
                                 Image(systemName: "play.fill")
@@ -178,6 +229,11 @@ struct LibraryWindow: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(!item.onDisk)
+                        .contextMenu {
+                            Button(watched ? "Mark as Unwatched" : "Mark as Watched") {
+                                library.setWatched(!watched, itemID: item.id)
+                            }
+                        }
                     }
                     if library.total > library.items.count {
                         Divider()

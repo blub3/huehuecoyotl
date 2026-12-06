@@ -4,7 +4,7 @@ use std::path::Path;
 use std::ptr;
 use std::sync::Arc;
 
-use huehuecoyotl_core::{Core, Event};
+use huehuecoyotl_core::{Core, Event, PlayerState};
 use serde::{Deserialize, Serialize};
 
 type EventCallback = extern "C" fn(*mut c_void, *const u8, usize);
@@ -70,12 +70,29 @@ impl EventReceiver {
                         title: item.title,
                         year: item.year,
                         on_disk: item.on_disk,
+                        watched: item.watched,
+                        unwatched: item.unwatched,
                     })
                     .collect(),
             },
             Event::Playback { request_id, ticket } => Message::Playback {
                 request_id,
                 path: (!ticket.is_network).then_some(ticket.url),
+                ticket: ticket.ticket,
+                resume_ms: ticket.resume_ms,
+            },
+            Event::ContinueWatching { request_id, items } => Message::ContinueWatching {
+                request_id,
+                recent: items
+                    .into_iter()
+                    .map(|item| Recent {
+                        id: item.item_id,
+                        title: item.title,
+                        path: item.path,
+                        position_ms: item.position_ms,
+                        duration_ms: item.duration_ms,
+                    })
+                    .collect(),
             },
             Event::ScanState {
                 source_id,
@@ -87,6 +104,7 @@ impl EventReceiver {
                 message,
             },
             Event::LibraryChanged { .. } => Message::Changed,
+            Event::ItemChanged { .. } => Message::WatchStateChanged,
             Event::Error {
                 request_id,
                 message,
@@ -117,6 +135,12 @@ enum Message {
     Playback {
         request_id: u64,
         path: Option<String>,
+        ticket: u64,
+        resume_ms: u64,
+    },
+    ContinueWatching {
+        request_id: u64,
+        recent: Vec<Recent>,
     },
     Scan {
         source_id: i64,
@@ -124,6 +148,7 @@ enum Message {
         message: String,
     },
     Changed,
+    WatchStateChanged,
     Error {
         request_id: u64,
         message: String,
@@ -146,6 +171,17 @@ struct Item {
     title: String,
     year: Option<i64>,
     on_disk: bool,
+    watched: bool,
+    unwatched: i64,
+}
+
+#[derive(Serialize)]
+struct Recent {
+    id: i64,
+    title: String,
+    path: String,
+    position_ms: u64,
+    duration_ms: u64,
 }
 
 #[derive(Deserialize)]
@@ -174,6 +210,34 @@ enum Request {
         id: u64,
         item_id: i64,
     },
+    OpenPath {
+        id: u64,
+        path: String,
+    },
+    ContinueWatching {
+        id: u64,
+    },
+    SetWatched {
+        item_id: i64,
+        watched: bool,
+    },
+    Progress {
+        ticket: u64,
+        position_ms: u64,
+        duration_ms: u64,
+        state: ProgressState,
+    },
+    ReleaseTicket {
+        ticket: u64,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ProgressState {
+    Playing,
+    Paused,
+    Ended,
 }
 
 #[derive(Deserialize)]
@@ -197,9 +261,42 @@ impl Request {
                 };
                 core.browse_items(id, kind, 0, "title", "", offset, 100);
             }
-            Self::Play { id, item_id } => core.open_item(id, item_id),
+            Self::Play { id, item_id } => {
+                let _ = core.flush_catalog();
+                core.open_item(id, item_id);
+            }
+            Self::OpenPath { id, path } => {
+                let _ = core.flush_catalog();
+                core.open_path(id, &path);
+            }
+            Self::ContinueWatching { id } => core.continue_watching(id, 20),
+            Self::SetWatched { item_id, watched } => core.set_watched(item_id, watched),
+            Self::Progress {
+                ticket,
+                position_ms,
+                duration_ms,
+                state,
+            } => {
+                let state = match state {
+                    ProgressState::Playing => PlayerState::Playing,
+                    ProgressState::Paused => PlayerState::Paused,
+                    ProgressState::Ended => PlayerState::Ended,
+                };
+                core.report_progress(ticket, position_ms, duration_ms, state);
+            }
+            Self::ReleaseTicket { ticket } => core.release_playback_ticket(ticket),
         }
     }
+}
+
+/// # Safety
+/// The pointer must be live and this call must be serialized with requests.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn coyotl_apple_flush(core: *mut Core) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        unsafe { &*core }.flush_catalog().is_ok()
+    }))
+    .unwrap_or(false)
 }
 
 /// # Safety
@@ -313,6 +410,10 @@ mod tests {
             assert!(unsafe { coyotl_apple_request(self.core, request.as_ptr()) });
         }
 
+        fn flush(&self) {
+            assert!(unsafe { coyotl_apple_flush(self.core) });
+        }
+
         fn event(&self, matches: impl Fn(&Value) -> bool) -> Value {
             let deadline = Instant::now() + Duration::from_secs(15);
             loop {
@@ -335,7 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn scans_linux_catalog_and_opens_local_items() {
+    fn scans_linux_catalog_and_restores_playback_state() {
         // This is the only test in the process. Set this before starting core threads.
         unsafe { std::env::set_var("COYOTL_DISABLE_KEYSTORE", "1") };
         let fixture = tempfile::tempdir().unwrap();
@@ -373,15 +474,63 @@ mod tests {
         }));
         let ticket = library.event(|event| event["request_id"] == 4);
         assert_eq!(ticket["path"], movie.to_str().unwrap());
+        let movie_id = movie_page["items"][0]["id"].clone();
+        let playback_id = ticket["ticket"].clone();
+        library.send(json!({
+            "type": "progress", "ticket": playback_id, "position_ms": 29_000,
+            "duration_ms": 100_000, "state": "paused"
+        }));
+        library.flush();
+        library.send(json!({"type": "continue_watching", "id": 5}));
+        let recent = library.event(|event| event["request_id"] == 5);
+        assert_eq!(recent["recent"], json!([]));
+
+        library.send(json!({
+            "type": "progress", "ticket": playback_id, "position_ms": 42_000,
+            "duration_ms": 100_000, "state": "paused"
+        }));
+        library.send(json!({"type": "release_ticket", "ticket": playback_id}));
+        library.flush();
         drop(library);
 
         let reopened = TestLibrary::open(&data);
-        reopened.send(json!({"type": "sources", "id": 5}));
-        let sources = reopened.event(|event| event["request_id"] == 5);
+        reopened.send(json!({"type": "sources", "id": 6}));
+        let sources = reopened.event(|event| event["request_id"] == 6);
         assert_eq!(sources["sources"][0]["id"], source_id);
 
-        reopened.send(json!({"type": "remove_folder", "id": 6, "source_id": source_id}));
-        let removed = reopened.event(|event| event["request_id"] == 6);
+        reopened.send(json!({"type": "continue_watching", "id": 7}));
+        let recent = reopened.event(|event| event["request_id"] == 7);
+        assert_eq!(recent["recent"][0]["id"], movie_id);
+        assert_eq!(recent["recent"][0]["position_ms"], 42_000);
+
+        reopened.send(json!({"type": "open_path", "id": 8, "path": movie}));
+        let resume = reopened.event(|event| event["request_id"] == 8);
+        assert_eq!(resume["resume_ms"], 42_000);
+        reopened.send(json!({
+            "type": "progress", "ticket": resume["ticket"], "position_ms": 92_000,
+            "duration_ms": 100_000, "state": "playing"
+        }));
+        reopened.flush();
+        reopened.send(json!({"type": "continue_watching", "id": 9}));
+        let recent = reopened.event(|event| event["request_id"] == 9);
+        assert_eq!(recent["recent"], json!([]));
+        reopened.send(json!({"type": "browse", "id": 10, "kind": "movie", "offset": 0}));
+        let watched = reopened.event(|event| event["request_id"] == 10);
+        assert_eq!(watched["items"][0]["watched"], true);
+
+        reopened.send(json!({"type": "set_watched", "item_id": movie_id, "watched": false}));
+        reopened.flush();
+        reopened.send(json!({"type": "browse", "id": 11, "kind": "movie", "offset": 0}));
+        let unwatched = reopened.event(|event| event["request_id"] == 11);
+        assert_eq!(unwatched["items"][0]["watched"], false);
+        reopened.send(json!({"type": "play", "id": 12, "item_id": movie_id}));
+        assert_eq!(
+            reopened.event(|event| event["request_id"] == 12)["resume_ms"],
+            0
+        );
+
+        reopened.send(json!({"type": "remove_folder", "id": 13, "source_id": source_id}));
+        let removed = reopened.event(|event| event["request_id"] == 13);
         assert_eq!(removed["sources"], json!([]));
         assert!(movie.is_file());
     }
