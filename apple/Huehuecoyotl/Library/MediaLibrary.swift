@@ -3,9 +3,25 @@ import HuehuecoyotlPlayback
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum CatalogSort: String, CaseIterable, Encodable {
+    case title, added, year
+}
+
+enum CatalogFilter: String, CaseIterable, Encodable {
+    case all, unwatched, saved
+}
+
+struct CatalogOptions: Equatable {
+    var text = ""
+    var sort = CatalogSort.title
+    var filter = CatalogFilter.all
+
+    var terms: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+}
+
 @MainActor
 final class MediaLibrary: ObservableObject {
-    enum Collection: String {
+    enum Collection: String, CaseIterable {
         case movie, show
     }
 
@@ -36,6 +52,11 @@ final class MediaLibrary: ObservableObject {
     @Published private(set) var total = 0
     @Published private(set) var offset = 0
     @Published private(set) var isLoadingPage = false
+    @Published private(set) var collection: Collection = .movie
+    @Published private var collectionOptions: [Collection: CatalogOptions] = [:]
+    @Published private(set) var searchText = ""
+    @Published private(set) var searchResults: [Collection: [LibraryItem]] = [:]
+    @Published private(set) var isSearching = false
     @Published private(set) var isChangingSource = false
     @Published private(set) var scanStatus: [Int64: ScanStatus] = [:]
     @Published private(set) var playbackQueue: [PlaybackQueueEntry] {
@@ -84,6 +105,10 @@ final class MediaLibrary: ObservableObject {
     private var sourceRequest: UInt64?
     private var lastSourceResponse: UInt64 = 0
     private var pageRequest: UInt64?
+    private var browseDebounce: Task<Void, Never>?
+    private var searchDebounce: Task<Void, Never>?
+    private var searchRequests: [UInt64: Collection] = [:]
+    private var needsSearchRefresh = false
     @Published private var playbackRequest: PlaybackRequest?
     private var followingEpisodeRequest: UInt64?
     private var autoplayAfterLookup: UUID?
@@ -100,9 +125,10 @@ final class MediaLibrary: ObservableObject {
     private var networkRequest: UInt64?
     private var networkSaveRequest: UInt64?
     private var smbLookupRequest: UInt64?
-    private var collection: Collection = .movie
     private var needsPageRefresh = false
+    let pageSize = 100
     let episodePageSize = 40
+    var options: CatalogOptions { collectionOptions[collection] ?? CatalogOptions() }
 
     var isPreparingPlayback: Bool { playbackRequest != nil }
     var canPlayNext: Bool { !isPreparingPlayback && (!playbackQueue.isEmpty || followingEpisode != nil) }
@@ -126,6 +152,8 @@ final class MediaLibrary: ObservableObject {
 
     deinit {
         eventsTask?.cancel()
+        browseDebounce?.cancel()
+        searchDebounce?.cancel()
     }
 
     func start(session: MacPlaybackSession) {
@@ -149,6 +177,7 @@ final class MediaLibrary: ObservableObject {
         }
         refreshSources()
         requestPage(at: 0)
+        if !searchText.isEmpty { refreshSearch() }
         refreshRecent()
         bridge.submit(LibraryRequest(type: .keyStatus, id: nextID()))
 
@@ -175,19 +204,96 @@ final class MediaLibrary: ObservableObject {
     func select(_ collection: Collection) {
         guard collection != self.collection else { return }
         self.collection = collection
-        items = []
-        total = 0
-        offset = 0
+        clearPage()
         requestPage(at: 0)
     }
 
+    func setOptions(_ updated: CatalogOptions) {
+        let previous = options
+        guard updated != previous else { return }
+        collectionOptions[collection] = updated
+        guard updated.terms != previous.terms || updated.sort != previous.sort ||
+              updated.filter != previous.filter else { return }
+        clearPage()
+        if !updated.terms.isEmpty, updated.sort == previous.sort, updated.filter == previous.filter {
+            isLoadingPage = true
+            browseDebounce?.cancel()
+            browseDebounce = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 220_000_000)
+                guard !Task.isCancelled else { return }
+                self?.requestPage(at: 0)
+            }
+        } else {
+            requestPage(at: 0)
+        }
+    }
+
+    private func clearPage() {
+        pageRequest = nil
+        items = []
+        total = 0
+        offset = 0
+    }
+
     func requestPage(at offset: Int) {
-        guard let bridge else { return }
+        browseDebounce?.cancel()
+        browseDebounce = nil
+        guard let bridge else {
+            isLoadingPage = false
+            return
+        }
         let id = nextID()
         pageRequest = id
         needsPageRefresh = false
         isLoadingPage = true
-        bridge.submit(LibraryRequest(type: .browse, id: id, kind: collection.rawValue, offset: offset))
+        bridge.submit(LibraryRequest(type: .browse, id: id, kind: collection.rawValue, offset: offset,
+                                     sort: options.sort, filter: options.filter, text: options.terms))
+    }
+
+    func search(_ text: String) {
+        let previous = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        searchText = text
+        let terms = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard terms != previous else { return }
+        searchDebounce?.cancel()
+        searchDebounce = nil
+        searchRequests.removeAll()
+        searchResults = [:]
+        needsSearchRefresh = false
+        isSearching = !terms.isEmpty
+        guard isSearching else { return }
+        searchDebounce = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            guard !Task.isCancelled else { return }
+            self?.refreshSearch()
+        }
+    }
+
+    private func refreshSearch() {
+        searchDebounce?.cancel()
+        searchDebounce = nil
+        needsSearchRefresh = false
+        let terms = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let bridge, !terms.isEmpty else {
+            isSearching = false
+            return
+        }
+        isSearching = true
+        searchRequests.removeAll()
+        for collection in Collection.allCases {
+            let id = nextID()
+            searchRequests[id] = collection
+            bridge.submit(.init(type: .search, id: id, kind: collection.rawValue, text: terms))
+        }
+    }
+
+    private func finishSearchRequest() {
+        guard searchRequests.isEmpty else { return }
+        if needsSearchRefresh {
+            refreshSearch()
+        } else {
+            isSearching = false
+        }
     }
 
     func showDetails(_ itemID: Int64?) {
@@ -596,10 +702,16 @@ final class MediaLibrary: ObservableObject {
                 }
                 return
             }
+            if let id = event.requestId, let collection = searchRequests.removeValue(forKey: id) {
+                searchResults[collection] = event.items ?? []
+                finishSearchRequest()
+                return
+            }
             guard let id = event.requestId, id == pageRequest,
                   let items = event.items, let total = event.total, let offset = event.offset else { return }
+            pageRequest = nil
             if offset > 0, items.isEmpty {
-                requestPage(at: max(0, offset - 100))
+                requestPage(at: max(0, offset - pageSize))
                 return
             }
             self.items = items
@@ -734,7 +846,10 @@ final class MediaLibrary: ObservableObject {
                 metadataMessage = event.message
                 return
             } else if pageRequest == id {
+                pageRequest = nil
                 isLoadingPage = false
+            } else if searchRequests.removeValue(forKey: id) != nil {
+                finishSearchRequest()
             } else if followingEpisodeRequest == id {
                 followingEpisodeRequest = nil
                 let waiting = autoplayAfterLookup != nil
@@ -820,6 +935,11 @@ final class MediaLibrary: ObservableObject {
         refreshPage()
         refreshRecent()
         refreshDetail()
+        if isSearching {
+            needsSearchRefresh = true
+        } else if !searchResults.isEmpty {
+            refreshSearch()
+        }
         if isLoadingEpisodes {
             needsEpisodeRefresh = true
         } else {

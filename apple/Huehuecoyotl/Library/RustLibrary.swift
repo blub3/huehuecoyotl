@@ -109,7 +109,7 @@ struct LibraryEvent: Decodable {
 
 struct LibraryRequest: Encodable {
     enum Kind: String, Encodable {
-        case sources, browse, detail, episodes, play, rescan, progress
+        case sources, browse, search, detail, episodes, play, rescan, progress
         case addFolder = "add_folder"
         case removeFolder = "remove_folder"
         case openPath = "open_path"
@@ -144,6 +144,8 @@ struct LibraryRequest: Encodable {
     var seasonId: Int64?
     var kind: String?
     var offset: Int?
+    var sort: CatalogSort?
+    var filter: CatalogFilter?
     var limit: Int?
     var key: String?
     var watched: Bool?

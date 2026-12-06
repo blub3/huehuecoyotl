@@ -32,6 +32,7 @@
 		A00100000000000000000018 /* ChapterControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000001F /* ChapterControls.swift */; };
 		A00100000000000000000019 /* PlaybackSpeedControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000020 /* PlaybackSpeedControls.swift */; };
 		A0010000000000000000001A /* PlaybackQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000021 /* PlaybackQueue.swift */; };
+		A0010000000000000000001B /* LibraryCatalogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000022 /* LibraryCatalogView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -80,6 +81,7 @@
 		A0020000000000000000001F /* ChapterControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChapterControls.swift; sourceTree = "<group>"; };
 		A00200000000000000000020 /* PlaybackSpeedControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackSpeedControls.swift; sourceTree = "<group>"; };
 		A00200000000000000000021 /* PlaybackQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackQueue.swift; sourceTree = "<group>"; };
+		A00200000000000000000022 /* LibraryCatalogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryCatalogView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -142,6 +144,7 @@
 				A0020000000000000000000C /* RustLibrary.swift */,
 				A0020000000000000000000D /* MediaLibrary.swift */,
 				A0020000000000000000000E /* LibraryWindow.swift */,
+				A00200000000000000000022 /* LibraryCatalogView.swift */,
 				A0020000000000000000000F /* AppleCore.h */,
 				A00200000000000000000016 /* LibraryArtwork.swift */,
 				A00200000000000000000017 /* LibraryDetailView.swift */,
@@ -270,6 +273,7 @@
 				A00100000000000000000009 /* RustLibrary.swift in Sources */,
 				A0010000000000000000000A /* MediaLibrary.swift in Sources */,
 				A0010000000000000000000B /* LibraryWindow.swift in Sources */,
+				A0010000000000000000001B /* LibraryCatalogView.swift in Sources */,
 				A0010000000000000000000C /* MKVView.m in Sources */,
 				A0010000000000000000000D /* MKVPlayer.swift in Sources */,
 				A0010000000000000000000E /* MacPlaybackSession.swift in Sources */,

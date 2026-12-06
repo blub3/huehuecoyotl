@@ -18,7 +18,7 @@ struct LibraryWindow: View {
     @State private var preferredSeason: Int64?
 
     private enum Destination: Hashable {
-        case home, movies, shows, sources, network, player, queue
+        case home, movies, shows, search, sources, network, player, queue
     }
 
     private var showsPlayer: Bool {
@@ -32,6 +32,7 @@ struct LibraryWindow: View {
                 Label("Home", systemImage: "house").tag(Destination.home)
                 Label("Movies", systemImage: "film").tag(Destination.movies)
                 Label("Shows", systemImage: "tv").tag(Destination.shows)
+                Label("Search", systemImage: "magnifyingglass").tag(Destination.search)
                 Label("Sources", systemImage: "folder").tag(Destination.sources)
                 Label("Network Shares", systemImage: "network").tag(Destination.network)
                 if session.source != nil || selection == .player {
@@ -125,7 +126,8 @@ struct LibraryWindow: View {
                     .help("Back")
                 }
         } else {
-            collection
+            LibraryCatalogView(library: library, session: session, searchAll: selection == .search,
+                               showItem: showTitle, showSources: { selection = .sources })
         }
     }
 
@@ -273,80 +275,6 @@ struct LibraryWindow: View {
         }
         .buttonStyle(.borderless)
         .padding(.vertical, 6)
-    }
-
-    private var collection: some View {
-        Group {
-            if library.items.isEmpty {
-                if library.isLoadingPage {
-                    ProgressView("Loading library…")
-                } else {
-                    VStack(spacing: 12) {
-                        Text(selection == .shows ? "No shows found" : "No movies found")
-                            .font(.title2)
-                        Button("Show Sources") { selection = .sources }
-                    }
-                }
-            } else {
-                VStack(spacing: 0) {
-                    List(library.items) { item in
-                        Button {
-                            showTitle(item.id)
-                        } label: {
-                            HStack(spacing: 12) {
-                                LibraryArtwork(path: item.poster, symbol: item.kind == .show ? "tv" : "film",
-                                               width: 42, height: 63)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(item.title).font(.headline)
-                                    if let year = item.year {
-                                        Text(verbatim: String(year)).foregroundStyle(.secondary)
-                                    }
-                                }
-                                Spacer()
-                                if item.isWatched {
-                                    Label("Watched", systemImage: "checkmark.circle.fill")
-                                        .foregroundStyle(.secondary)
-                                }
-                                Image(systemName: "chevron.right")
-                                    .foregroundStyle(.secondary)
-                                    .accessibilityHidden(true)
-                            }
-                            .contentShape(Rectangle())
-                            .padding(.vertical, 4)
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            if item.onDisk {
-                                Button("Play") { library.play(itemID: item.id, session: session) }
-                                if item.kind == .movie {
-                                    Button("Play Next") { library.enqueue(PlaybackQueueEntry(item), next: true) }
-                                    Button("Add to Queue") { library.enqueue(PlaybackQueueEntry(item), next: false) }
-                                }
-                                Button(item.isWatched ? "Mark as Unwatched" : "Mark as Watched") {
-                                    library.setWatched(!item.isWatched, itemID: item.id)
-                                }
-                            }
-                        }
-                    }
-                    if library.total > library.items.count {
-                        Divider()
-                        HStack {
-                            Button("Previous") { library.requestPage(at: max(0, library.offset - 100)) }
-                                .disabled(library.offset == 0 || library.isLoadingPage)
-                            Spacer()
-                            Text("\(library.offset + 1)–\(library.offset + library.items.count) of \(library.total)")
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Next") { library.requestPage(at: library.offset + library.items.count) }
-                                .disabled(library.offset + library.items.count >= library.total || library.isLoadingPage)
-                        }
-                        .padding(12)
-                    }
-                }
-            }
-        }
-        .frame(minWidth: 480, maxWidth: .infinity, minHeight: 320, maxHeight: .infinity)
-        .navigationTitle(selection == .shows ? "Shows" : "Movies")
     }
 
     private func chooseFolder(replacing root: String? = nil) {

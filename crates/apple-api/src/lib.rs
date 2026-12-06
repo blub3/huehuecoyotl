@@ -488,6 +488,17 @@ enum Request {
         id: u64,
         kind: BrowseKind,
         offset: u32,
+        #[serde(default)]
+        sort: BrowseSort,
+        #[serde(default)]
+        filter: BrowseFilter,
+        #[serde(default)]
+        text: String,
+    },
+    Search {
+        id: u64,
+        kind: BrowseKind,
+        text: String,
     },
     Detail {
         id: u64,
@@ -610,6 +621,53 @@ enum BrowseKind {
     Show,
 }
 
+impl BrowseKind {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Movie => "movie",
+            Self::Show => "show",
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum BrowseSort {
+    #[default]
+    Title,
+    Added,
+    Year,
+}
+
+impl BrowseSort {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Added => "added",
+            Self::Year => "year",
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum BrowseFilter {
+    #[default]
+    All,
+    Unwatched,
+    Saved,
+}
+
+impl BrowseFilter {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::All => "",
+            Self::Unwatched => "unwatched",
+            Self::Saved => "saved",
+        }
+    }
+}
+
 impl Request {
     fn submit(self, core: &Core) {
         match self {
@@ -617,13 +675,22 @@ impl Request {
             Self::AddFolder { id, path } => core.add_library(id, &path, "video"),
             Self::RemoveFolder { id, source_id } => core.remove_library(id, source_id),
             Self::Rescan { source_id } => core.rescan(source_id),
-            Self::Browse { id, kind, offset } => {
-                let kind = match kind {
-                    BrowseKind::Movie => "movie",
-                    BrowseKind::Show => "show",
-                };
-                core.browse_items(id, kind, 0, "title", "", offset, 100);
-            }
+            Self::Browse {
+                id,
+                kind,
+                offset,
+                sort,
+                filter,
+                text,
+            } => core.browse_videos(
+                id,
+                kind.as_str(),
+                sort.as_str(),
+                filter.as_str(),
+                offset,
+                text,
+            ),
+            Self::Search { id, kind, text } => core.search(id, &text, kind.as_str()),
             Self::Detail { id, item_id } => core.item_detail(id, item_id),
             Self::Episodes {
                 id,
@@ -943,6 +1010,22 @@ mod tests {
         let show_page = library.event(|event| event["request_id"] == 3);
         assert_eq!(show_page["total"], 1);
         assert_eq!(show_page["items"][0]["title"], "Northern Lights");
+
+        library.send(json!({"type": "search", "id": 28, "kind": "show", "text": "nort ligh"}));
+        let found = library.event(|event| event["request_id"] == 28);
+        assert_eq!(found["items"][0]["id"], show_page["items"][0]["id"]);
+        library.send(json!({
+            "type": "browse", "id": 29, "kind": "movie", "offset": 0,
+            "sort": "year", "filter": "unwatched", "text": "night gar"
+        }));
+        let matches = library.event(|event| event["request_id"] == 29);
+        assert_eq!(matches["items"], movie_page["items"]);
+        library.send(json!({
+            "type": "browse", "id": 30, "kind": "movie", "offset": 0,
+            "sort": "added", "filter": "saved", "text": "night"
+        }));
+        let saved = library.event(|event| event["request_id"] == 30);
+        assert_eq!(saved["total"], 0);
 
         let movie_id = movie_page["items"][0]["id"].clone();
         library.send(json!({"type": "detail", "id": 20, "item_id": movie_id}));

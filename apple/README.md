@@ -38,6 +38,13 @@ the same Rust core and SQLite catalog to scan movie and show folders. Under
 show from the corresponding library view to play a local file supported by AVKit or libmpv.
 The app remembers read-only access to the folders you choose.
 
+Open **Search** to find catalog titles across both movies and shows, or use the
+toolbar search field in **Movies** or **Shows** to search within that collection.
+Each word can be a prefix. In a collection, combine search with **All**,
+**Unwatched**, or **Saved Offline**, and sort by **A–Z**, **Recently Added**, or
+**Year**. A show is unwatched while it has a regular episode in the catalog
+that you have yet to watch.
+
 Open **Network Shares** to connect to SMB, NFS, WebDAV, SFTP, FTP/FTPS, or S3
 with the Linux network backends. **Nearby Servers** searches automatically using
 Bonjour. Choose a server to fill in its address and protocol. For SMB, enter

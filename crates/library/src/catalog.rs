@@ -466,13 +466,19 @@ macro_rules! saved_sql {
     };
 }
 
+macro_rules! unwatched_show_episodes_sql {
+    () => {
+        "FROM item s JOIN item e ON e.parent_id = s.id
+         LEFT JOIN playstate pe ON pe.item_id = e.id AND pe.profile_id = 1
+         WHERE s.parent_id = i.id AND s.season_no > 0 AND coalesce(pe.watched, 0) = 0
+           AND EXISTS (SELECT 1 FROM file f WHERE f.item_id = e.id)"
+    };
+}
+
 const SUMMARY_COLS: &str = concat!("i.id, i.kind, i.title, i.year, i.season_no, i.episode_no,
     (SELECT local_path FROM artwork a WHERE a.item_id = i.id AND a.role IN ('poster_grid','still') AND local_path IS NOT NULL ORDER BY a.role LIMIT 1),
     p.position_ms, p.duration_ms, p.watched,
-    CASE WHEN i.kind = 'show' THEN (SELECT count(*) FROM item s JOIN item e ON e.parent_id = s.id
-           LEFT JOIN playstate pe ON pe.item_id = e.id AND pe.profile_id = 1
-           WHERE s.parent_id = i.id AND s.season_no > 0 AND coalesce(pe.watched, 0) = 0
-             AND EXISTS (SELECT 1 FROM file f WHERE f.item_id = e.id))
+    CASE WHEN i.kind = 'show' THEN (SELECT count(*) ", unwatched_show_episodes_sql!(), ")
          WHEN i.kind = 'season' THEN (SELECT count(*) FROM item e
            LEFT JOIN playstate pe ON pe.item_id = e.id AND pe.profile_id = 1
            WHERE e.parent_id = i.id AND coalesce(pe.watched, 0) = 0
@@ -594,7 +600,13 @@ fn browse_sql(q: &Query) -> (String, String) {
         }
         None => "i.kind = ?1 AND i.parent_id IS NULL".to_string(),
     };
-    let unwatched = if q.unwatched_only {
+    let unwatched = if q.unwatched_only && q.kind == "show" && q.parent.is_none() {
+        concat!(
+            " AND EXISTS (SELECT 1 ",
+            unwatched_show_episodes_sql!(),
+            ")"
+        )
+    } else if q.unwatched_only {
         " AND coalesce(p.watched, 0) = 0"
     } else {
         ""
@@ -640,7 +652,7 @@ fn browse_sql(q: &Query) -> (String, String) {
         "FROM item i LEFT JOIN playstate p ON p.item_id = i.id AND p.profile_id = {DEFAULT_PROFILE}
          WHERE {filter} AND {VISIBLE}{unwatched}{saved}{book}{music}{played}"
     );
-    (from, order)
+    (from, format!("{order}, i.id"))
 }
 
 /// Issue #80: the ids a browse query lists, in its order (at most `cap`), for playing them.
@@ -657,16 +669,41 @@ pub fn browse_ids(c: &Connection, q: &Query, cap: u32) -> Result<Vec<i64>> {
 
 /// One page of items plus the total count.
 pub fn browse(c: &Connection, q: &Query) -> Result<(u32, Vec<Summary>)> {
-    let (from, order) = browse_sql(q);
-    let key: rusqlite::types::Value = match q.parent {
+    browse_page(c, q, None)
+}
+
+/// Browse page and total for titles matching the same full-text prefixes as library search.
+pub fn browse_matching(c: &Connection, q: &Query, text: &str) -> Result<(u32, Vec<Summary>)> {
+    if text.trim().is_empty() {
+        return browse(c, q);
+    }
+    let Some(terms) = search_terms(text) else {
+        return Ok((0, Vec::new()));
+    };
+    browse_page(c, q, Some(terms))
+}
+
+fn browse_page(c: &Connection, q: &Query, terms: Option<String>) -> Result<(u32, Vec<Summary>)> {
+    let (mut from, order) = browse_sql(q);
+    let key = match q.parent {
         Some(p) => p.into(),
         None => q.kind.clone().into(),
     };
-    let total: u32 = c.query_row(&format!("SELECT count(*) {from}"), [&key], |r| r.get(0))?;
+    let mut args: Vec<rusqlite::types::Value> = vec![key];
+    if let Some(terms) = terms {
+        from.push_str(" AND i.id IN (SELECT rowid FROM item_fts WHERE item_fts MATCH ?2)");
+        args.push(terms.into());
+    }
+    let total: u32 = c.query_row(
+        &format!("SELECT count(*) {from}"),
+        rusqlite::params_from_iter(&args),
+        |r| r.get(0),
+    )?;
+    args.extend([q.limit.into(), q.offset.into()]);
     let mut st = c.prepare(&format!(
-        "SELECT {SUMMARY_COLS} {from} ORDER BY {order} LIMIT ?2 OFFSET ?3"
+        "SELECT {SUMMARY_COLS} {from} ORDER BY {order} LIMIT ? OFFSET ?"
     ))?;
-    let rows = st.query_map(params![key, q.limit, q.offset], summary)?;
+    let rows = st.query_map(rusqlite::params_from_iter(&args), summary)?;
     Ok((total, rows.collect::<rusqlite::Result<_>>()?))
 }
 
@@ -832,18 +869,21 @@ fn letters(c: &Connection, from: &str, filter: &str) -> Result<Vec<(String, u32)
     Ok(out)
 }
 
-/// Full-text search over movies, shows and music (artists, albums, tracks); every word is a
-/// prefix. `kind` limits it to one kind ("" for all; issue #10 groups results by kind).
-pub fn search(c: &Connection, text: &str, kind: &str, limit: u32) -> Result<Vec<Summary>> {
+fn search_terms(text: &str) -> Option<String> {
     let words: Vec<String> = text
         .split(|ch: char| !ch.is_alphanumeric())
         .filter(|w| !w.is_empty())
-        .map(|w| format!("\"{}\"*", w.replace('"', "")))
+        .map(|w| format!("\"{w}\"*"))
         .collect();
-    if words.is_empty() {
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+/// Full-text search over movies, shows and music (artists, albums, tracks); every word is a
+/// prefix. `kind` limits it to one kind ("" for all; issue #10 groups results by kind).
+pub fn search(c: &Connection, text: &str, kind: &str, limit: u32) -> Result<Vec<Summary>> {
+    let Some(fts) = search_terms(text) else {
         return Ok(vec![]);
-    }
-    let fts = words.join(" ");
+    };
     let mut st = c.prepare(&format!(
         "SELECT {SUMMARY_COLS} FROM item_fts JOIN item i ON i.id = item_fts.rowid
          LEFT JOIN playstate p ON p.item_id = i.id AND p.profile_id = {DEFAULT_PROFILE}
@@ -2010,7 +2050,8 @@ mod tests {
              INSERT INTO item(id, kind, title, parent_id, season_no) VALUES (4,'season','Season 1',3,1);
              INSERT INTO item(id, kind, title, parent_id, season_no, episode_no) VALUES (5,'episode','Serenity',4,1,1), (6,'episode','Train Job',4,1,2);
              INSERT INTO file(source_id, path, size, item_id) VALUES ({lib},'Matrix.mkv',5,1), ({lib},'Alien.mkv',5,2), ({lib},'F/S01E01.mkv',1,5), ({lib},'F/S01E02.mkv',1,6);
-             INSERT INTO item_fts(rowid, title) VALUES (1,'The Matrix'), (2,'Alien'), (3,'Firefly');"
+             INSERT INTO item_fts(rowid, title, overview) VALUES
+                (1,'The Matrix','Science fiction'), (2,'Alien','Science fiction'), (3,'Firefly','Science fiction');"
         ))
         .unwrap();
         crate::queries::set_watched(&c, 5, true).unwrap();
@@ -2056,6 +2097,27 @@ mod tests {
             "stray quotes do not break FTS"
         );
         assert!(search(&c, "  ", "", 10).unwrap().is_empty());
+
+        let query = Query {
+            offset: 1,
+            limit: 1,
+            ..q(Sort::Year)
+        };
+        let (total, page) = browse_matching(&c, &query, " SCI fic! ").unwrap();
+        assert_eq!(total, 2);
+        assert_eq!(page[0].id, 2, "search keeps year order across pages");
+        assert_eq!(browse_matching(&c, &query, "?!").unwrap().0, 0);
+        assert_eq!(browse_matching(&c, &query, " ").unwrap().0, 2);
+
+        let unwatched_shows = Query {
+            kind: "show".into(),
+            unwatched_only: true,
+            ..q(Sort::Title)
+        };
+        assert_eq!(browse_matching(&c, &unwatched_shows, "firef").unwrap().0, 1);
+        crate::queries::set_watched(&c, 6, true).unwrap();
+        assert_eq!(browse_matching(&c, &unwatched_shows, "firef").unwrap().0, 0);
+        crate::queries::set_watched(&c, 6, false).unwrap();
 
         let d = detail(&c, 3).unwrap().unwrap();
         assert_eq!(d.children.len(), 1);

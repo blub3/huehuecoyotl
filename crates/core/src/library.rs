@@ -173,8 +173,30 @@ impl Core {
         limit: u32,
     ) {
         let q = browse_query(kind, parent, sort, filter, offset, limit);
+        self.browse_page(request_id, q, String::new());
+    }
+
+    /// One page of a movie or show collection with an optional full-text search.
+    pub fn browse_videos(
+        &self,
+        request_id: u64,
+        kind: &str,
+        sort: &str,
+        filter: &str,
+        offset: u32,
+        text: String,
+    ) {
+        let q = browse_query(kind, 0, sort, filter, offset, 100);
+        self.browse_page(request_id, q, text);
+    }
+
+    fn browse_page(&self, request_id: u64, q: Query, text: String) {
+        let offset = q.offset;
         self.spawn(request_id, move |inner| async move {
-            let (total, items) = inner.lib.read(move |c| catalog::browse(c, &q)).await?;
+            let (total, items) = inner
+                .lib
+                .read(move |c| catalog::browse_matching(c, &q, &text))
+                .await?;
             let ids: Vec<i64> = items.iter().map(|s| s.id).collect();
             // Items on screen are processed first (SPEC 7).
             // Queued, not awaited: the writer may be busy with the job queue, and the answer must
