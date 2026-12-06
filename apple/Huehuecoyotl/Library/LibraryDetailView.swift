@@ -98,6 +98,12 @@ struct LibraryDetailView: View {
         }
         .buttonStyle(.borderedProminent)
 
+        Menu("Queue") {
+            let entry = detail.nextUp ?? detail.item
+            Button("Play Next") { library.enqueue(PlaybackQueueEntry(entry), next: true) }
+            Button("Add to Queue") { library.enqueue(PlaybackQueueEntry(entry), next: false) }
+        }
+
         Button(detail.item.isWatched ? "Mark as Unwatched" : "Mark as Watched") {
             library.setWatched(!detail.item.isWatched, itemID: detail.item.id)
         }
@@ -206,6 +212,8 @@ struct LibraryDetailView: View {
                 }
                 .help(episode.progress > 0 && !episode.isWatched ? "Resume Episode" : "Play Episode")
                 .contextMenu {
+                    Button("Play Next") { library.enqueue(PlaybackQueueEntry(episode), next: true) }
+                    Button("Add to Queue") { library.enqueue(PlaybackQueueEntry(episode), next: false) }
                     Button(episode.isWatched ? "Mark as Unwatched" : "Mark as Watched") {
                         library.setWatched(!episode.isWatched, itemID: episode.id)
                     }

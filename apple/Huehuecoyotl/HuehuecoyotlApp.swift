@@ -44,7 +44,7 @@ struct HuehuecoyotlApp: App {
                 Text(fileError ?? "")
             }
             .task { appDelegate.library.start(session: session) }
-            .onDisappear { session.close() }
+            .onDisappear { appDelegate.library.stopPlayback(session: session) }
         }
         .defaultSize(width: 920, height: 600)
         .commands {
@@ -84,7 +84,7 @@ private final class PlayerAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        session.close()
+        library.stopPlayback(session: session)
         Task {
             await library.flush()
             sender.reply(toApplicationShouldTerminate: true)

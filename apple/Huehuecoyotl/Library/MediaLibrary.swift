@@ -1,5 +1,6 @@
 import Foundation
 import HuehuecoyotlPlayback
+import SwiftUI
 import UniformTypeIdentifiers
 
 @MainActor
@@ -37,6 +38,17 @@ final class MediaLibrary: ObservableObject {
     @Published private(set) var isLoadingPage = false
     @Published private(set) var isChangingSource = false
     @Published private(set) var scanStatus: [Int64: ScanStatus] = [:]
+    @Published private(set) var playbackQueue: [PlaybackQueueEntry] {
+        didSet { defaults.set(try? JSONEncoder().encode(playbackQueue), forKey: Self.queueKey) }
+    }
+    @Published private(set) var followingEpisode: PlaybackQueueEntry?
+    @Published private(set) var playerPresentation = UUID()
+    @Published var autoplayNextEpisode: Bool {
+        didSet {
+            defaults.set(autoplayNextEpisode, forKey: Self.autoplayKey)
+            if !autoplayNextEpisode { autoplayAfterLookup = nil }
+        }
+    }
     @Published var errorMessage: String?
 
     struct ScanStatus {
@@ -57,6 +69,8 @@ final class MediaLibrary: ObservableObject {
         let access: SecurityScopedGrant?
         let startOver: Bool
         var fromNetworkBrowser = false
+        var queueEntryID: UUID?
+        var presentsPlayer = true
     }
 
     private enum NetworkTarget {
@@ -70,7 +84,9 @@ final class MediaLibrary: ObservableObject {
     private var sourceRequest: UInt64?
     private var lastSourceResponse: UInt64 = 0
     private var pageRequest: UInt64?
-    private var playbackRequest: PlaybackRequest?
+    @Published private var playbackRequest: PlaybackRequest?
+    private var followingEpisodeRequest: UInt64?
+    private var autoplayAfterLookup: UUID?
     private var recentRequest: UInt64?
     private var detailID: Int64?
     private var detailRequest: UInt64?
@@ -88,10 +104,25 @@ final class MediaLibrary: ObservableObject {
     private var needsPageRefresh = false
     let episodePageSize = 40
 
+    var isPreparingPlayback: Bool { playbackRequest != nil }
+    var canPlayNext: Bool { !isPreparingPlayback && (!playbackQueue.isEmpty || followingEpisode != nil) }
+
+    private static let queueKey = "VideoPlaybackQueue"
+    private static let autoplayKey = "AutoplayNextEpisode"
+    private let defaults: UserDefaults
+    private let dataDirectory: URL?
     private let bookmarkKey = "MediaLibraryBookmarks"
     private let fileBookmarkKey = "PlaybackFileBookmarks"
     private var bookmarks: [String: Data] = [:]
     private var grants: [String: SecurityScopedGrant] = [:]
+
+    init(defaults: UserDefaults = .standard, dataDirectory: URL? = nil) {
+        self.defaults = defaults
+        self.dataDirectory = dataDirectory
+        let queue = defaults.data(forKey: Self.queueKey)
+        playbackQueue = queue.flatMap { try? JSONDecoder().decode([PlaybackQueueEntry].self, from: $0) } ?? []
+        autoplayNextEpisode = defaults.object(forKey: Self.autoplayKey) == nil || defaults.bool(forKey: Self.autoplayKey)
+    }
 
     deinit {
         eventsTask?.cancel()
@@ -102,7 +133,7 @@ final class MediaLibrary: ObservableObject {
         restoreBookmarks()
         let support: URL
         do {
-            support = try FileManager.default.url(
+            support = try dataDirectory ?? FileManager.default.url(
                 for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
             ).appendingPathComponent("Huehuecoyotl", isDirectory: true)
             try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
@@ -112,6 +143,10 @@ final class MediaLibrary: ObservableObject {
         }
         let bridge = RustLibrary(directory: support, language: Locale.preferredLanguages.first ?? "en")
         self.bridge = bridge
+        session.onPlaybackEnded = { [weak self, weak session] mediaID in
+            guard let self, let session else { return }
+            self.advanceAfterPlayback(mediaID: mediaID, session: session)
+        }
         refreshSources()
         requestPage(at: 0)
         refreshRecent()
@@ -364,7 +399,8 @@ final class MediaLibrary: ObservableObject {
     func playNetwork(_ entry: NetworkEntry, session: MacPlaybackSession) {
         guard let bridge, let request = networkCommand(.openNetwork, path: entry.path),
               let id = request.id else { return }
-        session.close()
+        autoplayAfterLookup = nil
+        session.checkpoint()
         networkError = nil
         playbackRequest = PlaybackRequest(id: id, source: nil, access: nil, startOver: false,
                                           fromNetworkBrowser: true)
@@ -403,11 +439,73 @@ final class MediaLibrary: ObservableObject {
         play(itemID: item.id, access: access, session: session, startOver: startOver)
     }
 
-    private func play(itemID: Int64, access: SecurityScopedGrant?, session: MacPlaybackSession, startOver: Bool) {
+    func enqueue(_ entry: PlaybackQueueEntry, next: Bool) {
+        playbackQueue.insert(entry, at: next ? 0 : playbackQueue.endIndex)
+    }
+
+    func moveInQueue(from offsets: IndexSet, to destination: Int) {
+        playbackQueue.move(fromOffsets: offsets, toOffset: destination)
+    }
+
+    func moveInQueue(_ entry: PlaybackQueueEntry, by step: Int) {
+        guard let current = playbackQueue.firstIndex(where: { $0.id == entry.id }),
+              playbackQueue.indices.contains(current + step) else { return }
+        playbackQueue.swapAt(current, current + step)
+    }
+
+    func removeFromQueue(_ entry: PlaybackQueueEntry) {
+        if playbackRequest?.queueEntryID == entry.id { cancelPendingPlayback() }
+        playbackQueue.removeAll { $0.id == entry.id }
+    }
+
+    func clearPlaybackQueue() {
+        if playbackRequest?.queueEntryID != nil { cancelPendingPlayback() }
+        playbackQueue.removeAll()
+    }
+
+    func playQueued(_ entry: PlaybackQueueEntry, session: MacPlaybackSession) {
+        guard !isPreparingPlayback, playbackQueue.contains(where: { $0.id == entry.id }) else { return }
+        playQueueEntry(entry, session: session, queued: true, presentsPlayer: true)
+    }
+
+    func playNext(session: MacPlaybackSession) {
+        guard !isPreparingPlayback else { return }
+        if let entry = playbackQueue.first {
+            playQueueEntry(entry, session: session, queued: true, presentsPlayer: true)
+        } else if let episode = followingEpisode {
+            playQueueEntry(episode, session: session, queued: false, presentsPlayer: true)
+        }
+    }
+
+    private func playQueueEntry(_ entry: PlaybackQueueEntry, session: MacPlaybackSession,
+                                queued: Bool, presentsPlayer: Bool) {
+        let access = entry.filePath.flatMap { fileBookmark(for: $0) }
+            .flatMap { try? SecurityScopedGrant.resolve($0).grant }
+        play(itemID: entry.itemID, access: access, session: session, startOver: false,
+             queueEntryID: queued ? entry.id : nil, presentsPlayer: presentsPlayer)
+    }
+
+    private func advanceAfterPlayback(mediaID: UUID, session: MacPlaybackSession) {
+        guard session.mediaID == mediaID, !isPreparingPlayback else { return }
+        if let entry = playbackQueue.first {
+            playQueueEntry(entry, session: session, queued: true, presentsPlayer: false)
+        } else if autoplayNextEpisode {
+            if let episode = followingEpisode {
+                playQueueEntry(episode, session: session, queued: false, presentsPlayer: false)
+            } else if followingEpisodeRequest != nil {
+                autoplayAfterLookup = mediaID
+            }
+        }
+    }
+
+    private func play(itemID: Int64, access: SecurityScopedGrant?, session: MacPlaybackSession, startOver: Bool,
+                      queueEntryID: UUID? = nil, presentsPlayer: Bool = true) {
         guard let bridge else { return }
-        session.close()
+        autoplayAfterLookup = nil
+        session.checkpoint()
         let id = nextID()
-        playbackRequest = PlaybackRequest(id: id, source: nil, access: access, startOver: startOver)
+        playbackRequest = PlaybackRequest(id: id, source: nil, access: access, startOver: startOver,
+                                          queueEntryID: queueEntryID, presentsPlayer: presentsPlayer)
         bridge.submit(LibraryRequest(type: .play, id: id, itemId: itemID))
     }
 
@@ -417,14 +515,16 @@ final class MediaLibrary: ObservableObject {
         let type = UTType(filenameExtension: ext)
         guard source.url.isFileURL, ext == "mkv" || type?.conforms(to: .movie) == true else {
             session.open(source)
+            didOpenPlayback()
             return
         }
         start(session: session)
         guard let bridge else {
             session.open(source)
+            didOpenPlayback()
             return
         }
-        session.close()
+        session.checkpoint()
         let access = try? SecurityScopedGrant(url: source.url, requiresScope: false)
         rememberFile(access)
         let id = nextID()
@@ -436,8 +536,33 @@ final class MediaLibrary: ObservableObject {
         bridge?.submit(LibraryRequest(type: .setWatched, id: nil, itemId: itemID, watched: watched))
     }
 
-    func cancelPendingPlayback() {
+    private func cancelPendingPlayback() {
         playbackRequest = nil
+        autoplayAfterLookup = nil
+    }
+
+    func stopPlayback(session: MacPlaybackSession) {
+        cancelPendingPlayback()
+        followingEpisodeRequest = nil
+        followingEpisode = nil
+        session.close()
+    }
+
+    private func didOpenPlayback(itemID: Int64? = nil, request: PlaybackRequest? = nil) {
+        followingEpisodeRequest = nil
+        followingEpisode = nil
+        autoplayAfterLookup = nil
+        if let entryID = request?.queueEntryID {
+            playbackQueue.removeAll { $0.id == entryID }
+        }
+        if request?.presentsPlayer != false {
+            playerPresentation = UUID()
+        }
+        if let itemID, let bridge {
+            let id = nextID()
+            followingEpisodeRequest = id
+            bridge.submit(.init(type: .followingEpisode, id: id, itemId: itemID))
+        }
     }
 
     private func receive(_ event: LibraryEvent, session: MacPlaybackSession) {
@@ -462,6 +587,15 @@ final class MediaLibrary: ObservableObject {
                 networkNotice = String(localized: "Folder added to Sources.")
             }
         case .page:
+            if let id = event.requestId, id == followingEpisodeRequest {
+                followingEpisodeRequest = nil
+                followingEpisode = event.items?.first.map(PlaybackQueueEntry.init)
+                if let mediaID = autoplayAfterLookup {
+                    autoplayAfterLookup = nil
+                    advanceAfterPlayback(mediaID: mediaID, session: session)
+                }
+                return
+            }
             guard let id = event.requestId, id == pageRequest,
                   let items = event.items, let total = event.total, let offset = event.offset else { return }
             if offset > 0, items.isEmpty {
@@ -529,6 +663,7 @@ final class MediaLibrary: ObservableObject {
                 session.open(source, startAt: request.startOver ? 0 : (event.resumeMs ?? 0),
                              tracking: .init(ticket: ticket, library: bridge), tracks: tracks,
                              recordProgress: event.tracked == true)
+                didOpenPlayback(itemID: event.itemId, request: request)
                 return
             }
             guard let path = event.path, let bridge else {
@@ -545,6 +680,7 @@ final class MediaLibrary: ObservableObject {
             }
             session.open(source, startAt: request.startOver ? 0 : (event.resumeMs ?? 0),
                          tracking: .init(ticket: ticket, library: bridge), access: request.access, tracks: tracks)
+            didOpenPlayback(itemID: event.itemId, request: request)
         case .continueWatching:
             guard let id = event.requestId, id == recentRequest, let items = event.recent else { return }
             recent = items
@@ -599,10 +735,16 @@ final class MediaLibrary: ObservableObject {
                 return
             } else if pageRequest == id {
                 isLoadingPage = false
+            } else if followingEpisodeRequest == id {
+                followingEpisodeRequest = nil
+                let waiting = autoplayAfterLookup != nil
+                autoplayAfterLookup = nil
+                if !waiting { return }
             } else if let request = playbackRequest, request.id == id {
                 playbackRequest = nil
                 if let source = request.source {
                     session.open(source, access: request.access)
+                    didOpenPlayback(request: request)
                     return
                 }
             } else if id != 0, id != sourceRequest, id != recentRequest {
@@ -717,7 +859,7 @@ final class MediaLibrary: ObservableObject {
     }
 
     private func restoreBookmarks() {
-        bookmarks = UserDefaults.standard.dictionary(forKey: bookmarkKey) as? [String: Data] ?? [:]
+        bookmarks = defaults.dictionary(forKey: bookmarkKey) as? [String: Data] ?? [:]
         for (root, data) in bookmarks {
             guard let resolved = try? SecurityScopedGrant.resolve(data),
                   resolved.grant.url.standardizedFileURL.path == root else {
@@ -732,19 +874,19 @@ final class MediaLibrary: ObservableObject {
     }
 
     private func saveBookmarks() {
-        UserDefaults.standard.set(bookmarks, forKey: bookmarkKey)
+        defaults.set(bookmarks, forKey: bookmarkKey)
     }
 
     private func rememberFile(_ grant: SecurityScopedGrant?) {
         guard let grant, let data = try? grant.bookmark() else { return }
-        var stored = UserDefaults.standard.dictionary(forKey: fileBookmarkKey) as? [String: Data] ?? [:]
+        var stored = defaults.dictionary(forKey: fileBookmarkKey) as? [String: Data] ?? [:]
         stored[grant.url.standardizedFileURL.path] = data
-        UserDefaults.standard.set(stored, forKey: fileBookmarkKey)
+        defaults.set(stored, forKey: fileBookmarkKey)
     }
 
     private func fileBookmark(for path: String) -> Data? {
         let key = URL(fileURLWithPath: path).standardizedFileURL.path
-        return UserDefaults.standard.dictionary(forKey: fileBookmarkKey)?[key] as? Data
+        return defaults.dictionary(forKey: fileBookmarkKey)?[key] as? Data
     }
 
     private func pruneBookmarks(for sources: [LibrarySource]) {

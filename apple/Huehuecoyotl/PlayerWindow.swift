@@ -6,8 +6,12 @@ import UniformTypeIdentifiers
 
 struct PlayerWindow: View {
     @ObservedObject var session: MacPlaybackSession
+    @ObservedObject var library: MediaLibrary
+    let visible: Bool
     let openFile: () -> Void
     let openURL: () -> Void
+    let showQueue: () -> Void
+    let close: () -> Void
     @State private var showsSubtitlePicker = false
     @State private var subtitleTarget: UUID?
     @State private var subtitleImportError: String?
@@ -24,7 +28,11 @@ struct PlayerWindow: View {
             } else {
                 switch session.native.state {
                 case .idle:
-                    welcome
+                    if library.isPreparingPlayback {
+                        ProgressView("Opening media…")
+                    } else {
+                        welcome
+                    }
                 case .loading, .ready:
                     NativePlayback(player: session.native.player, ready: session.native.state.isReady,
                                    speeds: PlaybackSpeed.choices(current: session.playbackSpeed,
@@ -44,9 +52,9 @@ struct PlayerWindow: View {
             }
         }
         .frame(minWidth: 480, maxWidth: .infinity, minHeight: 320, maxHeight: .infinity)
-        .navigationTitle(session.source?.title ?? "Huehuecoyotl")
+        .navigationTitle(visible ? (session.source?.title ?? "Huehuecoyotl") : "")
         .toolbar {
-            if session.source != nil {
+            if visible, session.source != nil {
                 Button(action: openFile) {
                     Label("Open File…", systemImage: "folder")
                 }
@@ -60,9 +68,17 @@ struct PlayerWindow: View {
                         Label("Add Subtitle File…", systemImage: "captions.bubble")
                     }
                 }
-                Button {
-                    session.close()
-                } label: {
+                if library.canPlayNext {
+                    Button {
+                        library.playNext(session: session)
+                    } label: {
+                        Label("Play Next", systemImage: "forward.end.fill")
+                    }
+                }
+                Button(action: showQueue) {
+                    Label("Playback Queue", systemImage: "list.bullet")
+                }
+                Button(action: close) {
                     Label("Close Media", systemImage: "eject")
                 }
             }

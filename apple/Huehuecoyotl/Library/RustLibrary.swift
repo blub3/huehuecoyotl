@@ -92,6 +92,7 @@ struct LibraryEvent: Decodable {
     let shares: [String]?
     let streamUrl: String?
     let title: String?
+    let itemId: Int64?
     let tracked: Bool?
     let subtitles: [PlaybackSubtitle]?
     let trackPreferences: TrackPreferences?
@@ -112,6 +113,7 @@ struct LibraryRequest: Encodable {
         case addFolder = "add_folder"
         case removeFolder = "remove_folder"
         case openPath = "open_path"
+        case followingEpisode = "following_episode"
         case continueWatching = "continue_watching"
         case setWatched = "set_watched"
         case setTrackPreferences = "set_track_preferences"

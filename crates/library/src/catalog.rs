@@ -1151,6 +1151,25 @@ fn next_up(c: &Connection, id: i64, kind: &str) -> Result<Option<Summary>> {
     Ok(c.query_row(&again, [id], summary).optional()?)
 }
 
+/// The first available episode after this one, in show order with specials last.
+pub fn following_episode(c: &Connection, id: i64) -> Result<Option<Summary>> {
+    let sql = format!(
+        "SELECT {SUMMARY_COLS} FROM item i
+         JOIN item season ON season.id = i.parent_id AND season.kind = 'season'
+         JOIN item current ON current.id = ?1 AND current.kind = 'episode'
+         JOIN item current_season ON current_season.id = current.parent_id
+           AND current_season.kind = 'season' AND current_season.parent_id = season.parent_id
+         LEFT JOIN playstate p ON p.item_id = i.id AND p.profile_id = {DEFAULT_PROFILE}
+         WHERE i.kind = 'episode' AND EXISTS (SELECT 1 FROM file f WHERE f.item_id = i.id)
+           AND (coalesce(season.season_no, 0) = 0, coalesce(season.season_no, 0), coalesce(i.episode_no, 0), i.id)
+             > (coalesce(current_season.season_no, 0) = 0, coalesce(current_season.season_no, 0),
+                coalesce(current.episode_no, 0), current.id)
+         ORDER BY coalesce(season.season_no, 0) = 0, coalesce(season.season_no, 0),
+                  coalesce(i.episode_no, 0), i.id LIMIT 1"
+    );
+    Ok(c.query_row(&sql, [id], summary).optional()?)
+}
+
 /// Absolute path of the best file of a playable item (the largest version).
 pub fn playable_path(c: &Connection, item_id: i64) -> Result<Option<String>> {
     Ok(playable_files(c, item_id)?

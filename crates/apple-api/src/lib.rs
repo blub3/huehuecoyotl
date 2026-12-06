@@ -88,6 +88,7 @@ impl EventReceiver {
             },
             Event::Playback { request_id, ticket } => Message::Playback {
                 request_id,
+                item_id: (ticket.item_id != 0).then_some(ticket.item_id),
                 path: (!ticket.is_network).then(|| ticket.url.clone()),
                 stream_url: ticket.is_network.then_some(ticket.url),
                 title: ticket.title,
@@ -242,6 +243,7 @@ enum Message {
     },
     Playback {
         request_id: u64,
+        item_id: Option<i64>,
         path: Option<String>,
         stream_url: Option<String>,
         title: String,
@@ -532,6 +534,10 @@ enum Request {
         id: u64,
         item_id: i64,
     },
+    FollowingEpisode {
+        id: u64,
+        item_id: i64,
+    },
     OpenPath {
         id: u64,
         path: String,
@@ -657,6 +663,7 @@ impl Request {
                 let _ = core.flush_catalog();
                 core.open_item(id, item_id);
             }
+            Self::FollowingEpisode { id, item_id } => core.following_episode(id, item_id),
             Self::OpenPath { id, path } => {
                 let _ = core.flush_catalog();
                 core.open_path(id, &path);
@@ -966,6 +973,24 @@ mod tests {
         assert_eq!(episode["detail"]["item"]["kind"], "episode");
         assert_eq!(episode["detail"]["parent_title"], "Northern Lights");
 
+        library.send(json!({
+            "type": "following_episode", "id": 25, "item_id": show_detail["detail"]["next_up"]["id"]
+        }));
+        let next = library.event(|event| event["request_id"] == 25);
+        assert_eq!(next["items"][0]["id"], episode["detail"]["item"]["id"]);
+
+        library.send(json!({
+            "type": "following_episode", "id": 26, "item_id": next["items"][0]["id"]
+        }));
+        let next_season = library.event(|event| event["request_id"] == 26);
+        assert_eq!(next_season["items"][0]["season_no"], 2);
+        assert_eq!(next_season["items"][0]["episode_no"], 1);
+        library.send(json!({
+            "type": "following_episode", "id": 27, "item_id": next_season["items"][0]["id"]
+        }));
+        let last = library.event(|event| event["request_id"] == 27);
+        assert_eq!(last["items"], json!([]));
+
         let metadata = VideoDetail::from(Detail {
             meta_json: json!({"genres": ["Drama"], "cast": ["An Example"]}).to_string(),
             poster_full: "/catalog/poster.jpg".into(),
@@ -982,6 +1007,7 @@ mod tests {
         }));
         let ticket = library.event(|event| event["request_id"] == 4);
         assert_eq!(ticket["path"], movie.to_str().unwrap());
+        assert_eq!(ticket["item_id"], movie_id);
         assert_eq!(
             ticket["subtitles"],
             json!([{"path": sidecar, "language": "ger", "forced": true}])

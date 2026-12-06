@@ -24,6 +24,14 @@ to return to 1×. The **Playback** menu and ⌘[ / ⌘] change speed in 0.25× s
 within the player's supported range. Changing speed while paused keeps playback
 paused and sets the speed for when it resumes.
 
+Use **Play Next** or **Add to Queue** on a library video to add it to the
+**Playback Queue**. Open the queue from the sidebar to play, reorder, or remove
+upcoming entries. You can browse the library while a video is playing and
+return through **Now Playing**. The app remembers upcoming entries across launches.
+After a video finishes, queued entries play first. With **Automatically Play Next
+Episode** enabled, the next available episode in the show plays when the queue
+is empty.
+
 Linux is the reference for macOS feature and playback behavior. The Mac app uses
 the same Rust core and SQLite catalog to scan movie and show folders. Under
 **Sources**, add a folder, rescan, or remove it from the catalog. Open a movie or

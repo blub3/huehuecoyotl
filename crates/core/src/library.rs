@@ -289,6 +289,21 @@ impl Core {
         });
     }
 
+    pub fn following_episode(&self, request_id: u64, item_id: i64) {
+        self.spawn(request_id, move |inner| async move {
+            let next = inner
+                .lib
+                .read(move |c| catalog::following_episode(c, item_id))
+                .await?;
+            Ok(Event::Page {
+                request_id,
+                total: u32::from(next.is_some()),
+                offset: 0,
+                items: next.into_iter().collect(),
+            })
+        });
+    }
+
     /// Issue #48: one page of a season's episodes with their versions (probe data trimmed to
     /// labels and the summary line) and saved-copy state. The full probe of an episode comes with
     /// `item_detail`, when its details panel is opened.

@@ -18,6 +18,7 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 - Select audio and subtitle tracks by name on macOS, load external subtitle files, and remember track preferences for cataloged videos.
 - Browse chapter titles and timestamps on macOS and jump directly or use the previous and next chapter controls.
 - Change playback speed on macOS with preset rates, quarter-speed steps, and a return to normal speed.
+- Queue videos on macOS and automatically advance to the next available episode when playback ends.
 
 ## 3.1.0 – 2026-12-05 (Linux and Windows)
 

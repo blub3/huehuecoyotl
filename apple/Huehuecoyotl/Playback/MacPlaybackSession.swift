@@ -19,6 +19,8 @@ final class MacPlaybackSession: ObservableObject {
     private var playbackTracks = PlaybackTracks()
     private var preferredSpeed = PlaybackSpeed.normal
     private(set) var mediaID = UUID()
+    var onPlaybackEnded: ((UUID) -> Void)?
+    private var didFinishPlayback = false
 
     struct Tracking {
         let ticket: UInt64
@@ -89,7 +91,8 @@ final class MacPlaybackSession: ObservableObject {
                 guard let self, self.mkv == nil,
                       let item = notification.object as? AVPlayerItem, item === self.native.player.currentItem,
                       let progress = self.currentProgress() else { return }
-                self.save(Progress(position: progress.position, duration: progress.duration, paused: true, ended: true))
+                self.finishPlayback(Progress(position: progress.position, duration: progress.duration,
+                                             paused: true, ended: true))
             }
     }
 
@@ -130,6 +133,7 @@ final class MacPlaybackSession: ObservableObject {
         native.close()
         access = nil
         mediaID = UUID()
+        didFinishPlayback = false
     }
 
     func changePlaybackSpeed(_ speed: Double) {
@@ -201,9 +205,13 @@ final class MacPlaybackSession: ObservableObject {
             guard status.ready else { return }
             let paused = status.paused && !wasPaused
             wasPaused = status.paused
-            guard paused || status.ended else { return }
-            self.save(Progress(position: status.position, duration: status.duration,
-                               paused: status.paused, ended: status.ended))
+            let progress = Progress(position: status.position, duration: status.duration,
+                                    paused: status.paused, ended: status.ended)
+            if status.ended {
+                self.finishPlayback(progress)
+            } else if paused {
+                self.save(progress)
+            }
         }
     }
 
@@ -218,9 +226,16 @@ final class MacPlaybackSession: ObservableObject {
                         paused: native.player.timeControlStatus != .playing, ended: false)
     }
 
-    private func checkpoint(whilePlaying: Bool = false) {
+    func checkpoint(whilePlaying: Bool = false) {
         guard let progress = currentProgress(), !whilePlaying || !progress.paused else { return }
         save(progress)
+    }
+
+    private func finishPlayback(_ progress: Progress) {
+        guard !didFinishPlayback else { return }
+        didFinishPlayback = true
+        save(progress)
+        onPlaybackEnded?(mediaID)
     }
 
     private func save(_ progress: Progress) {

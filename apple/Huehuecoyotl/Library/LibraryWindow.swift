@@ -9,6 +9,7 @@ struct LibraryWindow: View {
     let openURL: () -> Void
 
     @State private var selection: Destination? = .home
+    @State private var lastLibraryDestination: Destination = .home
     @State private var showsFolderPicker = false
     @State private var replacingRoot: String?
     @State private var pendingRemoval: LibrarySource?
@@ -17,7 +18,12 @@ struct LibraryWindow: View {
     @State private var preferredSeason: Int64?
 
     private enum Destination: Hashable {
-        case home, movies, shows, sources, network
+        case home, movies, shows, sources, network, player, queue
+    }
+
+    private var showsPlayer: Bool {
+        selection == .player || ((selection == .home || selection == nil) &&
+                                 session.source == nil && library.recent.isEmpty)
     }
 
     var body: some View {
@@ -28,40 +34,39 @@ struct LibraryWindow: View {
                 Label("Shows", systemImage: "tv").tag(Destination.shows)
                 Label("Sources", systemImage: "folder").tag(Destination.sources)
                 Label("Network Shares", systemImage: "network").tag(Destination.network)
+                if session.source != nil || selection == .player {
+                    Label("Now Playing", systemImage: "play.circle").tag(Destination.player)
+                }
+                Label("Playback Queue", systemImage: "list.bullet").tag(Destination.queue)
             }
             .listStyle(.sidebar)
             .navigationSplitViewColumnWidth(min: 140, ideal: 180)
         } detail: {
-            if session.source != nil || ((selection == .home || selection == nil) && library.recent.isEmpty) {
-                PlayerWindow(session: session, openFile: openFile, openURL: openURL)
-            } else if selection == .home || selection == nil {
-                home
-            } else if selection == .sources {
-                sources
-            } else if selection == .network {
-                NetworkBrowser(library: library) { entry in
-                    library.playNetwork(entry, session: session)
+            ZStack {
+                if session.source != nil || showsPlayer {
+                    // Keep the renderer attached while another library destination is visible.
+                    PlayerWindow(session: session, library: library, visible: showsPlayer,
+                                 openFile: openFile, openURL: openURL,
+                                 showQueue: { selection = .queue }, close: {
+                        library.stopPlayback(session: session)
+                        selection = lastLibraryDestination
+                    })
+                    .opacity(showsPlayer ? 1 : 0)
+                    .disabled(!showsPlayer)
+                    .allowsHitTesting(showsPlayer)
+                    .accessibilityHidden(!showsPlayer)
                 }
-            } else if let itemID = selectedEpisodeID ?? selectedTitleID {
-                LibraryDetailView(library: library, itemID: itemID, preferredSeason: $preferredSeason,
-                                  play: { library.play(itemID: $0, session: session) },
-                                  showEpisode: { showEpisode($0) },
-                                  fixMatch: { library.beginMatching($0) })
-                    .id(itemID)
-                    .toolbar {
-                        Button {
-                            backFromDetails()
-                        } label: {
-                            Label("Back", systemImage: "chevron.left")
-                        }
-                        .help("Back")
-                    }
-            } else {
-                collection
+                if !showsPlayer { libraryPage }
             }
         }
+        .onAppear {
+            if session.source != nil { selection = .player }
+        }
+        .onChange(of: library.playerPresentation) { _ in selection = .player }
         .onChange(of: selection) { section in
-            library.cancelPendingPlayback()
+            let destination = section ?? .home
+            guard destination != .player, destination != .queue, destination != lastLibraryDestination else { return }
+            lastLibraryDestination = destination
             selectedTitleID = nil
             selectedEpisodeID = nil
             preferredSeason = nil
@@ -90,6 +95,37 @@ struct LibraryWindow: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(library.errorMessage ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private var libraryPage: some View {
+        if selection == .home || selection == nil {
+            home
+        } else if selection == .sources {
+            sources
+        } else if selection == .network {
+            NetworkBrowser(library: library) { entry in
+                library.playNetwork(entry, session: session)
+            }
+        } else if selection == .queue {
+            PlaybackQueueView(library: library, session: session)
+        } else if let itemID = selectedEpisodeID ?? selectedTitleID {
+            LibraryDetailView(library: library, itemID: itemID, preferredSeason: $preferredSeason,
+                              play: { library.play(itemID: $0, session: session) },
+                              showEpisode: { showEpisode($0) },
+                              fixMatch: { library.beginMatching($0) })
+                .id(itemID)
+                .toolbar {
+                    Button {
+                        backFromDetails()
+                    } label: {
+                        Label("Back", systemImage: "chevron.left")
+                    }
+                    .help("Back")
+                }
+        } else {
+            collection
         }
     }
 
@@ -125,6 +161,8 @@ struct LibraryWindow: View {
                     .contextMenu {
                         Button("Resume") { library.play(item, session: session) }
                         Button("Start Over") { library.play(item, session: session, startOver: true) }
+                        Button("Play Next") { library.enqueue(PlaybackQueueEntry(item), next: true) }
+                        Button("Add to Queue") { library.enqueue(PlaybackQueueEntry(item), next: false) }
                         Button("Mark as Watched") { library.setWatched(true, itemID: item.id) }
                     }
                 }
@@ -280,6 +318,10 @@ struct LibraryWindow: View {
                         .contextMenu {
                             if item.onDisk {
                                 Button("Play") { library.play(itemID: item.id, session: session) }
+                                if item.kind == .movie {
+                                    Button("Play Next") { library.enqueue(PlaybackQueueEntry(item), next: true) }
+                                    Button("Add to Queue") { library.enqueue(PlaybackQueueEntry(item), next: false) }
+                                }
                                 Button(item.isWatched ? "Mark as Unwatched" : "Mark as Watched") {
                                     library.setWatched(!item.isWatched, itemID: item.id)
                                 }
