@@ -27,6 +27,9 @@ final class MediaLibrary: ObservableObject {
 
     @Published private(set) var sources: [LibrarySource] = []
     @Published private(set) var downloads: [OfflineDownload] = []
+    @Published private(set) var offlineStorage: OfflineStorage?
+    @Published private(set) var offlineStorageError: String?
+    @Published private var storageChange: StorageChange?
     @Published private(set) var offlineGroupStates: [Int64: OfflineGroupState] = [:]
     @Published private(set) var isLoadingDownloads = false
     @Published private var offlineActions: [UInt64: Int64] = [:]
@@ -81,6 +84,19 @@ final class MediaLibrary: ObservableObject {
         let message: String
     }
 
+    struct OfflineStorage: Equatable {
+        let path: String
+        let usedBytes: UInt64
+        let isDefault: Bool
+    }
+
+    private struct StorageChange {
+        let id: UInt64
+        var proposedPath: String?
+        var previousBookmark: Data?
+        var previousGrant: SecurityScopedGrant?
+    }
+
     private struct SourceChange {
         let requestID: UInt64
         let root: String
@@ -108,6 +124,7 @@ final class MediaLibrary: ObservableObject {
     private var nextRequestID: UInt64 = 1
     private var sourceRequest: UInt64?
     private var downloadsRequest: UInt64?
+    private var lastDownloadsResponse: UInt64 = 0
     private var needsDownloadsRefresh = false
     private var offlineGroupRequests: [Int64: UInt64] = [:]
     private var pendingOfflineGroupRefresh: Set<Int64> = []
@@ -147,8 +164,22 @@ final class MediaLibrary: ObservableObject {
     private let dataDirectory: URL?
     private let bookmarkKey = "MediaLibraryBookmarks"
     private let fileBookmarkKey = "PlaybackFileBookmarks"
+    private let storageBookmarkKey = "OfflineStorageBookmarks"
     private var bookmarks: [String: Data] = [:]
     private var grants: [String: SecurityScopedGrant] = [:]
+    private var storageBookmarks: [String: Data] = [:]
+    private var storageGrants: [String: SecurityScopedGrant] = [:]
+    private var defaultStoragePath = ""
+
+    var isChangingOfflineStorage: Bool { storageChange != nil }
+    var canClearOfflineStorage: Bool {
+        !downloads.isEmpty && !isChangingOfflineStorage && offlineActions.isEmpty
+    }
+    var offlineStorageNeedsAccess: Bool {
+        guard let offlineStorage, !offlineStorage.isDefault else { return false }
+        return storageGrants[offlineStorage.path] == nil ||
+            !FileManager.default.isWritableFile(atPath: offlineStorage.path)
+    }
 
     init(defaults: UserDefaults = .standard, dataDirectory: URL? = nil) {
         self.defaults = defaults
@@ -167,6 +198,7 @@ final class MediaLibrary: ObservableObject {
     func start(session: MacPlaybackSession) {
         guard bridge == nil else { return }
         restoreBookmarks()
+        restoreStorageBookmarks()
         let support: URL
         do {
             support = try dataDirectory ?? FileManager.default.url(
@@ -177,6 +209,7 @@ final class MediaLibrary: ObservableObject {
             errorMessage = error.localizedDescription
             return
         }
+        defaultStoragePath = support.appendingPathComponent("Saved", isDirectory: true).path
         let bridge = RustLibrary(directory: support, language: Locale.preferredLanguages.first ?? "en")
         self.bridge = bridge
         session.onPlaybackEnded = { [weak self, weak session] mediaID in
@@ -215,21 +248,27 @@ final class MediaLibrary: ObservableObject {
     }
 
     func isChangingOfflineCopy(for itemID: Int64) -> Bool {
-        offlineActions.values.contains(itemID)
+        isChangingOfflineStorage || offlineActions.values.contains(itemID)
     }
 
     func saveOffline(itemID: Int64, fileID: Int64? = nil) {
         guard let bridge, !isChangingOfflineCopy(for: itemID) else { return }
+        guard !offlineStorageNeedsAccess else {
+            errorMessage = String(localized: "Choose the offline storage folder again in Settings to restore access.")
+            return
+        }
         let id = nextID()
         offlineActions[id] = itemID
         bridge.submit(.init(type: .saveOffline, id: id, itemId: itemID, fileId: fileID))
     }
 
     func pauseDownload(_ download: OfflineDownload) {
+        guard !isChangingOfflineStorage else { return }
         bridge?.submit(.init(type: .pauseDownload, id: nil, downloadId: download.id))
     }
 
     func resumeDownload(_ download: OfflineDownload) {
+        guard !isChangingOfflineStorage else { return }
         bridge?.submit(.init(type: .resumeDownload, id: nil, downloadId: download.id))
     }
 
@@ -241,10 +280,12 @@ final class MediaLibrary: ObservableObject {
     }
 
     func pauseOfflineGroup(_ itemID: Int64) {
+        guard !isChangingOfflineStorage else { return }
         bridge?.submit(.init(type: .pauseOfflineGroup, id: nil, itemId: itemID))
     }
 
     func resumeOfflineGroup(_ itemID: Int64) {
+        guard !isChangingOfflineStorage else { return }
         bridge?.submit(.init(type: .resumeOfflineGroup, id: nil, itemId: itemID))
     }
 
@@ -258,6 +299,86 @@ final class MediaLibrary: ObservableObject {
     func playDownload(_ download: OfflineDownload, session: MacPlaybackSession) {
         guard download.state == .done else { return }
         play(itemID: download.itemId, access: nil, session: session, startOver: false, fileID: download.fileId)
+    }
+
+    func setOfflineStorageFolder(_ folder: URL?) {
+        guard let bridge, !isChangingOfflineStorage else { return }
+        offlineStorageError = nil
+        var change = StorageChange(id: nextID())
+        if let folder {
+            do {
+                let grant = try SecurityScopedGrant(url: folder, requiresScope: false)
+                let values = try folder.resourceValues(forKeys: [.isDirectoryKey, .volumeIsLocalKey])
+                let path = folder.standardizedFileURL.resolvingSymlinksInPath().path
+                guard values.isDirectory == true, values.volumeIsLocal == true, path != "/" else {
+                    offlineStorageError = String(localized: "Choose a folder on this Mac or an attached drive.")
+                    return
+                }
+                let probe = folder.appendingPathComponent(".huehuecoyotl-\(UUID().uuidString)")
+                try Data().write(to: probe, options: .withoutOverwriting)
+                try FileManager.default.removeItem(at: probe)
+                let bookmark = try grant.bookmark(readOnly: false)
+                change.proposedPath = path
+                change.previousBookmark = storageBookmarks[path]
+                change.previousGrant = storageGrants[path]
+                storageBookmarks[path] = bookmark
+                storageGrants[path] = grant
+                defaults.set(storageBookmarks, forKey: storageBookmarkKey)
+            } catch {
+                offlineStorageError = error.localizedDescription
+                return
+            }
+        }
+        storageChange = change
+        bridge.submit(.init(type: .setOfflineStorage, id: change.id, path: change.proposedPath ?? ""))
+    }
+
+    func clearOfflineStorage() {
+        guard let bridge, canClearOfflineStorage else { return }
+        offlineStorageError = nil
+        let inaccessible = storageBookmarks.keys.contains { folder in
+            downloads.contains { Self.isInside($0.path, folder: folder) } &&
+                (storageGrants[folder] == nil || !FileManager.default.isWritableFile(atPath: folder))
+        }
+        guard !inaccessible else {
+            offlineStorageError = String(localized: "Reconnect or select the original offline storage folders before removing their copies.")
+            return
+        }
+        let id = nextID()
+        storageChange = StorageChange(id: id)
+        bridge.submit(.init(type: .clearOfflineStorage, id: id))
+    }
+
+    private func receiveDownloads(_ event: LibraryEvent, id: UInt64) {
+        guard id >= lastDownloadsResponse, let path = event.storageDir, let used = event.usedBytes else { return }
+        lastDownloadsResponse = id
+        downloads = event.downloads ?? []
+        offlineStorage = OfflineStorage(path: path, usedBytes: used, isDefault: path == defaultStoragePath)
+        guard storageChange == nil, offlineActions.isEmpty else { return }
+        let unused = storageBookmarks.keys.filter { folder in
+            folder != path && !downloads.contains { Self.isInside($0.path, folder: folder) }
+        }
+        guard !unused.isEmpty else { return }
+        for folder in unused {
+            storageBookmarks.removeValue(forKey: folder)
+            storageGrants.removeValue(forKey: folder)
+        }
+        defaults.set(storageBookmarks, forKey: storageBookmarkKey)
+    }
+
+    private static func isInside(_ path: String, folder: String) -> Bool {
+        path == folder || path.hasPrefix(folder + "/")
+    }
+
+    private func finishStorageChange(_ change: StorageChange, error: String? = nil) {
+        if error != nil, let path = change.proposedPath {
+            storageBookmarks[path] = change.previousBookmark
+            storageGrants[path] = change.previousGrant
+            defaults.set(storageBookmarks, forKey: storageBookmarkKey)
+        }
+        offlineStorageError = error
+        storageChange = nil
+        refreshOfflineGroups()
     }
 
     private func refreshDownloads() {
@@ -912,8 +1033,12 @@ final class MediaLibrary: ObservableObject {
             if downloadsRequest == id {
                 downloadsRequest = nil
                 isLoadingDownloads = false
-                downloads = event.downloads ?? []
+                receiveDownloads(event, id: id)
                 if needsDownloadsRefresh { refreshDownloads() }
+            } else if let change = storageChange, change.id == id {
+                finishStorageChange(change)
+                receiveDownloads(event, id: id)
+                refreshDownloads()
             } else if offlineActions.removeValue(forKey: id) != nil {
                 refreshDownloads()
                 refreshOfflineGroups()
@@ -963,6 +1088,10 @@ final class MediaLibrary: ObservableObject {
                 metadataRequest = nil
                 isSavingMetadataKey = false
                 metadataMessage = event.message
+                return
+            } else if let change = storageChange, change.id == id {
+                finishStorageChange(change, error: event.message ?? String(localized: "Couldn’t update offline storage."))
+                refreshDownloads()
                 return
             } else if pageRequest == id {
                 pageRequest = nil
@@ -1125,6 +1254,19 @@ final class MediaLibrary: ObservableObject {
         defaults.set(bookmarks, forKey: bookmarkKey)
     }
 
+    private func restoreStorageBookmarks() {
+        storageBookmarks = defaults.dictionary(forKey: storageBookmarkKey) as? [String: Data] ?? [:]
+        for (root, data) in storageBookmarks {
+            guard let resolved = try? SecurityScopedGrant.resolve(data, requiresScope: false),
+                  resolved.grant.url.standardizedFileURL.resolvingSymlinksInPath().path == root else { continue }
+            storageGrants[root] = resolved.grant
+            if resolved.stale, let refreshed = try? resolved.grant.bookmark(readOnly: false) {
+                storageBookmarks[root] = refreshed
+            }
+        }
+        defaults.set(storageBookmarks, forKey: storageBookmarkKey)
+    }
+
     private func rememberFile(_ grant: SecurityScopedGrant?) {
         guard let grant, let data = try? grant.bookmark() else { return }
         var stored = defaults.dictionary(forKey: fileBookmarkKey) as? [String: Data] ?? [:]
@@ -1167,17 +1309,19 @@ final class SecurityScopedGrant {
         self.scoped = scoped
     }
 
-    static func resolve(_ data: Data) throws -> (grant: SecurityScopedGrant, stale: Bool) {
+    static func resolve(_ data: Data, requiresScope: Bool = true) throws -> (grant: SecurityScopedGrant, stale: Bool) {
         var stale = false
         let url = try URL(
             resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI],
             relativeTo: nil, bookmarkDataIsStale: &stale
         )
-        return (try SecurityScopedGrant(url: url), stale)
+        return (try SecurityScopedGrant(url: url, requiresScope: requiresScope), stale)
     }
 
-    func bookmark() throws -> Data {
-        try url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess])
+    func bookmark(readOnly: Bool = true) throws -> Data {
+        let options: URL.BookmarkCreationOptions = readOnly
+            ? [.withSecurityScope, .securityScopeAllowOnlyReadAccess] : [.withSecurityScope]
+        return try url.bookmarkData(options: options)
     }
 
     deinit {

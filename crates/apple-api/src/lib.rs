@@ -160,9 +160,14 @@ impl EventReceiver {
             Event::LibraryChanged { .. } => Message::Changed,
             Event::ItemChanged { .. } => Message::WatchStateChanged,
             Event::Downloads {
-                request_id, items, ..
+                request_id,
+                items,
+                used_bytes,
+                storage_dir,
             } => Message::Downloads {
                 request_id,
+                used_bytes,
+                storage_dir,
                 downloads: items
                     .into_iter()
                     .filter(|item| item.kind == "saved")
@@ -171,6 +176,7 @@ impl EventReceiver {
                         item_id: item.item_id,
                         file_id: item.file_id,
                         title: item.title,
+                        path: item.path,
                         state: item.state,
                         bytes_done: item.bytes_done,
                         size: item.size,
@@ -311,6 +317,8 @@ enum Message {
     Downloads {
         request_id: u64,
         downloads: Vec<OfflineDownload>,
+        used_bytes: u64,
+        storage_dir: String,
     },
     DownloadsChanged,
     OfflineGroupState {
@@ -475,6 +483,7 @@ struct OfflineDownload {
     item_id: i64,
     file_id: i64,
     title: String,
+    path: String,
     state: String,
     bytes_done: u64,
     size: u64,
@@ -631,6 +640,13 @@ enum Request {
         file_id: Option<i64>,
     },
     Downloads {
+        id: u64,
+    },
+    SetOfflineStorage {
+        id: u64,
+        path: String,
+    },
+    ClearOfflineStorage {
         id: u64,
     },
     SaveOffline {
@@ -857,6 +873,8 @@ impl Request {
                 }
             }
             Self::Downloads { id } => core.downloads(id),
+            Self::SetOfflineStorage { id, path } => core.set_storage_dir(id, &path),
+            Self::ClearOfflineStorage { id } => core.delete_all_saved(id),
             Self::SaveOffline {
                 id,
                 item_id,
@@ -1175,6 +1193,21 @@ mod tests {
         library.send(json!({"type": "downloads", "id": 31}));
         let downloads = library.event(|event| event["request_id"] == 31);
         assert_eq!(downloads["downloads"], json!([]));
+        assert_eq!(downloads["used_bytes"], 0);
+        assert_eq!(
+            downloads["storage_dir"],
+            data.join("Saved").to_str().unwrap()
+        );
+        let storage = fixture.path().join("offline");
+        library.send(json!({"type": "set_offline_storage", "id": 33, "path": storage}));
+        let changed = library.event(|event| event["request_id"] == 33);
+        assert_eq!(changed["storage_dir"], storage.to_str().unwrap());
+        library.send(json!({"type": "clear_offline_storage", "id": 34}));
+        let cleared = library.event(|event| event["request_id"] == 34);
+        assert_eq!(cleared["used_bytes"], 0);
+        library.send(json!({"type": "set_offline_storage", "id": 35, "path": ""}));
+        let reset = library.event(|event| event["request_id"] == 35);
+        assert_eq!(reset["storage_dir"], downloads["storage_dir"]);
 
         library.send(json!({
             "type": "detail", "id": 21, "item_id": show_page["items"][0]["id"]

@@ -88,6 +88,8 @@ struct LibraryEvent: Decodable {
     let detail: VideoDetail?
     let recent: [RecentVideo]?
     let downloads: [OfflineDownload]?
+    let usedBytes: UInt64?
+    let storageDir: String?
     let offlineGroupState: OfflineGroupState?
     let matching: VideoMatchReply?
     let total: Int?
@@ -117,6 +119,8 @@ struct LibraryRequest: Encodable {
     enum Kind: String, Encodable {
         case sources, browse, search, detail, episodes, play, rescan, progress, downloads
         case saveOffline = "save_offline"
+        case setOfflineStorage = "set_offline_storage"
+        case clearOfflineStorage = "clear_offline_storage"
         case offlineGroupState = "offline_group_state"
         case pauseOfflineGroup = "pause_offline_group"
         case resumeOfflineGroup = "resume_offline_group"

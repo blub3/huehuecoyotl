@@ -20,6 +20,7 @@ struct OfflineDownload: Decodable, Identifiable {
     let itemId: Int64
     let fileId: Int64
     let title: String
+    let path: String
     let state: State
     let bytesDone: UInt64
     let size: UInt64

@@ -1,11 +1,22 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct LibrarySettings: View {
     @ObservedObject var library: MediaLibrary
     @State private var key = ""
 
     var body: some View {
+        TabView {
+            metadata
+                .tabItem { Label("Metadata", systemImage: "film") }
+            OfflineStorageSettings(library: library)
+                .tabItem { Label("Storage", systemImage: "internaldrive") }
+        }
+        .frame(width: 485)
+    }
+
+    private var metadata: some View {
         Form {
             Section("Movie and Show Metadata") {
                 if library.metadataKeyFromEnvironment {
@@ -48,12 +59,84 @@ struct LibrarySettings: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 440)
     }
 
     private func save() {
         guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         library.updateMetadataKey(key)
         key = ""
+    }
+}
+
+private struct OfflineStorageSettings: View {
+    @ObservedObject var library: MediaLibrary
+    @State private var showsFolderPicker = false
+    @State private var confirmsClearing = false
+    @State private var pickerError: String?
+
+    var body: some View {
+        Form {
+            Section("Download Location") {
+                if let storage = library.offlineStorage {
+                    if storage.isDefault {
+                        Text("Default Folder")
+                    }
+                    Text(storage.path)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                    if library.offlineStorageNeedsAccess {
+                        Text("Select this folder again to restore access.")
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    ProgressView("Loading storage…")
+                }
+                HStack {
+                    Button("Choose Folder…") { showsFolderPicker = true }
+                    Button("Use Default") {
+                        pickerError = nil
+                        library.setOfflineStorageFolder(nil)
+                    }
+                    .disabled(library.offlineStorage?.isDefault != false)
+                }
+                .disabled(library.isChangingOfflineStorage || library.offlineStorage == nil)
+                Text("Changing the folder applies to new downloads. Existing copies stay where they are.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Saved Copies") {
+                if let storage = library.offlineStorage {
+                    LabeledContent("Space Used", value: size(storage.usedBytes))
+                }
+                Button("Clear Offline Copies…", role: .destructive) { confirmsClearing = true }
+                    .disabled(!library.canClearOfflineStorage)
+            }
+            if library.isChangingOfflineStorage {
+                ProgressView("Updating storage…")
+            } else if let error = pickerError ?? library.offlineStorageError {
+                Label(error, systemImage: "exclamationmark.triangle")
+            }
+        }
+        .formStyle(.grouped)
+        .fileImporter(isPresented: $showsFolderPicker, allowedContentTypes: [.folder]) { result in
+            pickerError = nil
+            switch result {
+            case .success(let folder): library.setOfflineStorageFolder(folder)
+            case .failure(let error): pickerError = error.localizedDescription
+            }
+        }
+        .confirmationDialog("Clear All Offline Copies?", isPresented: $confirmsClearing, titleVisibility: .visible) {
+            Button("Clear Offline Copies", role: .destructive) {
+                pickerError = nil
+                library.clearOfflineStorage()
+            }
+        } message: {
+            Text("This removes saved copies from all download locations (\(size(library.offlineStorage?.usedBytes ?? 0))). Your original media stays in place.")
+        }
+    }
+
+    private func size(_ bytes: UInt64) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
     }
 }

@@ -57,6 +57,11 @@ control shows the number of episodes saved and lets you pause, resume, retry,
 or remove the copies for that show or season. Use **Play Season** to start its
 next episode. Individual episodes remain available in **Downloads**.
 
+In **Settings → Storage**, choose a folder on this Mac or an attached drive
+for new downloads, or switch back to the default. **Space Used** includes
+copies in previous download locations. **Clear Offline Copies** removes the
+app's saved files from those locations and keeps the original media.
+
 Open **Network Shares** to connect to SMB, NFS, WebDAV, SFTP, FTP/FTPS, or S3
 with the Linux network backends. **Nearby Servers** searches automatically using
 Bonjour. Choose a server to fill in its address and protocol. For SMB, enter
@@ -110,7 +115,8 @@ open build/apple/DerivedData/Build/Products/Debug/Huehuecoyotl.app
 ```
 
 Press **⌘O** to pick a file, use Finder’s **Open With** for registered formats,
-or press **⌘L** to enter a media URL. The app has read-only access to user-selected files.
+or press **⌘L** to enter a media URL. The player opens selected media for reading,
+and remembered media-source bookmarks grant read-only access.
 The development bundle and build products live under the repository’s ignored `build/` directory.
 
 Try an H.264/AAC MP4 or an MP3 first. Container and codec support follows the OS and

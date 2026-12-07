@@ -267,6 +267,7 @@ pub(crate) enum Stop {
 pub(crate) struct Ctl {
     stop: AtomicU8,
     notify: Notify,
+    finished: Notify,
 }
 
 impl Ctl {
@@ -274,6 +275,7 @@ impl Ctl {
         Self {
             stop: AtomicU8::new(0),
             notify: Notify::new(),
+            finished: Notify::new(),
         }
     }
     pub(crate) fn request(&self, s: Stop) {
@@ -673,8 +675,19 @@ async fn add_copy(
     Ok(id)
 }
 
+async fn cancel_copy(inner: &Arc<Inner>, id: i64) {
+    let active = inner.downloads.lock().unwrap().get(&id).cloned();
+    if let Some(ctl) = active {
+        ctl.request(Stop::Cancel);
+        ctl.finished.notified().await;
+    }
+}
+
 /// Remove a copy's files (and `.part` files) and its rows, stopping it first if it runs.
-pub(crate) async fn delete_copy(inner: &Arc<Inner>, id: i64) -> CResult<()> {
+/// The caller holds the download command lock so no new transfer can start.
+async fn delete_copy(inner: &Arc<Inner>, id: i64) -> CResult<()> {
+    // Let the main transfer finish registering its companions before looking them up.
+    cancel_copy(inner, id).await;
     let rows = inner
         .lib
         .read(move |c| {
@@ -686,20 +699,46 @@ pub(crate) async fn delete_copy(inner: &Arc<Inner>, id: i64) -> CResult<()> {
     let Some(main) = rows.first().cloned() else {
         return Ok(());
     };
-    for r in &rows {
-        if let Some(ctl) = inner.downloads.lock().unwrap().get(&r.id) {
-            ctl.request(Stop::Cancel);
-        }
+    for r in &rows[1..] {
+        cancel_copy(inner, r.id).await;
     }
-    inner.lib.write(move |c| copies::delete(c, id)).await?;
     for r in &rows {
         let p = PathBuf::from(&r.path);
-        // An export that finished belongs to the user: only its partial file is removed.
+        let mut paths = vec![part_of(&p)];
         if !(r.kind == copies::EXPORT && r.state == "done") {
-            let _ = tokio::fs::remove_file(&p).await;
+            paths.push(p);
         }
-        let _ = tokio::fs::remove_file(part_of(&p)).await;
+        for path in paths {
+            if let Err(e) = tokio::fs::remove_file(&path).await
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                let message = format!("Could not remove {}: {e}", path.display());
+                let copy_id = r.id;
+                let failure = message.clone();
+                inner
+                    .lib
+                    .write(move |c| copies::set_failed(c, copy_id, "internal", &failure))
+                    .await?;
+                post_row(inner, copy_id).await;
+                return Err(CoreError::new(ErrorKind::Internal, message));
+            }
+        }
     }
+    inner
+        .lib
+        .write(move |c| {
+            let tx = c.transaction()?;
+            for r in rows {
+                tx.execute(
+                    "DELETE FROM job WHERE dedupe = ?1",
+                    [format!("download:{}", r.id)],
+                )?;
+            }
+            copies::delete(&tx, id)?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await?;
     // Remove folders a saved copy leaves empty (inside managed storage only).
     if main.kind == copies::SAVED {
         let root = storage_dir(inner).await;
@@ -1180,6 +1219,13 @@ async fn add_companions(inner: &Arc<Inner>, main: &Copy, src: &dyn Source) {
         .lib
         .write(move |c| {
             for r in &rows {
+                if r.kind == copies::SAVED
+                    && (copies::path_taken(c, &r.path)?
+                        || std::fs::symlink_metadata(&r.path).is_ok()
+                        || std::fs::symlink_metadata(part_of(Path::new(&r.path))).is_ok())
+                {
+                    continue;
+                }
                 let id = copies::insert(c, r)?;
                 enqueue(c, id, jobs::priority::USER)?;
             }
@@ -1199,11 +1245,11 @@ enum Done {
     Retry(String),
 }
 
-async fn run(inner: &Arc<Inner>, id: i64, attempts: i64) -> Done {
+async fn run(inner: &Arc<Inner>, id: i64, attempts: i64, ctl: &Ctl) -> Done {
     let Ok(Some(row)) = inner.lib.read(move |c| copies::get(c, id)).await else {
         return Done::Finished; // deleted meanwhile
     };
-    if !matches!(row.state.as_str(), "queued" | "running") {
+    if ctl.stopped().is_some() || !matches!(row.state.as_str(), "queued" | "running") {
         return Done::Finished; // paused or finished meanwhile
     }
     let _ = inner
@@ -1211,10 +1257,7 @@ async fn run(inner: &Arc<Inner>, id: i64, attempts: i64) -> Done {
         .write(move |c| copies::set_state(c, id, "running"))
         .await;
     post_row(inner, id).await;
-    let ctl = Arc::new(Ctl::new());
-    inner.downloads.lock().unwrap().insert(id, ctl.clone());
-    let res = transfer(inner, &row, &ctl).await;
-    inner.downloads.lock().unwrap().remove(&id);
+    let res = transfer(inner, &row, ctl).await;
     let dest = PathBuf::from(&row.path);
     let out = match res {
         Ok(()) => {
@@ -1367,6 +1410,9 @@ async fn transfer(inner: &Arc<Inner>, row: &Copy, ctl: &Ctl) -> Result<(), Fetch
         }
     };
     fetch(&f, &mut on_progress).await?;
+    if let Some(stop) = ctl.stopped() {
+        return Err(FetchError::Stopped(stop));
+    }
     tokio::fs::rename(&part, &dest)
         .await
         .map_err(FetchError::Write)?;
@@ -1383,6 +1429,7 @@ pub(crate) fn spawn_worker(inner: &Arc<Inner>) {
             let Ok(permit) = slots.clone().acquire_owned().await else {
                 return;
             };
+            let command = inner.download_commands.lock().await;
             let job = inner
                 .lib
                 .write(|c| jobs::claim(c, DOWNLOAD_KINDS))
@@ -1392,16 +1439,20 @@ pub(crate) fn spawn_worker(inner: &Arc<Inner>) {
                     None
                 });
             let Some(job) = job else {
+                drop(command);
                 drop(permit);
                 let _ = tokio::time::timeout(Duration::from_secs(20), inner.wake.notified()).await;
                 continue;
             };
+            let v: serde_json::Value = serde_json::from_str(&job.payload).unwrap_or_default();
+            let copy = v["copy_id"].as_i64().unwrap_or(0);
+            let ctl = Arc::new(Ctl::new());
+            inner.downloads.lock().unwrap().insert(copy, ctl.clone());
+            drop(command);
             let me = inner.clone();
             tokio::spawn(async move {
-                let v: serde_json::Value = serde_json::from_str(&job.payload).unwrap_or_default();
-                let copy = v["copy_id"].as_i64().unwrap_or(0);
                 let jid = job.id;
-                let res = match run(&me, copy, job.attempts).await {
+                let res = match run(&me, copy, job.attempts, &ctl).await {
                     Done::Finished => me.lib.write(move |c| jobs::complete(c, jid)).await,
                     Done::Retry(err) => {
                         tracing::warn!(copy, attempt = job.attempts, "download interrupted: {err}");
@@ -1411,6 +1462,8 @@ pub(crate) fn spawn_worker(inner: &Arc<Inner>) {
                 if let Err(e) = res {
                     tracing::error!("updating download job {jid} failed: {e}");
                 }
+                me.downloads.lock().unwrap().remove(&copy);
+                ctl.finished.notify_one();
                 drop(permit);
                 me.wake.notify_waiters();
             });
@@ -1441,7 +1494,7 @@ pub(crate) async fn startup(inner: &Arc<Inner>) {
         known.insert(part_of(&p));
         match r.state.as_str() {
             "queued" | "running" => requeue.push(r.id),
-            "done" if !p.exists() => missing.push(r.id),
+            "done" if p.try_exists().is_ok_and(|exists| !exists) => missing.push(r.id),
             _ => {}
         }
     }
@@ -1464,7 +1517,8 @@ pub(crate) async fn startup(inner: &Arc<Inner>) {
     if let Err(e) = r {
         tracing::error!("restoring downloads failed: {e}");
     }
-    let root = storage_dir(inner).await;
+    // A user-selected folder may also contain unrelated partial files.
+    let root = inner.data_dir.join("Saved");
     let orphans = tokio::task::spawn_blocking(move || {
         let mut out = Vec::new();
         let mut stack = vec![root];
@@ -1474,9 +1528,13 @@ pub(crate) async fn startup(inner: &Arc<Inner>) {
             };
             for e in rd.flatten() {
                 let p = e.path();
-                if p.is_dir() {
+                let Ok(kind) = e.file_type() else { continue };
+                if kind.is_dir() {
                     stack.push(p);
-                } else if p.extension().is_some_and(|x| x == "part") && !known.contains(&p) {
+                } else if kind.is_file()
+                    && p.extension().is_some_and(|x| x == "part")
+                    && !known.contains(&p)
+                {
                     out.push(p);
                 }
             }
@@ -1815,6 +1873,7 @@ impl crate::Core {
     pub fn set_storage_dir(&self, request_id: u64, path: &str) {
         let path = path.to_string();
         self.spawn(request_id, move |inner| async move {
+            let _command = inner.download_commands.lock().await;
             if !path.is_empty() {
                 std::fs::create_dir_all(&path)
                     .map_err(|e| CoreError::new(ErrorKind::Unsupported, format!("{path}: {e}")))?;
