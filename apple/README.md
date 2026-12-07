@@ -63,10 +63,12 @@ copies in previous download locations. **Clear Offline Copies** removes the
 app's saved files from those locations and keeps the original media.
 
 Use **Save As…** on a movie or episode to export a copy. Choose the destination
-folder and enter the filename in the save dialog. If that filename is already
-in use, the app asks before replacing it. **Downloads → Exports** shows
-progress, lets you pause or cancel an export, and can reveal the finished file
-in Finder. Removing a completed export entry keeps the exported file.
+folder and enter the filename in the save dialog. Use **Save Season As…** for
+the selected season or **Save Show As…** for every available episode of a show.
+Those exports put the episode files in the chosen folder. The app asks before
+replacing existing files. **Downloads → Exports** shows progress for each file,
+lets you pause or cancel an export, and can reveal the finished file in Finder.
+Removing a completed export entry keeps the exported file.
 
 Open **Network Shares** to connect to SMB, NFS, WebDAV, SFTP, FTP/FTPS, or S3
 with the Linux network backends. **Nearby Servers** searches automatically using

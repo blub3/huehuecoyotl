@@ -82,7 +82,7 @@ struct LibraryDetailView: View {
                     Text("Not in Library").foregroundStyle(.secondary)
                 }
                 if detail.item.kind == .show {
-                    OfflineGroupControl(library: library, item: detail.item)
+                    groupCopies(detail.item, exportTitle: "Save Show As…")
                 }
                 if movieOrShow {
                     Button("Fix Match…") { fixMatch(detail.item) }
@@ -157,7 +157,7 @@ struct LibraryDetailView: View {
                         library.setWatched(!season.isWatched, itemID: season.id)
                     }
                 }
-                OfflineGroupControl(library: library, item: season)
+                groupCopies(season, exportTitle: "Save Season As…")
             }
             if let error = library.episodeError {
                 Label(error, systemImage: "exclamationmark.triangle")
@@ -182,6 +182,15 @@ struct LibraryDetailView: View {
         .task(id: season?.id) {
             preferredSeason = season?.id
             library.selectSeason(season?.id)
+        }
+    }
+
+    private func groupCopies(_ item: LibraryItem, exportTitle: LocalizedStringKey) -> some View {
+        HStack(spacing: 10) {
+            OfflineGroupControl(library: library, item: item)
+            if item.onDisk {
+                SaveAsButton(library: library, file: nil, itemID: item.id, title: exportTitle)
+            }
         }
     }
 

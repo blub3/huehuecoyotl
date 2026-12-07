@@ -40,37 +40,43 @@ struct LibraryDownload: Decodable, Identifiable {
 
 struct SaveAsButton: View {
     @ObservedObject var library: MediaLibrary
-    let file: ExportFile
+    let file: ExportFile?
     let itemID: Int64
+    var title: LocalizedStringKey = "Save As…"
     @State private var showsPanel = false
 
     var body: some View {
-        Button("Save As…", action: selectDestination)
+        Button(title, action: selectDestination)
             .disabled(showsPanel || library.isPreparingExport)
     }
 
     private func selectDestination() {
         let panel = NSOpenPanel()
-        panel.title = String(localized: "Save As")
+        panel.title = file == nil ? String(localized: "Copy Every Episode Into") : String(localized: "Save As")
         panel.prompt = String(localized: "Save")
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
-        let field = NSTextField(string: file.name)
-        let label = NSTextField(labelWithString: String(localized: "Filename:"))
-        field.setAccessibilityLabel(label.stringValue)
-        field.widthAnchor.constraint(greaterThanOrEqualToConstant: 280).isActive = true
-        let accessory = NSStackView(views: [label, field])
-        accessory.alignment = .centerY
-        accessory.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
-        accessory.frame.size = accessory.fittingSize
-        panel.accessoryView = accessory
-        panel.isAccessoryViewDisclosed = true
+        let field = file.map { NSTextField(string: $0.name) }
+        if let field {
+            let label = NSTextField(labelWithString: String(localized: "Filename:"))
+            field.setAccessibilityLabel(label.stringValue)
+            field.widthAnchor.constraint(greaterThanOrEqualToConstant: 280).isActive = true
+            let accessory = NSStackView(views: [label, field])
+            accessory.alignment = .centerY
+            accessory.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+            accessory.frame.size = accessory.fittingSize
+            panel.accessoryView = accessory
+            panel.isAccessoryViewDisclosed = true
+        }
         showsPanel = true
         panel.begin { response in
             showsPanel = false
-            if response == .OK, let folder = panel.url {
+            guard response == .OK, let folder = panel.url else { return }
+            if let file, let field {
                 library.exportFile(file, itemID: itemID, name: field.stringValue, to: folder)
+            } else {
+                library.exportGroup(itemID: itemID, to: folder)
             }
         }
     }

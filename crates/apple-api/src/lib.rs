@@ -676,11 +676,14 @@ enum Request {
     Downloads {
         id: u64,
     },
-    ExportFile {
+    #[serde(alias = "export_file")]
+    ExportItem {
         id: u64,
         item_id: i64,
+        #[serde(default)]
         file_id: i64,
         path: String,
+        replacing: Option<Vec<String>>,
         #[serde(default)]
         overwrite: bool,
     },
@@ -915,14 +918,19 @@ impl Request {
                 }
             }
             Self::Downloads { id } => core.downloads(id),
-            Self::ExportFile {
+            Self::ExportItem {
                 id,
                 item_id,
                 file_id,
                 path,
+                replacing,
                 overwrite,
             } => {
-                core.export_item(id, item_id, file_id, &path, overwrite);
+                if let Some(paths) = replacing {
+                    core.export_item_replacing(id, item_id, file_id, &path, paths);
+                } else {
+                    core.export_item(id, item_id, file_id, &path, overwrite);
+                }
             }
             Self::SetOfflineStorage { id, path } => core.set_storage_dir(id, &path),
             Self::ClearOfflineStorage { id } => core.delete_all_saved(id),
@@ -1320,6 +1328,40 @@ mod tests {
         }));
         let last = library.event(|event| event["request_id"] == 27);
         assert_eq!(last["items"], json!([]));
+
+        let export_folder = fixture.path().join("exported episodes");
+        fs::create_dir(&export_folder).unwrap();
+        let first = export_folder.join("Northern Lights S01E01.mp4");
+        let second = export_folder.join("Northern Lights S01E02.mp4");
+        fs::write(&first, b"existing first").unwrap();
+        library.send(json!({
+            "type": "export_item", "id": 41, "item_id": seasons[0]["id"], "path": export_folder
+        }));
+        let conflict = library.event(|event| event["request_id"] == 41);
+        assert_eq!(conflict["type"], "export_conflict");
+        assert_eq!(conflict["paths"], json!([first]));
+        fs::write(&second, b"existing second").unwrap();
+        library.send(json!({
+            "type": "export_item", "id": 42, "item_id": show_page["items"][0]["id"],
+            "path": export_folder, "replacing": [first]
+        }));
+        let conflict = library.event(|event| event["request_id"] == 42);
+        assert_eq!(conflict["type"], "export_conflict");
+        assert_eq!(conflict["paths"], json!([first, second]));
+        assert_eq!(fs::read(&first).unwrap(), b"existing first");
+        assert_eq!(fs::read(&second).unwrap(), b"existing second");
+        assert_eq!(fs::read_dir(&export_folder).unwrap().count(), 2);
+
+        library.send(json!({
+            "type": "export_item", "id": 43, "item_id": show_page["items"][0]["id"],
+            "path": export_folder, "replacing": [first, second]
+        }));
+        let exported = library.event(|event| event["request_id"] == 43);
+        assert_eq!(exported["type"], "downloads");
+        let rows = exported["downloads"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|row| row["kind"] == "export"));
+        assert_eq!(exported["used_bytes"], 0);
 
         let metadata = VideoDetail::from(Detail {
             meta_json: json!({"genres": ["Drama"], "cast": ["An Example"]}).to_string(),

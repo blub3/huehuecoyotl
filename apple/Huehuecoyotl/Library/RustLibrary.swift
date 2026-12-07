@@ -127,7 +127,7 @@ struct LibraryRequest: Encodable {
     enum Kind: String, Encodable {
         case sources, browse, search, detail, episodes, play, rescan, progress, downloads
         case saveOffline = "save_offline"
-        case exportFile = "export_file"
+        case exportItem = "export_item"
         case setOfflineStorage = "set_offline_storage"
         case clearOfflineStorage = "clear_offline_storage"
         case offlineGroupState = "offline_group_state"
@@ -170,7 +170,7 @@ struct LibraryRequest: Encodable {
     var itemId: Int64?
     var fileId: Int64?
     var downloadId: Int64?
-    var overwrite: Bool?
+    var replacing: [String]?
     var seasonId: Int64?
     var kind: String?
     var offset: Int?

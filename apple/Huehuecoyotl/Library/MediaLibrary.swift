@@ -28,7 +28,7 @@ final class MediaLibrary: ObservableObject {
     @Published private(set) var sources: [LibrarySource] = []
     @Published private(set) var downloads: [LibraryDownload] = []
     @Published private(set) var exports: [LibraryDownload] = []
-    @Published private(set) var exportConflict: String?
+    @Published private(set) var exportConflicts: [String] = []
     @Published private var pendingExport: ExportRequest?
     @Published private(set) var offlineStorage: OfflineStorage?
     @Published private(set) var offlineStorageError: String?
@@ -103,9 +103,11 @@ final class MediaLibrary: ObservableObject {
     private struct ExportRequest {
         var id: UInt64
         let itemID: Int64
-        let fileID: Int64
+        let fileID: Int64?
         let destination: URL
         let grant: SecurityScopedGrant
+
+        var folder: URL { fileID == nil ? destination : destination.deletingLastPathComponent() }
     }
 
     private struct SourceChange {
@@ -327,32 +329,43 @@ final class MediaLibrary: ObservableObject {
         if !ext.isEmpty, !filename.lowercased().hasSuffix("." + ext.lowercased()) {
             filename += "." + ext
         }
+        prepareExport(itemID: itemID, fileID: file.id, folder: folder, filename: filename)
+    }
+
+    func exportGroup(itemID: Int64, to folder: URL) {
+        prepareExport(itemID: itemID, fileID: nil, folder: folder, filename: nil)
+    }
+
+    private func prepareExport(itemID: Int64, fileID: Int64?, folder: URL, filename: String?) {
+        guard bridge != nil, pendingExport == nil else { return }
         do {
             let grant = try SecurityScopedGrant(url: folder, requiresScope: false)
-            let destination = folder.standardizedFileURL.resolvingSymlinksInPath().appendingPathComponent(filename)
-            submitExport(ExportRequest(id: nextID(), itemID: itemID, fileID: file.id,
-                                       destination: destination, grant: grant), overwrite: false)
+            let directory = folder.standardizedFileURL.resolvingSymlinksInPath()
+            let destination = filename.map { directory.appendingPathComponent($0) } ?? directory
+            submitExport(ExportRequest(id: nextID(), itemID: itemID, fileID: fileID,
+                                       destination: destination, grant: grant), replacing: [])
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
     func confirmExportReplacement() {
-        guard var request = pendingExport, exportConflict != nil else { return }
-        exportConflict = nil
+        guard var request = pendingExport, !exportConflicts.isEmpty else { return }
         request.id = nextID()
-        submitExport(request, overwrite: true)
+        let replacements = exportConflicts
+        exportConflicts = []
+        submitExport(request, replacing: replacements)
     }
 
     func cancelExportReplacement() {
-        exportConflict = nil
+        exportConflicts = []
         pendingExport = nil
     }
 
-    private func submitExport(_ request: ExportRequest, overwrite: Bool) {
+    private func submitExport(_ request: ExportRequest, replacing: [String]) {
         pendingExport = request
-        bridge?.submit(.init(type: .exportFile, id: request.id, path: request.destination.path,
-                             itemId: request.itemID, fileId: request.fileID, overwrite: overwrite))
+        bridge?.submit(.init(type: .exportItem, id: request.id, path: request.destination.path,
+                             itemId: request.itemID, fileId: request.fileID, replacing: replacing))
     }
 
     func setOfflineStorageFolder(_ folder: URL?) {
@@ -409,8 +422,8 @@ final class MediaLibrary: ObservableObject {
         let entries = event.downloads ?? []
         downloads = entries.filter { $0.kind == .saved }
         exports = entries.filter { $0.kind == .export }
-        let paths = Set(exports.map(\.path))
-        exportGrants = exportGrants.filter { paths.contains($0.key) || $0.key == pendingExport?.destination.path }
+        let folders = Set(exports.map { URL(fileURLWithPath: $0.path).deletingLastPathComponent().path })
+        exportGrants = exportGrants.filter { folders.contains($0.key) }
         offlineStorage = OfflineStorage(path: path, usedBytes: used, isDefault: path == defaultStoragePath)
         guard storageChange == nil, offlineActions.isEmpty else { return }
         let unused = storageBookmarks.keys.filter { folder in
@@ -1098,7 +1111,7 @@ final class MediaLibrary: ObservableObject {
                 receiveDownloads(event, id: id)
                 refreshDownloads()
             } else if let request = pendingExport, request.id == id {
-                exportGrants[request.destination.path] = request.grant
+                exportGrants[request.folder.path] = request.grant
                 pendingExport = nil
                 receiveDownloads(event, id: id)
                 refreshDownloads()
@@ -1110,8 +1123,8 @@ final class MediaLibrary: ObservableObject {
             refreshDownloads()
             refreshOfflineGroups()
         case .exportConflict:
-            guard pendingExport?.id == event.requestId, let path = event.paths?.first else { return }
-            exportConflict = URL(fileURLWithPath: path).lastPathComponent
+            guard pendingExport?.id == event.requestId, let paths = event.paths, !paths.isEmpty else { return }
+            exportConflicts = paths
         case .offlineGroupState:
             guard let itemID = event.itemId, let id = event.requestId,
                   offlineGroupRequests[itemID] == id, let state = event.offlineGroupState else { return }

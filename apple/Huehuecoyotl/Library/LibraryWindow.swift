@@ -98,15 +98,20 @@ struct LibraryWindow: View {
         } message: {
             Text(library.errorMessage ?? "")
         }
-        .alert("Replace Existing File?", isPresented: Binding(
-            get: { library.exportConflict != nil },
+        .alert("Replace Existing Files?", isPresented: Binding(
+            get: { !library.exportConflicts.isEmpty },
             set: { _ in }
         )) {
             Button("Cancel", role: .cancel) { library.cancelExportReplacement() }
             Button("Replace", role: .destructive) { library.confirmExportReplacement() }
         } message: {
-            if let name = library.exportConflict {
-                Text("“\(name)” already exists in the selected folder.")
+            if let path = library.exportConflicts.first {
+                let file = URL(fileURLWithPath: path)
+                if library.exportConflicts.count == 1 {
+                    Text("“\(file.lastPathComponent)” already exists in the selected folder.")
+                } else {
+                    Text("\(library.exportConflicts.count) files already exist in “\(file.deletingLastPathComponent().lastPathComponent)”.")
+                }
             }
         }
     }

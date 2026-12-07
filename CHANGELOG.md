@@ -24,6 +24,7 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 - Save entire network seasons and shows on macOS, with aggregate progress and controls for their offline copies.
 - Choose an offline storage folder, check space used, and clear saved copies in macOS Settings.
 - Export a movie or episode to a chosen folder with **Save As…** on macOS and track it in Downloads.
+- Export every available episode of a season or show to a chosen folder on macOS.
 
 ## 3.1.0 – 2026-12-05 (Linux and Windows)
 
