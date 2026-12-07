@@ -98,6 +98,17 @@ struct LibraryWindow: View {
         } message: {
             Text(library.errorMessage ?? "")
         }
+        .alert("Replace Existing File?", isPresented: Binding(
+            get: { library.exportConflict != nil },
+            set: { _ in }
+        )) {
+            Button("Cancel", role: .cancel) { library.cancelExportReplacement() }
+            Button("Replace", role: .destructive) { library.confirmExportReplacement() }
+        } message: {
+            if let name = library.exportConflict {
+                Text("“\(name)” already exists in the selected folder.")
+            }
+        }
     }
 
     @ViewBuilder

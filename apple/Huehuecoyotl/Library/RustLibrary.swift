@@ -33,6 +33,7 @@ struct LibraryItem: Decodable, Identifiable {
     let unwatched: Int
     let saved: Bool
     let canSave: Bool
+    let exportFile: ExportFile?
 
     var isWatched: Bool {
         switch kind {
@@ -46,6 +47,11 @@ struct LibraryItem: Decodable, Identifiable {
         if !title.isEmpty { return title }
         return seasonNo.map { String(localized: "Season \($0)") } ?? String(localized: "Season")
     }
+}
+
+struct ExportFile: Decodable {
+    let id: Int64
+    let name: String
 }
 
 struct VideoDetail: Decodable {
@@ -73,6 +79,7 @@ struct LibraryEvent: Decodable {
     enum Kind: String, Decodable {
         case sources, page, detail, episodes, matching, playback, scan, changed, downloads, error
         case downloadsChanged = "downloads_changed"
+        case exportConflict = "export_conflict"
         case offlineGroupState = "offline_group_state"
         case continueWatching = "continue_watching"
         case watchStateChanged = "watch_state_changed"
@@ -87,9 +94,10 @@ struct LibraryEvent: Decodable {
     let items: [LibraryItem]?
     let detail: VideoDetail?
     let recent: [RecentVideo]?
-    let downloads: [OfflineDownload]?
+    let downloads: [LibraryDownload]?
     let usedBytes: UInt64?
     let storageDir: String?
+    let paths: [String]?
     let offlineGroupState: OfflineGroupState?
     let matching: VideoMatchReply?
     let total: Int?
@@ -119,6 +127,7 @@ struct LibraryRequest: Encodable {
     enum Kind: String, Encodable {
         case sources, browse, search, detail, episodes, play, rescan, progress, downloads
         case saveOffline = "save_offline"
+        case exportFile = "export_file"
         case setOfflineStorage = "set_offline_storage"
         case clearOfflineStorage = "clear_offline_storage"
         case offlineGroupState = "offline_group_state"
@@ -161,6 +170,7 @@ struct LibraryRequest: Encodable {
     var itemId: Int64?
     var fileId: Int64?
     var downloadId: Int64?
+    var overwrite: Bool?
     var seasonId: Int64?
     var kind: String?
     var offset: Int?

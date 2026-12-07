@@ -1,6 +1,11 @@
+import AppKit
 import SwiftUI
 
-struct OfflineDownload: Decodable, Identifiable {
+struct LibraryDownload: Decodable, Identifiable {
+    enum Kind: String, Decodable {
+        case saved, export
+    }
+
     enum State: String, Decodable {
         case queued, running, paused, done, failed, outdated
 
@@ -17,6 +22,7 @@ struct OfflineDownload: Decodable, Identifiable {
     }
 
     let id: Int64
+    let kind: Kind
     let itemId: Int64
     let fileId: Int64
     let title: String
@@ -32,8 +38,46 @@ struct OfflineDownload: Decodable, Identifiable {
     }
 }
 
+struct SaveAsButton: View {
+    @ObservedObject var library: MediaLibrary
+    let file: ExportFile
+    let itemID: Int64
+    @State private var showsPanel = false
+
+    var body: some View {
+        Button("Save As…", action: selectDestination)
+            .disabled(showsPanel || library.isPreparingExport)
+    }
+
+    private func selectDestination() {
+        let panel = NSOpenPanel()
+        panel.title = String(localized: "Save As")
+        panel.prompt = String(localized: "Save")
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        let field = NSTextField(string: file.name)
+        let label = NSTextField(labelWithString: String(localized: "Filename:"))
+        field.setAccessibilityLabel(label.stringValue)
+        field.widthAnchor.constraint(greaterThanOrEqualToConstant: 280).isActive = true
+        let accessory = NSStackView(views: [label, field])
+        accessory.alignment = .centerY
+        accessory.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        accessory.frame.size = accessory.fittingSize
+        panel.accessoryView = accessory
+        panel.isAccessoryViewDisclosed = true
+        showsPanel = true
+        panel.begin { response in
+            showsPanel = false
+            if response == .OK, let folder = panel.url {
+                library.exportFile(file, itemID: itemID, name: field.stringValue, to: folder)
+            }
+        }
+    }
+}
+
 struct OfflineGroupState: Decodable, Equatable {
-    let state: OfflineDownload.State?
+    let state: LibraryDownload.State?
     let saved: Int
     let saveable: Int
     let bytesDone: UInt64
@@ -124,7 +168,7 @@ struct OfflineSaveButton: View {
 
     var body: some View {
         if let download = library.offlineDownload(for: item.id) {
-            OfflineDownloadMenu(library: library, download: download)
+            DownloadMenu(library: library, download: download)
         } else if item.canSave {
             Button {
                 library.saveOffline(itemID: item.id)
@@ -142,43 +186,30 @@ struct OfflineDownloadsView: View {
 
     var body: some View {
         Group {
-            if library.downloads.isEmpty {
+            if library.downloads.isEmpty && library.exports.isEmpty {
                 if library.isLoadingDownloads {
                     ProgressView("Loading downloads…")
                 } else {
                     VStack(spacing: 8) {
-                        Text("No Offline Downloads").font(.title2)
-                        Text("Save a network movie, episode, season, or show to watch it offline.")
+                        Text("No Downloads").font(.title2)
+                        Text("Use Save Offline or Save As… on a library title.")
                             .foregroundStyle(.secondary)
                     }
                     .multilineTextAlignment(.center)
                     .padding()
                 }
             } else {
-                List(library.downloads.reversed()) { download in
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(download.title).font(.headline)
-                            progress(for: download)
-                            if download.state == .failed, !download.error.isEmpty {
-                                Text(download.error)
-                                    .foregroundStyle(.secondary)
-                                    .font(.callout)
-                                    .textSelection(.enabled)
-                            }
+                List {
+                    if !library.downloads.isEmpty {
+                        Section("Saved Offline") {
+                            ForEach(library.downloads.reversed()) { row($0) }
                         }
-                        Spacer()
-                        if download.state == .done {
-                            Button {
-                                library.playDownload(download, session: session)
-                            } label: {
-                                Label("Play", systemImage: "play.fill")
-                            }
-                            .buttonStyle(.borderless)
-                        }
-                        OfflineDownloadMenu(library: library, download: download)
                     }
-                    .padding(.vertical, 6)
+                    if !library.exports.isEmpty {
+                        Section("Exports") {
+                            ForEach(library.exports.reversed()) { row($0) }
+                        }
+                    }
                 }
             }
         }
@@ -186,8 +217,42 @@ struct OfflineDownloadsView: View {
         .navigationTitle("Downloads")
     }
 
+    private func row(_ download: LibraryDownload) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(download.title).font(.headline)
+                if download.kind == .export {
+                    Text(URL(fileURLWithPath: download.path).lastPathComponent)
+                        .foregroundStyle(.secondary).font(.callout)
+                }
+                progress(for: download)
+                if download.state == .failed, !download.error.isEmpty {
+                    Text(download.error).foregroundStyle(.secondary).font(.callout).textSelection(.enabled)
+                }
+            }
+            Spacer()
+            if download.state == .done {
+                if download.kind == .export {
+                    Button("Show in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: download.path)])
+                    }
+                    .buttonStyle(.borderless)
+                } else {
+                    Button {
+                        library.playDownload(download, session: session)
+                    } label: {
+                        Label("Play", systemImage: "play.fill")
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+            DownloadMenu(library: library, download: download)
+        }
+        .padding(.vertical, 6)
+    }
+
     @ViewBuilder
-    private func progress(for download: OfflineDownload) -> some View {
+    private func progress(for download: LibraryDownload) -> some View {
         if download.state == .done {
             Text(byteCount(download.size)).foregroundStyle(.secondary)
         } else if let fraction = download.fraction, download.state != .outdated {
@@ -205,9 +270,9 @@ struct OfflineDownloadsView: View {
     }
 }
 
-private struct OfflineDownloadMenu: View {
+private struct DownloadMenu: View {
     @ObservedObject var library: MediaLibrary
-    let download: OfflineDownload
+    let download: LibraryDownload
     @State private var confirmsRemoval = false
 
     var body: some View {
@@ -224,15 +289,37 @@ private struct OfflineDownloadMenu: View {
             case .done:
                 EmptyView()
             }
-            Button("Remove Offline Copy…", role: .destructive) { confirmsRemoval = true }
+            if download.kind == .export, download.state == .done {
+                Button("Remove from Downloads") { library.deleteDownload(download) }
+            } else {
+                Button(download.kind == .export ? "Cancel Export…" : "Remove Offline Copy…",
+                       role: .destructive) { confirmsRemoval = true }
+            }
         } label: {
-            Label(download.state.title, systemImage: download.state == .done ? "checkmark.circle" : "arrow.down.circle")
+            Label(status, systemImage: download.state == .done ? "checkmark.circle" : "arrow.down.circle")
         }
         .disabled(library.isChangingOfflineCopy(for: download.itemId))
-        .confirmationDialog("Remove Offline Copy?", isPresented: $confirmsRemoval, titleVisibility: .visible) {
-            Button("Remove Offline Copy", role: .destructive) { library.deleteDownload(download) }
+        .confirmationDialog(download.kind == .export ? "Cancel Export?" : "Remove Offline Copy?",
+                            isPresented: $confirmsRemoval, titleVisibility: .visible) {
+            Button(download.kind == .export ? "Cancel Export" : "Remove Offline Copy",
+                   role: .destructive) { library.deleteDownload(download) }
         } message: {
-            Text("This removes the copy of “\(download.title)” from this Mac.")
+            if download.kind == .export {
+                Text("This stops the export and removes its partial file.")
+            } else {
+                Text("This removes the copy of “\(download.title)” from this Mac.")
+            }
+        }
+    }
+
+    private var status: LocalizedStringKey {
+        guard download.kind == .export else { return download.state.title }
+        switch download.state {
+        case .queued: return "Waiting to Export"
+        case .running: return "Exporting"
+        case .done: return "Exported"
+        case .failed: return "Export Failed"
+        default: return download.state.title
         }
     }
 }

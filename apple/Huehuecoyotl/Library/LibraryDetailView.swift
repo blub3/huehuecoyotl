@@ -109,6 +109,9 @@ struct LibraryDetailView: View {
 
         if detail.item.kind == .movie || detail.item.kind == .episode {
             OfflineSaveButton(library: library, item: detail.item)
+            if let file = detail.item.exportFile {
+                SaveAsButton(library: library, file: file, itemID: detail.item.id)
+            }
         }
 
         Button(detail.item.isWatched ? "Mark as Unwatched" : "Mark as Watched") {
@@ -227,6 +230,9 @@ struct LibraryDetailView: View {
                 }
                 .help(episode.progress > 0 && !episode.isWatched ? "Resume Episode" : "Play Episode")
                 .contextMenu {
+                    if let file = episode.exportFile {
+                        SaveAsButton(library: library, file: file, itemID: episode.id)
+                    }
                     Button("Play Next") { library.enqueue(PlaybackQueueEntry(episode), next: true) }
                     Button("Add to Queue") { library.enqueue(PlaybackQueueEntry(episode), next: false) }
                     Button(episode.isWatched ? "Mark as Unwatched" : "Mark as Watched") {

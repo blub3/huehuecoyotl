@@ -703,9 +703,13 @@ async fn delete_copy(inner: &Arc<Inner>, id: i64) -> CResult<()> {
         cancel_copy(inner, r.id).await;
     }
     for r in &rows {
+        if r.kind == copies::EXPORT && r.state == "done" {
+            continue;
+        }
         let p = PathBuf::from(&r.path);
         let mut paths = vec![part_of(&p)];
-        if !(r.kind == copies::EXPORT && r.state == "done") {
+        // An export's final path can already contain a user file while the copy runs.
+        if r.kind != copies::EXPORT {
             paths.push(p);
         }
         for path in paths {
@@ -723,6 +727,10 @@ async fn delete_copy(inner: &Arc<Inner>, id: i64) -> CResult<()> {
                 return Err(CoreError::new(ErrorKind::Internal, message));
             }
         }
+    }
+    #[cfg(target_os = "macos")]
+    for r in &rows {
+        inner.export_replacements.lock().unwrap().remove(&r.id);
     }
     inner
         .lib
@@ -1045,6 +1053,13 @@ async fn export_plan(
     let mut plan = Vec::new();
     for it in items {
         let file = if single && file_id > 0 {
+            let target = inner.lib.read(move |c| copies::target(c, file_id)).await?;
+            if target.is_none_or(|t| t.item_id != it) {
+                return Err(CoreError::new(
+                    ErrorKind::NotFound,
+                    format!("file {file_id}"),
+                ));
+            }
             Some(file_id)
         } else {
             // The version with a saved copy, else the largest.
@@ -1093,22 +1108,115 @@ pub(crate) async fn export(
     dest: PathBuf,
     overwrite: bool,
 ) -> CResult<Result<Vec<i64>, Vec<String>>> {
+    let _command = inner.download_commands.lock().await;
     let plan = export_plan(inner, item_id, file_id, &dest).await?;
+    let mut destinations = Vec::new();
+    for (file, path) in plan {
+        let dest = path.to_string_lossy().to_string();
+        let busy = inner
+            .lib
+            .read(move |c| {
+                Ok(c.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM local_copy WHERE path = ?1
+                               AND (kind != 'export' OR state != 'done'))",
+                    [&dest],
+                    |r| r.get::<_, bool>(0),
+                )?)
+            })
+            .await?;
+        if busy || export_file_metadata(&part_of(&path))?.is_some() {
+            return Err(CoreError::new(
+                ErrorKind::Unsupported,
+                format!(
+                    "Another copy or partial file already uses {}.",
+                    path.display()
+                ),
+            ));
+        }
+        let existing = export_file_metadata(&path)?;
+        if existing.is_some() {
+            let original = inner
+                .lib
+                .read(move |c| {
+                    let Some(t) = copies::target(c, file)? else {
+                        return Ok(None);
+                    };
+                    Ok(catalog::source(c, t.source_id)?
+                        .filter(|s| s.kind == "local")
+                        .map(|_| t.path))
+                })
+                .await?;
+            if let Some(original) = original
+                && let (Ok(original), Ok(destination)) = (
+                    std::fs::canonicalize(original),
+                    std::fs::canonicalize(&path),
+                )
+                && original == destination
+            {
+                return Err(CoreError::new(
+                    ErrorKind::Unsupported,
+                    "Choose a destination other than the original media file.",
+                ));
+            }
+        }
+        destinations.push((file, path, existing));
+    }
     if !overwrite {
-        let existing: Vec<String> = plan
+        let existing: Vec<String> = destinations
             .iter()
-            .filter(|(_, p)| p.exists())
-            .map(|(_, p)| p.to_string_lossy().to_string())
+            .filter(|(_, _, existing)| existing.is_some())
+            .map(|(_, p, _)| p.to_string_lossy().to_string())
             .collect();
         if !existing.is_empty() {
             return Ok(Err(existing));
         }
     }
     let mut ids = Vec::new();
-    for (file, to) in plan {
-        ids.push(add_copy(inner, copies::EXPORT, file, Some(to)).await?);
+    for (file, to, _existing) in destinations {
+        let part = part_of(&to);
+        if let Some(parent) = part.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                CoreError::new(ErrorKind::Internal, format!("{}: {e}", parent.display()))
+            })?;
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part)
+            .map_err(|e| CoreError::new(ErrorKind::Internal, format!("{}: {e}", part.display())))?;
+        let id = match add_copy(inner, copies::EXPORT, file, Some(to)).await {
+            Ok(id) => id,
+            Err(error) => {
+                let _ = std::fs::remove_file(&part);
+                return Err(error);
+            }
+        };
+        #[cfg(target_os = "macos")]
+        if let Some(existing) = _existing {
+            inner
+                .export_replacements
+                .lock()
+                .unwrap()
+                .insert(id, existing);
+        }
+        ids.push(id);
     }
     Ok(Ok(ids))
+}
+
+fn export_file_metadata(path: &Path) -> CResult<Option<std::fs::Metadata>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(Some(metadata)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Ok(_) => Err(CoreError::new(
+            ErrorKind::Unsupported,
+            format!("{} is not a regular file.", path.display()),
+        )),
+        Err(e) => Err(CoreError::new(
+            ErrorKind::Internal,
+            format!("{}: {e}", path.display()),
+        )),
+    }
 }
 
 /// Sidecar subtitles next to the main file, and the other parts of a multi-part file: rows of
@@ -1219,10 +1327,9 @@ async fn add_companions(inner: &Arc<Inner>, main: &Copy, src: &dyn Source) {
         .lib
         .write(move |c| {
             for r in &rows {
-                if r.kind == copies::SAVED
-                    && (copies::path_taken(c, &r.path)?
-                        || std::fs::symlink_metadata(&r.path).is_ok()
-                        || std::fs::symlink_metadata(part_of(Path::new(&r.path))).is_ok())
+                if copies::path_taken(c, &r.path)?
+                    || std::fs::symlink_metadata(&r.path).is_ok()
+                    || std::fs::symlink_metadata(part_of(Path::new(&r.path))).is_ok()
                 {
                     continue;
                 }
@@ -1413,10 +1520,68 @@ async fn transfer(inner: &Arc<Inner>, row: &Copy, ctl: &Ctl) -> Result<(), Fetch
     if let Some(stop) = ctl.stopped() {
         return Err(FetchError::Stopped(stop));
     }
+    #[cfg(target_os = "macos")]
+    if row.kind == copies::EXPORT {
+        let replacement = inner
+            .export_replacements
+            .lock()
+            .unwrap()
+            .get(&row.id)
+            .cloned();
+        return tokio::task::spawn_blocking(move || {
+            finish_export(&part, &dest, replacement.as_ref())
+        })
+        .await
+        .map_err(|e| FetchError::Write(io::Error::other(e)))?
+        .map_err(FetchError::Write);
+    }
     tokio::fs::rename(&part, &dest)
         .await
         .map_err(FetchError::Write)?;
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn finish_export(
+    part: &Path,
+    dest: &Path,
+    replacement: Option<&std::fs::Metadata>,
+) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+
+    if let Some(confirmed) = replacement {
+        let current = std::fs::symlink_metadata(dest)?;
+        if !current.is_file()
+            || current.dev() != confirmed.dev()
+            || current.ino() != confirmed.ino()
+            || current.len() != confirmed.len()
+            || current.modified()? != confirmed.modified()?
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "The confirmed destination changed.",
+            ));
+        }
+        return std::fs::rename(part, dest);
+    }
+    let part = std::ffi::CString::new(part.as_os_str().as_bytes())?;
+    let dest = std::ffi::CString::new(dest.as_os_str().as_bytes())?;
+    // SAFETY: both paths are NUL-terminated and live through the call.
+    if unsafe {
+        libc::renameatx_np(
+            libc::AT_FDCWD,
+            part.as_ptr(),
+            libc::AT_FDCWD,
+            dest.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    } == 0
+    {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 // ---- worker and start-up ------------------------------------------------------------------
@@ -1907,6 +2072,36 @@ async fn downloads_event(inner: &Arc<Inner>, request_id: u64) -> CResult<Event> 
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicU64;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn export_protects_destinations_that_appeared_or_changed_during_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("export.mkv");
+        let part = part_of(&dest);
+        std::fs::write(&part, b"export bytes").unwrap();
+        std::fs::write(&dest, b"original").unwrap();
+        assert_eq!(
+            finish_export(&part, &dest, None).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&dest).unwrap(), b"original");
+
+        let approved = std::fs::metadata(&dest).unwrap();
+        std::fs::write(&dest, b"changed original").unwrap();
+        assert_eq!(
+            finish_export(&part, &dest, Some(&approved))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&dest).unwrap(), b"changed original");
+
+        let approved = std::fs::metadata(&dest).unwrap();
+        finish_export(&part, &dest, Some(&approved)).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"export bytes");
+        assert!(!part.exists());
+    }
 
     /// An in-memory source that counts bytes, can fail reads and can be slow.
     struct Mem {

@@ -62,6 +62,12 @@ for new downloads, or switch back to the default. **Space Used** includes
 copies in previous download locations. **Clear Offline Copies** removes the
 app's saved files from those locations and keeps the original media.
 
+Use **Save As…** on a movie or episode to export a copy. Choose the destination
+folder and enter the filename in the save dialog. If that filename is already
+in use, the app asks before replacing it. **Downloads → Exports** shows
+progress, lets you pause or cancel an export, and can reveal the finished file
+in Finder. Removing a completed export entry keeps the exported file.
+
 Open **Network Shares** to connect to SMB, NFS, WebDAV, SFTP, FTP/FTPS, or S3
 with the Linux network backends. **Nearby Servers** searches automatically using
 Bonjour. Choose a server to fill in its address and protocol. For SMB, enter

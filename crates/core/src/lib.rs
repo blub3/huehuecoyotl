@@ -409,6 +409,9 @@ struct Inner {
     downloads: Mutex<HashMap<i64, Arc<download::Ctl>>>,
     /// Serialize copy commands because a show, season, and episode can address the same copies.
     download_commands: tokio::sync::Mutex<()>,
+    /// macOS exports may replace only the destination the user confirmed.
+    #[cfg(target_os = "macos")]
+    export_replacements: Mutex<HashMap<i64, std::fs::Metadata>>,
     /// Issue #8: the play queue's task, its ticket numbers, and the tickets whose track was
     /// counted as played.
     queue_tx: Mutex<Option<tokio::sync::mpsc::UnboundedSender<(u64, playqueue::Op)>>>,
@@ -632,6 +635,8 @@ impl Core {
             gates: Mutex::default(),
             downloads: Mutex::default(),
             download_commands: tokio::sync::Mutex::default(),
+            #[cfg(target_os = "macos")]
+            export_replacements: Mutex::default(),
             queue_tx: Mutex::default(),
             music_ticket: AtomicU64::new(playqueue::FIRST_MUSIC_TICKET),
             counted: Mutex::default(),

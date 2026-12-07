@@ -85,6 +85,7 @@ impl EventReceiver {
                     .into_iter()
                     .map(|episode| Item {
                         can_save: episode.save.saveable > 0,
+                        export_file: export_file(&episode.files),
                         ..episode.item.into()
                     })
                     .collect(),
@@ -170,9 +171,9 @@ impl EventReceiver {
                 storage_dir,
                 downloads: items
                     .into_iter()
-                    .filter(|item| item.kind == "saved")
-                    .map(|item| OfflineDownload {
+                    .map(|item| LibraryDownload {
                         id: item.id,
+                        kind: item.kind,
                         item_id: item.item_id,
                         file_id: item.file_id,
                         title: item.title,
@@ -184,7 +185,10 @@ impl EventReceiver {
                     })
                     .collect(),
             },
-            Event::DownloadProgress { kind, .. } if kind == "saved" => Message::DownloadsChanged,
+            Event::DownloadProgress { .. } => Message::DownloadsChanged,
+            Event::ExportConflict { request_id, paths } => {
+                Message::ExportConflict { request_id, paths }
+            }
             Event::SaveState {
                 request_id,
                 item_id,
@@ -316,11 +320,15 @@ enum Message {
     WatchStateChanged,
     Downloads {
         request_id: u64,
-        downloads: Vec<OfflineDownload>,
+        downloads: Vec<LibraryDownload>,
         used_bytes: u64,
         storage_dir: String,
     },
     DownloadsChanged,
+    ExportConflict {
+        request_id: u64,
+        paths: Vec<String>,
+    },
     OfflineGroupState {
         request_id: u64,
         item_id: i64,
@@ -404,6 +412,7 @@ struct Item {
     unwatched: i64,
     saved: bool,
     can_save: bool,
+    export_file: Option<ExportFile>,
 }
 
 impl From<Summary> for Item {
@@ -424,6 +433,7 @@ impl From<Summary> for Item {
             unwatched: item.unwatched,
             saved: item.saved,
             can_save: false,
+            export_file: None,
         }
     }
 }
@@ -462,6 +472,7 @@ impl From<Detail> for VideoDetail {
         Self {
             item: Item {
                 can_save: detail.save.saveable > 0,
+                export_file: export_file(&detail.files),
                 ..detail.item.into()
             },
             original_title: detail.original_title,
@@ -478,8 +489,31 @@ impl From<Detail> for VideoDetail {
 }
 
 #[derive(Serialize)]
-struct OfflineDownload {
+struct ExportFile {
     id: i64,
+    name: String,
+}
+
+fn export_file(files: &[huehuecoyotl_core::FileInfo]) -> Option<ExportFile> {
+    let file = files
+        .iter()
+        .find(|file| file.saved)
+        .or_else(|| files.first())?;
+    Some(ExportFile {
+        id: file.id,
+        name: file
+            .path
+            .rsplit('/')
+            .next()
+            .unwrap_or(&file.path)
+            .to_owned(),
+    })
+}
+
+#[derive(Serialize)]
+struct LibraryDownload {
+    id: i64,
+    kind: String,
     item_id: i64,
     file_id: i64,
     title: String,
@@ -641,6 +675,14 @@ enum Request {
     },
     Downloads {
         id: u64,
+    },
+    ExportFile {
+        id: u64,
+        item_id: i64,
+        file_id: i64,
+        path: String,
+        #[serde(default)]
+        overwrite: bool,
     },
     SetOfflineStorage {
         id: u64,
@@ -873,6 +915,15 @@ impl Request {
                 }
             }
             Self::Downloads { id } => core.downloads(id),
+            Self::ExportFile {
+                id,
+                item_id,
+                file_id,
+                path,
+                overwrite,
+            } => {
+                core.export_item(id, item_id, file_id, &path, overwrite);
+            }
             Self::SetOfflineStorage { id, path } => core.set_storage_dir(id, &path),
             Self::ClearOfflineStorage { id } => core.delete_all_saved(id),
             Self::SaveOffline {
@@ -1190,6 +1241,18 @@ mod tests {
         assert_eq!(movie_detail["detail"]["item"]["kind"], "movie");
         assert_eq!(movie_detail["detail"]["item"]["year"], 2021);
         assert_eq!(movie_detail["detail"]["item"]["can_save"], false);
+        let export_file = &movie_detail["detail"]["item"]["export_file"];
+        assert_eq!(export_file["name"], "Night Garden (2021).mp4");
+        let destination = fixture.path().join("Export.mp4");
+        fs::write(&destination, b"keep this file").unwrap();
+        library.send(json!({
+            "type": "export_file", "id": 36, "item_id": movie_id,
+            "file_id": export_file["id"], "path": destination
+        }));
+        let conflict = library.event(|event| event["request_id"] == 36);
+        assert_eq!(conflict["type"], "export_conflict");
+        assert_eq!(conflict["paths"], json!([destination]));
+        assert_eq!(fs::read(&destination).unwrap(), b"keep this file");
         library.send(json!({"type": "downloads", "id": 31}));
         let downloads = library.event(|event| event["request_id"] == 31);
         assert_eq!(downloads["downloads"], json!([]));
