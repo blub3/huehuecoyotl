@@ -26,6 +26,7 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 - Export a movie or episode to a chosen folder with **Save As…** on macOS and track it in Downloads.
 - Export every available episode of a season or show to a chosen folder on macOS.
 - Scan music folders on macOS, browse and search albums, and play tracks in album order.
+- Browse artists, releases, and tracks on macOS, and play the current track search or filter in order.
 
 ## 3.1.0 – 2026-12-05 (Linux and Windows)
 

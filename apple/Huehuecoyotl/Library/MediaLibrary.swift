@@ -4,31 +4,61 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum CatalogSort: String, CaseIterable, Encodable {
-    case title, added, year
+    case title, added, year, artist, album, duration, quality, plays
 }
 
 enum CatalogFilter: String, CaseIterable, Encodable {
     case all, unwatched, saved
 }
 
+enum MusicFilter: String {
+    case credited, hires, lossless, unplayed
+}
+
 struct CatalogOptions: Equatable {
     var text = ""
     var sort = CatalogSort.title
     var filter = CatalogFilter.all
+    var musicFilters: Set<MusicFilter> = []
 
     var terms: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var queryFilter: String {
+        let flags = (filter == .all ? [] : [filter.rawValue]) + musicFilters.map(\.rawValue)
+        return flags.sorted().joined(separator: "\n")
+    }
 }
 
 @MainActor
 final class MediaLibrary: ObservableObject {
     enum Collection: String {
-        case movie, show, album
+        case movie, show, album, artist, track
+
+        static let musicSections: [Self] = [.album, .artist, .track]
+        var isMusic: Bool { Self.musicSections.contains(self) }
+
+        var sorts: [CatalogSort] {
+            switch self {
+            case .movie, .show, .album: return [.title, .added, .year]
+            case .artist: return [.title]
+            case .track: return [.title, .artist, .album, .duration, .quality, .plays]
+            }
+        }
+
+        var filters: [MusicFilter] {
+            switch self {
+            case .artist: return [.credited, .hires]
+            case .track: return [.hires, .lossless, .unplayed]
+            default: return []
+            }
+        }
 
         var title: LocalizedStringKey {
             switch self {
             case .movie: return "Movies"
             case .show: return "Shows"
-            case .album: return "Music"
+            case .album: return "Albums"
+            case .artist: return "Artists"
+            case .track: return "Tracks"
             }
         }
 
@@ -37,6 +67,20 @@ final class MediaLibrary: ObservableObject {
             case .movie: return "Search movies"
             case .show: return "Search shows"
             case .album: return "Search albums"
+            case .artist: return "Search artists"
+            case .track: return "Search tracks"
+            }
+        }
+    }
+
+    enum DetailKind: Equatable {
+        case video, album, artist
+
+        var request: LibraryRequest.Kind {
+            switch self {
+            case .video: return .detail
+            case .album: return .albumDetail
+            case .artist: return .artistDetail
             }
         }
     }
@@ -56,6 +100,7 @@ final class MediaLibrary: ObservableObject {
     @Published private(set) var recent: [RecentVideo] = []
     @Published private(set) var detail: VideoDetail?
     @Published private(set) var album: MusicAlbum?
+    @Published private(set) var artist: MusicArtist?
     @Published private(set) var detailError: String?
     @Published private(set) var episodes: [LibraryItem] = []
     @Published private(set) var episodeTotal = 0
@@ -178,7 +223,7 @@ final class MediaLibrary: ObservableObject {
     private var autoplayAfterLookup: UUID?
     private var recentRequest: UInt64?
     private var detailID: Int64?
-    private var detailIsAlbum = false
+    private var detailKind: DetailKind = .video
     private var detailRequest: UInt64?
     private var needsDetailRefresh = false
     private var seasonID: Int64?
@@ -528,9 +573,9 @@ final class MediaLibrary: ObservableObject {
         guard updated != previous else { return }
         collectionOptions[collection] = updated
         guard updated.terms != previous.terms || updated.sort != previous.sort ||
-              updated.filter != previous.filter else { return }
+              updated.queryFilter != previous.queryFilter else { return }
         clearPage()
-        if !updated.terms.isEmpty, updated.sort == previous.sort, updated.filter == previous.filter {
+        if !updated.terms.isEmpty, updated.sort == previous.sort, updated.queryFilter == previous.queryFilter {
             isLoadingPage = true
             browseDebounce?.cancel()
             browseDebounce = Task { [weak self] in
@@ -562,7 +607,7 @@ final class MediaLibrary: ObservableObject {
         needsPageRefresh = false
         isLoadingPage = true
         bridge.submit(LibraryRequest(type: .browse, id: id, kind: collection.rawValue, offset: offset,
-                                     sort: options.sort, filter: options.filter, text: options.terms))
+                                     sort: options.sort, filter: options.queryFilter, text: options.terms))
     }
 
     func search(_ text: String) {
@@ -611,14 +656,15 @@ final class MediaLibrary: ObservableObject {
         }
     }
 
-    func showDetails(_ itemID: Int64?, music: Bool = false) {
-        guard detailID != itemID || detailIsAlbum != music else { return }
+    func showDetails(_ itemID: Int64?, kind: DetailKind = .video) {
+        guard detailID != itemID || detailKind != kind else { return }
         detailID = itemID
-        detailIsAlbum = music
+        detailKind = kind
         detailRequest = nil
         needsDetailRefresh = false
         detail = nil
         album = nil
+        artist = nil
         detailError = nil
         selectSeason(nil)
         refreshOfflineGroups()
@@ -863,9 +909,22 @@ final class MediaLibrary: ObservableObject {
         play(itemID: itemID, access: nil, session: session, startOver: startOver)
     }
 
-    func playMusic(albumID: Int64, startingAt trackID: Int64? = nil, versionID: Int64? = nil,
+    func playMusic(itemID: Int64, startingAt trackID: Int64? = nil, versionID: Int64? = nil,
                    session: MacPlaybackSession) {
         guard let bridge else { return }
+        let id = beginMusicPlayback(session: session)
+        bridge.submit(.init(type: .playMusic, id: id, itemId: itemID,
+                            startTrackId: trackID, versionId: versionID))
+    }
+
+    func playTracks(startingAt trackID: Int64? = nil, session: MacPlaybackSession) {
+        guard collection == .track, !isLoadingPage, !items.isEmpty, let bridge else { return }
+        let id = beginMusicPlayback(session: session)
+        bridge.submit(.init(type: .playTracks, id: id, startTrackId: trackID, sort: options.sort,
+                            filter: options.queryFilter, text: options.terms))
+    }
+
+    private func beginMusicPlayback(session: MacPlaybackSession) -> UInt64 {
         cancelPendingPlayback()
         if musicPlayback != nil {
             leaveMusicPlayback()
@@ -873,8 +932,7 @@ final class MediaLibrary: ObservableObject {
         }
         let id = nextID()
         musicRequest = id
-        bridge.submit(.init(type: .playMusic, id: id, itemId: albumID,
-                            startTrackId: trackID, versionId: versionID))
+        return id
     }
 
     func playNextMusic(session: MacPlaybackSession) {
@@ -1135,6 +1193,11 @@ final class MediaLibrary: ObservableObject {
             guard event.requestId == detailRequest, let album = event.album else { return }
             detailRequest = nil
             self.album = album
+            if needsDetailRefresh { refreshDetail() }
+        case .artistDetail:
+            guard event.requestId == detailRequest, let artist = event.artist else { return }
+            detailRequest = nil
+            self.artist = artist
             if needsDetailRefresh { refreshDetail() }
         case .musicTickets:
             if let tickets = event.musicTickets { receiveMusic(tickets, session: session) }
@@ -1424,7 +1487,7 @@ final class MediaLibrary: ObservableObject {
         detailRequest = id
         detailError = nil
         needsDetailRefresh = false
-        bridge.submit(LibraryRequest(type: detailIsAlbum ? .albumDetail : .detail, id: id, itemId: detailID))
+        bridge.submit(LibraryRequest(type: detailKind.request, id: id, itemId: detailID))
     }
 
     private func finishSourceChange(_ change: SourceChange, succeeded: Bool) {

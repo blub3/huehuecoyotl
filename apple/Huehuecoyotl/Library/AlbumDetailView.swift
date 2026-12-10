@@ -4,6 +4,7 @@ struct AlbumDetailView: View {
     @ObservedObject var library: MediaLibrary
     @ObservedObject var session: MacPlaybackSession
     let itemID: Int64
+    var openArtist: ((Int64) -> Void)? = nil
 
     var body: some View {
         Group {
@@ -30,7 +31,16 @@ struct AlbumDetailView: View {
                     Text(album.title)
                         .font(.largeTitle.bold())
                         .accessibilityAddTraits(.isHeader)
-                    if !album.artist.isEmpty { Text(album.artist).font(.title3) }
+                    if !album.artist.isEmpty {
+                        if let openArtist, album.artistId > 0 {
+                            Button(album.artist) { openArtist(album.artistId) }
+                                .buttonStyle(.link)
+                                .font(.title3)
+                                .accessibilityHint("Show artist")
+                        } else {
+                            Text(album.artist).font(.title3)
+                        }
+                    }
                     let facts = [album.year.map(String.init) ?? "", album.genre].filter { !$0.isEmpty }
                     if !facts.isEmpty {
                         Text(facts.joined(separator: " · ")).foregroundStyle(.secondary)
@@ -83,18 +93,26 @@ struct AlbumDetailView: View {
                 }
             }
             Spacer()
-            if track.durationMs > 0 {
-                let seconds = track.durationMs / 1_000
-                Text("\(seconds / 60):\(String(format: "%02lld", seconds % 60))")
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
+            MusicDuration(milliseconds: track.durationMs)
         }
         .contentShape(Rectangle())
         .padding(.vertical, 4)
     }
 
     private func play(_ album: MusicAlbum, from trackID: Int64? = nil) {
-        library.playMusic(albumID: album.id, startingAt: trackID, versionID: album.versionId, session: session)
+        library.playMusic(itemID: album.id, startingAt: trackID, versionID: album.versionId, session: session)
+    }
+}
+
+struct MusicDuration: View {
+    let milliseconds: Int64
+
+    var body: some View {
+        if milliseconds > 0 {
+            let seconds = milliseconds / 1_000
+            Text("\(seconds / 60):\(String(format: "%02lld", seconds % 60))")
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+        }
     }
 }

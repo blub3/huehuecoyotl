@@ -20,13 +20,20 @@ struct LibrarySource: Decodable, Identifiable {
 
 struct LibraryItem: Decodable, Identifiable {
     enum Kind: String, Decodable {
-        case movie, show, season, episode, video, album
+        case movie, show, season, episode, video, album, artist, track
     }
 
     let id: Int64
     let kind: Kind
     let title: String
     let subtitle: String
+    let parentId: Int64?
+    let albums: Int
+    let hiresAlbums: Int
+    let artist: String
+    let durationMs: Int64
+    let format: String
+    let plays: Int
     let year: Int?
     let seasonNo: Int?
     let episodeNo: Int?
@@ -45,7 +52,7 @@ struct LibraryItem: Decodable, Identifiable {
         switch kind {
         case .show, .season: return onDisk && unwatched == 0
         case .movie, .episode, .video: return watched
-        case .album: return false
+        case .album, .artist, .track: return false
         }
     }
 
@@ -78,6 +85,7 @@ struct MusicAlbum: Decodable {
     let id: Int64
     let title: String
     let artist: String
+    let artistId: Int64
     let year: Int?
     let genre: String
     let posterFull: String
@@ -85,6 +93,27 @@ struct MusicAlbum: Decodable {
     let playable: Bool
     let versionId: Int64
     let tracks: [MusicTrack]
+}
+
+struct MusicArtist: Decodable {
+    let id: Int64
+    let title: String
+    let image: String
+    let biography: String
+    let albums: [Release]
+    let appearsOn: [Release]
+
+    struct Release: Decodable, Identifiable {
+        enum Kind: String, CaseIterable, Decodable {
+            case album, ep, single, compilation, other
+        }
+
+        let id: Int64
+        let title: String
+        let year: Int?
+        let releaseType: Kind
+        let poster: String
+    }
 }
 
 struct MusicTrack: Decodable, Identifiable {
@@ -138,6 +167,7 @@ struct LibraryEvent: Decodable {
         case downloadsChanged = "downloads_changed"
         case exportConflict = "export_conflict"
         case albumDetail = "album_detail"
+        case artistDetail = "artist_detail"
         case musicTickets = "music_tickets"
         case offlineGroupState = "offline_group_state"
         case continueWatching = "continue_watching"
@@ -153,6 +183,7 @@ struct LibraryEvent: Decodable {
     let items: [LibraryItem]?
     let detail: VideoDetail?
     let album: MusicAlbum?
+    let artist: MusicArtist?
     let musicTickets: MusicTickets?
     let recent: [RecentVideo]?
     let downloads: [LibraryDownload]?
@@ -190,7 +221,9 @@ struct LibraryRequest: Encodable {
         case saveOffline = "save_offline"
         case exportItem = "export_item"
         case albumDetail = "album_detail"
+        case artistDetail = "artist_detail"
         case playMusic = "play_music"
+        case playTracks = "play_tracks"
         case advanceMusic = "advance_music"
         case musicProgress = "music_progress"
         case setOfflineStorage = "set_offline_storage"
@@ -243,7 +276,7 @@ struct LibraryRequest: Encodable {
     var kind: String?
     var offset: Int?
     var sort: CatalogSort?
-    var filter: CatalogFilter?
+    var filter: String?
     var limit: Int?
     var key: String?
     var watched: Bool?

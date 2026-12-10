@@ -83,6 +83,16 @@ impl EventReceiver {
                 };
                 Message::AlbumDetail { request_id, album }
             }
+            Event::MusicDetail {
+                request_id,
+                kind,
+                json,
+            } if kind == "artist" => {
+                let Ok(artist) = serde_json::from_str(&json) else {
+                    return;
+                };
+                Message::ArtistDetail { request_id, artist }
+            }
             Event::MusicTickets { json } => {
                 let Ok(music_tickets) = serde_json::from_str(&json) else {
                     return;
@@ -298,6 +308,10 @@ enum Message {
         request_id: u64,
         album: serde_json::Value,
     },
+    ArtistDetail {
+        request_id: u64,
+        artist: serde_json::Value,
+    },
     MusicTickets {
         music_tickets: serde_json::Value,
     },
@@ -426,6 +440,13 @@ struct Item {
     kind: String,
     title: String,
     subtitle: String,
+    parent_id: Option<i64>,
+    albums: i64,
+    hires_albums: i64,
+    artist: String,
+    duration_ms: i64,
+    format: String,
+    plays: i64,
     year: Option<i64>,
     season_no: Option<i64>,
     episode_no: Option<i64>,
@@ -448,6 +469,13 @@ impl From<Summary> for Item {
             kind: item.kind,
             title: item.title,
             subtitle: item.subtitle,
+            parent_id: item.parent_id,
+            albums: item.albums,
+            hires_albums: item.hires_albums,
+            artist: item.artist,
+            duration_ms: item.duration_ms,
+            format: item.format,
+            plays: item.plays,
             year: item.year,
             season_no: item.season_no,
             episode_no: item.episode_no,
@@ -647,7 +675,7 @@ enum Request {
         #[serde(default)]
         sort: BrowseSort,
         #[serde(default)]
-        filter: BrowseFilter,
+        filter: String,
         #[serde(default)]
         text: String,
     },
@@ -664,6 +692,10 @@ enum Request {
         id: u64,
         item_id: i64,
     },
+    ArtistDetail {
+        id: u64,
+        item_id: i64,
+    },
     PlayMusic {
         id: u64,
         item_id: i64,
@@ -671,6 +703,17 @@ enum Request {
         start_track_id: i64,
         #[serde(default)]
         version_id: i64,
+    },
+    PlayTracks {
+        id: u64,
+        #[serde(default)]
+        sort: BrowseSort,
+        #[serde(default)]
+        filter: String,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        start_track_id: i64,
     },
     AdvanceMusic {
         ticket: u64,
@@ -848,6 +891,8 @@ enum BrowseKind {
     Movie,
     Show,
     Album,
+    Artist,
+    Track,
 }
 
 impl BrowseKind {
@@ -856,6 +901,8 @@ impl BrowseKind {
             Self::Movie => "movie",
             Self::Show => "show",
             Self::Album => "album",
+            Self::Artist => "artist",
+            Self::Track => "track",
         }
     }
 }
@@ -884,6 +931,11 @@ enum BrowseSort {
     Title,
     Added,
     Year,
+    Artist,
+    Album,
+    Duration,
+    Quality,
+    Plays,
 }
 
 impl BrowseSort {
@@ -892,25 +944,11 @@ impl BrowseSort {
             Self::Title => "title",
             Self::Added => "added",
             Self::Year => "year",
-        }
-    }
-}
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum BrowseFilter {
-    #[default]
-    All,
-    Unwatched,
-    Saved,
-}
-
-impl BrowseFilter {
-    fn as_str(&self) -> &'static str {
-        match self {
-            Self::All => "",
-            Self::Unwatched => "unwatched",
-            Self::Saved => "saved",
+            Self::Artist => "artist",
+            Self::Album => "album",
+            Self::Duration => "duration",
+            Self::Quality => "quality",
+            Self::Plays => "plays",
         }
     }
 }
@@ -929,17 +967,11 @@ impl Request {
                 sort,
                 filter,
                 text,
-            } => core.browse_videos(
-                id,
-                kind.as_str(),
-                sort.as_str(),
-                filter.as_str(),
-                offset,
-                text,
-            ),
+            } => core.browse_videos(id, kind.as_str(), sort.as_str(), &filter, offset, text),
             Self::Search { id, kind, text } => core.search(id, &text, kind.as_str()),
             Self::Detail { id, item_id } => core.item_detail(id, item_id),
             Self::AlbumDetail { id, item_id } => core.album_detail(id, item_id, 0, "quality"),
+            Self::ArtistDetail { id, item_id } => core.artist_detail(id, item_id),
             Self::PlayMusic {
                 id,
                 item_id,
@@ -954,6 +986,15 @@ impl Request {
                     version_id,
                     "quality",
                 );
+            }
+            Self::PlayTracks {
+                id,
+                sort,
+                filter,
+                text,
+                start_track_id,
+            } => {
+                core.queue_play_matching_tracks(id, sort.as_str(), &filter, text, start_track_id);
             }
             Self::AdvanceMusic { ticket } => core.queue_advanced(ticket),
             Self::MusicProgress {

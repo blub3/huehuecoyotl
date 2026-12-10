@@ -53,6 +53,11 @@ Select a track to start there, and playback continues in album order. Use
 AVFoundation, and the shared libmpv engine handles other formats and direct
 network streams.
 
+In **Music → Artists**, search artist names and open an artist to browse releases
+by type and find albums they appear on. **Music → Tracks** lists artist, album,
+duration, audio format, and play count. Search, sort, or filter the track list,
+then select a track or use **Play Tracks** to play the current results in order.
+
 Choose **Save Offline** on a network movie or episode to keep it on this Mac.
 This works with folders from **Network Shares** and network volumes mounted in
 Finder. **Downloads** shows progress and offers pause, resume, retry, and removal

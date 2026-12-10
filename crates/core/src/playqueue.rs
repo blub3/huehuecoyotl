@@ -52,6 +52,7 @@ pub(crate) enum Op {
     /// a long list never crosses the bridge.
     PlayQuery {
         query: huehuecoyotl_library::catalog::Query,
+        text: String,
         start_item: i64,
         shuffle: bool,
     },
@@ -208,13 +209,19 @@ async fn run(inner: &Arc<Inner>, st: &mut QueueState, op: Op, request_id: u64) -
     let op = match op {
         Op::PlayQuery {
             query,
+            text,
             start_item,
             shuffle,
         } => {
             let items = inner
                 .lib
                 .read(move |c| {
-                    huehuecoyotl_library::catalog::browse_ids(c, &query, MAX_QUERY_ITEMS)
+                    huehuecoyotl_library::catalog::browse_matching_ids(
+                        c,
+                        &query,
+                        MAX_QUERY_ITEMS,
+                        &text,
+                    )
                 })
                 .await?;
             if items.is_empty() {
@@ -492,8 +499,30 @@ impl Core {
             request_id,
             Op::PlayQuery {
                 query,
+                text: String::new(),
                 start_item,
                 shuffle,
+            },
+        );
+    }
+
+    /// Play the sorted, filtered track collection, including its current search.
+    pub fn queue_play_matching_tracks(
+        &self,
+        request_id: u64,
+        sort: &str,
+        filter: &str,
+        text: String,
+        start_item: i64,
+    ) {
+        let query = crate::library::browse_query("track", 0, sort, filter, 0, 1);
+        self.queue_op(
+            request_id,
+            Op::PlayQuery {
+                query,
+                text,
+                start_item,
+                shuffle: false,
             },
         );
     }

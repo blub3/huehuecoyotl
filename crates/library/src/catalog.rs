@@ -670,13 +670,25 @@ fn browse_sql(q: &Query) -> (String, String) {
 
 /// Issue #80: the ids a browse query lists, in its order (at most `cap`), for playing them.
 pub fn browse_ids(c: &Connection, q: &Query, cap: u32) -> Result<Vec<i64>> {
-    let (from, order) = browse_sql(q);
-    let key: rusqlite::types::Value = match q.parent {
-        Some(p) => p.into(),
-        None => q.kind.clone().into(),
+    matching_ids(c, q, cap, None)
+}
+
+/// The play order for a searched collection, using the same prefixes as the visible list.
+pub fn browse_matching_ids(c: &Connection, q: &Query, cap: u32, text: &str) -> Result<Vec<i64>> {
+    if text.trim().is_empty() {
+        return browse_ids(c, q, cap);
+    }
+    let Some(terms) = search_terms(text) else {
+        return Ok(Vec::new());
     };
-    let mut st = c.prepare(&format!("SELECT i.id {from} ORDER BY {order} LIMIT ?2"))?;
-    let rows = st.query_map(params![key, cap], |r| r.get(0))?;
+    matching_ids(c, q, cap, Some(terms))
+}
+
+fn matching_ids(c: &Connection, q: &Query, cap: u32, terms: Option<String>) -> Result<Vec<i64>> {
+    let (from, order, mut args) = browse_source(q, terms);
+    args.push(cap.into());
+    let mut st = c.prepare(&format!("SELECT i.id {from} ORDER BY {order} LIMIT ?"))?;
+    let rows = st.query_map(rusqlite::params_from_iter(args), |r| r.get(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -697,16 +709,7 @@ pub fn browse_matching(c: &Connection, q: &Query, text: &str) -> Result<(u32, Ve
 }
 
 fn browse_page(c: &Connection, q: &Query, terms: Option<String>) -> Result<(u32, Vec<Summary>)> {
-    let (mut from, order) = browse_sql(q);
-    let key = match q.parent {
-        Some(p) => p.into(),
-        None => q.kind.clone().into(),
-    };
-    let mut args: Vec<rusqlite::types::Value> = vec![key];
-    if let Some(terms) = terms {
-        from.push_str(" AND i.id IN (SELECT rowid FROM item_fts WHERE item_fts MATCH ?2)");
-        args.push(terms.into());
-    }
+    let (from, order, mut args) = browse_source(q, terms);
     let total: u32 = c.query_row(
         &format!("SELECT count(*) {from}"),
         rusqlite::params_from_iter(&args),
@@ -718,6 +721,23 @@ fn browse_page(c: &Connection, q: &Query, terms: Option<String>) -> Result<(u32,
     ))?;
     let rows = st.query_map(rusqlite::params_from_iter(&args), summary)?;
     Ok((total, rows.collect::<rusqlite::Result<_>>()?))
+}
+
+fn browse_source(
+    q: &Query,
+    terms: Option<String>,
+) -> (String, String, Vec<rusqlite::types::Value>) {
+    let (mut from, order) = browse_sql(q);
+    let key = match q.parent {
+        Some(p) => p.into(),
+        None => q.kind.clone().into(),
+    };
+    let mut args: Vec<rusqlite::types::Value> = vec![key];
+    if let Some(terms) = terms {
+        from.push_str(" AND i.id IN (SELECT rowid FROM item_fts WHERE item_fts MATCH ?2)");
+        args.push(terms.into());
+    }
+    (from, order, args)
 }
 
 /// Issue #78: what the Quality lens and the music filters offer for a kind ("album" or
@@ -1936,6 +1956,27 @@ mod tests {
             browse_ids(&c, &q(Sort::Quality, MusicFilter::default()), 3).unwrap(),
             [11, 31, 21]
         );
+        c.execute_batch(
+            "INSERT INTO item_fts(rowid, title) VALUES
+                (11, 'Selected Track A'), (31, 'Selected Track B'), (41, 'Selected Track C');",
+        )
+        .unwrap();
+        let query = q(
+            Sort::Quality,
+            MusicFilter {
+                lossless: true,
+                ..Default::default()
+            },
+        );
+        let (_, visible) = browse_matching(&c, &query, "sel").unwrap();
+        let visible_ids: Vec<_> = visible.iter().map(|item| item.id).collect();
+        assert_eq!(visible_ids, [11, 31]);
+        assert_eq!(
+            browse_matching_ids(&c, &query, 6, "sel").unwrap(),
+            visible_ids
+        );
+        assert_eq!(browse_matching_ids(&c, &query, 1, "sel").unwrap(), [11]);
+        assert!(browse_matching_ids(&c, &query, 6, "?!").unwrap().is_empty());
     }
 
     #[test]

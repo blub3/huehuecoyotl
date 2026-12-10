@@ -17,9 +17,16 @@ struct LibraryWindow: View {
     @State private var selectedTitleID: Int64?
     @State private var selectedEpisodeID: Int64?
     @State private var preferredSeason: Int64?
+    @State private var musicSection: MediaLibrary.Collection = .album
+    @State private var musicDetails: [MusicPage] = []
 
     private enum Destination: Hashable {
         case home, movies, shows, music, search, sources, network, player, queue, downloads
+    }
+
+    private struct MusicPage: Equatable {
+        let id: Int64
+        let kind: MediaLibrary.DetailKind
     }
 
     private var showsPlayer: Bool {
@@ -74,11 +81,12 @@ struct LibraryWindow: View {
             selectedTitleID = nil
             selectedEpisodeID = nil
             preferredSeason = nil
+            musicDetails.removeAll()
             library.showDetails(nil)
             switch section {
             case .movies: library.select(.movie)
             case .shows: library.select(.show)
-            case .music: library.select(.album)
+            case .music: library.select(musicSection)
             default: break
             }
         }
@@ -142,9 +150,9 @@ struct LibraryWindow: View {
             PlaybackQueueView(library: library, session: session)
         } else if selection == .downloads {
             OfflineDownloadsView(library: library, session: session)
-        } else if selection == .music, let itemID = selectedTitleID {
-            AlbumDetailView(library: library, session: session, itemID: itemID)
-                .id(itemID)
+        } else if selection == .music, let page = musicDetails.last {
+            musicDetail(page)
+                .id(page.id)
                 .toolbar { backButton }
         } else if let itemID = selectedEpisodeID ?? selectedTitleID {
             LibraryDetailView(library: library, itemID: itemID, preferredSeason: $preferredSeason,
@@ -155,8 +163,23 @@ struct LibraryWindow: View {
                 .toolbar { backButton }
         } else {
             LibraryCatalogView(library: library, session: session, searchAll: selection == .search,
-                               showItem: showTitle, showSources: { selection = .sources },
-                               addMusicFolder: { chooseFolder(content: .music) })
+                               showItem: showCatalogItem, showSources: { selection = .sources },
+                               addMusicFolder: { chooseFolder(content: .music) },
+                               selectMusicSection: { section in
+                                   musicSection = section
+                                   library.select(section)
+                               }, showAlbum: { showMusicPage($0, kind: .album) })
+        }
+    }
+
+    @ViewBuilder
+    private func musicDetail(_ page: MusicPage) -> some View {
+        if page.kind == .artist {
+            ArtistDetailView(library: library, session: session, itemID: page.id,
+                             showAlbum: { showMusicPage($0, kind: .album) })
+        } else {
+            AlbumDetailView(library: library, session: session, itemID: page.id,
+                            openArtist: { showMusicPage($0, kind: .artist) })
         }
     }
 
@@ -325,7 +348,26 @@ struct LibraryWindow: View {
             preferredSeason = nil
         }
         selectedEpisodeID = nil
-        library.showDetails(itemID, music: selection == .music)
+        library.showDetails(itemID)
+    }
+
+    private func showCatalogItem(_ item: LibraryItem) {
+        switch item.kind {
+        case .album: showMusicPage(item.id, kind: .album)
+        case .artist: showMusicPage(item.id, kind: .artist)
+        case .track: library.playTracks(startingAt: item.id, session: session)
+        default: showTitle(item.id)
+        }
+    }
+
+    private func showMusicPage(_ id: Int64, kind: MediaLibrary.DetailKind) {
+        let page = MusicPage(id: id, kind: kind)
+        if let position = musicDetails.firstIndex(of: page) {
+            musicDetails.removeSubrange(musicDetails.index(after: position)..<musicDetails.endIndex)
+        } else {
+            musicDetails.append(page)
+        }
+        library.showDetails(page.id, kind: page.kind)
     }
 
     private func showEpisode(_ item: LibraryItem) {
@@ -334,7 +376,10 @@ struct LibraryWindow: View {
     }
 
     private func backFromDetails() {
-        if selectedEpisodeID != nil {
+        if selection == .music {
+            _ = musicDetails.popLast()
+            library.showDetails(musicDetails.last?.id, kind: musicDetails.last?.kind ?? .video)
+        } else if selectedEpisodeID != nil {
             selectedEpisodeID = nil
             library.showDetails(selectedTitleID)
         } else {
