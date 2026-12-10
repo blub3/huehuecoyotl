@@ -21,7 +21,7 @@ struct LibraryWindow: View {
     @State private var musicDetails: [MusicPage] = []
 
     private enum Destination: Hashable {
-        case home, movies, shows, music, search, sources, network, player, queue, downloads
+        case home, movies, shows, music, search, sources, network, player, queue, musicQueue, downloads
     }
 
     private struct MusicPage: Equatable {
@@ -49,6 +49,7 @@ struct LibraryWindow: View {
                     Label("Now Playing", systemImage: "play.circle").tag(Destination.player)
                 }
                 Label("Playback Queue", systemImage: "list.bullet").tag(Destination.queue)
+                Label("Music Queue", systemImage: "music.note.list").tag(Destination.musicQueue)
             }
             .listStyle(.sidebar)
             .navigationSplitViewColumnWidth(min: 140, ideal: 180)
@@ -58,7 +59,8 @@ struct LibraryWindow: View {
                     // Keep the renderer attached while another library destination is visible.
                     PlayerWindow(session: session, library: library, visible: showsPlayer,
                                  openFile: openFile, openURL: openURL,
-                                 showQueue: { selection = .queue }, close: {
+                                 showQueue: { selection = library.nowPlayingMusic == nil ? .queue : .musicQueue },
+                                 close: {
                         library.stopPlayback(session: session)
                         selection = lastLibraryDestination
                     })
@@ -76,7 +78,8 @@ struct LibraryWindow: View {
         .onChange(of: library.playerPresentation) { _ in selection = .player }
         .onChange(of: selection) { section in
             let destination = section ?? .home
-            guard destination != .player, destination != .queue, destination != lastLibraryDestination else { return }
+            guard destination != .player, destination != .queue, destination != .musicQueue,
+                  destination != lastLibraryDestination else { return }
             lastLibraryDestination = destination
             selectedTitleID = nil
             selectedEpisodeID = nil
@@ -148,6 +151,8 @@ struct LibraryWindow: View {
             }
         } else if selection == .queue {
             PlaybackQueueView(library: library, session: session)
+        } else if selection == .musicQueue {
+            MusicQueueView(library: library, session: session)
         } else if selection == .downloads {
             OfflineDownloadsView(library: library, session: session)
         } else if selection == .music, let page = musicDetails.last {

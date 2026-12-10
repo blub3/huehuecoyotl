@@ -27,6 +27,7 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 - Export every available episode of a season or show to a chosen folder on macOS.
 - Scan music folders on macOS, browse and search albums, and play tracks in album order.
 - Browse artists, releases, and tracks on macOS, and play the current track search or filter in order.
+- Add music to a persistent macOS queue, reorder or remove tracks, and resume the queue after relaunch.
 
 ## 3.1.0 – 2026-12-05 (Linux and Windows)
 

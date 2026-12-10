@@ -40,7 +40,7 @@ struct ArtistDetailView: View {
                             Label("Play Artist", systemImage: "play.fill")
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(library.isPreparingPlayback)
+                        .disabled(library.isPreparingMusicPlayback)
                     }
                 }
             }

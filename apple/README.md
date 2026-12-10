@@ -58,6 +58,12 @@ by type and find albums they appear on. **Music → Tracks** lists artist, album
 duration, audio format, and play count. Search, sort, or filter the track list,
 then select a track or use **Play Tracks** to play the current results in order.
 
+Control-click a track, album, or artist to **Play Next** or **Add to Queue**.
+Open **Music Queue** in the sidebar or from Now Playing to drag tracks into a
+new order, move them from the context menu, play from a specific track, or
+remove entries. The queue is saved across launches. Use **Resume Queue** to
+pick up playback.
+
 Choose **Save Offline** on a network movie or episode to keep it on this Mac.
 This works with folders from **Network Shares** and network volumes mounted in
 Finder. **Downloads** shows progress and offers pause, resume, retry, and removal

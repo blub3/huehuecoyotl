@@ -36,6 +36,7 @@
 		A0010000000000000000001C /* OfflineDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000023 /* OfflineDownloads.swift */; };
 		A0010000000000000000001D /* AlbumDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000024 /* AlbumDetailView.swift */; };
 		A0010000000000000000001E /* ArtistDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000025 /* ArtistDetailView.swift */; };
+		A0010000000000000000001F /* MusicQueueView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000026 /* MusicQueueView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -88,6 +89,7 @@
 		A00200000000000000000023 /* OfflineDownloads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineDownloads.swift; sourceTree = "<group>"; };
 		A00200000000000000000024 /* AlbumDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlbumDetailView.swift; sourceTree = "<group>"; };
 		A00200000000000000000025 /* ArtistDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtistDetailView.swift; sourceTree = "<group>"; };
+		A00200000000000000000026 /* MusicQueueView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicQueueView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -154,6 +156,7 @@
 				A00200000000000000000023 /* OfflineDownloads.swift */,
 				A00200000000000000000024 /* AlbumDetailView.swift */,
 				A00200000000000000000025 /* ArtistDetailView.swift */,
+				A00200000000000000000026 /* MusicQueueView.swift */,
 				A0020000000000000000000F /* AppleCore.h */,
 				A00200000000000000000016 /* LibraryArtwork.swift */,
 				A00200000000000000000017 /* LibraryDetailView.swift */,
@@ -286,6 +289,7 @@
 				A0010000000000000000001C /* OfflineDownloads.swift in Sources */,
 				A0010000000000000000001D /* AlbumDetailView.swift in Sources */,
 				A0010000000000000000001E /* ArtistDetailView.swift in Sources */,
+				A0010000000000000000001F /* MusicQueueView.swift in Sources */,
 				A0010000000000000000000C /* MKVView.m in Sources */,
 				A0010000000000000000000D /* MKVPlayer.swift in Sources */,
 				A0010000000000000000000E /* MacPlaybackSession.swift in Sources */,

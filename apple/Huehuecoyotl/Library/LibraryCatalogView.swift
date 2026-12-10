@@ -39,7 +39,7 @@ struct LibraryCatalogView: View {
                             } label: {
                                 Label("Play Tracks", systemImage: "play.fill")
                             }
-                            .disabled(library.items.isEmpty || library.isLoadingPage || library.isPreparingPlayback)
+                            .disabled(library.items.isEmpty || library.isLoadingPage || library.isPreparingMusicPlayback)
                         }
                         if library.collection.sorts.count > 1 {
                             Menu {
@@ -266,10 +266,14 @@ struct LibraryCatalogView: View {
         .contextMenu {
             if item.kind == .album {
                 Button("Play Album") { library.playMusic(itemID: item.id, session: session) }
-                    .disabled(library.isPreparingPlayback)
+                    .disabled(library.isPreparingMusicPlayback)
+                MusicEnqueueActions(library: library, session: session, itemID: item.id)
             } else if item.kind == .artist {
                 Button("Play Artist") { library.playMusic(itemID: item.id, session: session) }
-                    .disabled(item.albums == 0 || library.isPreparingPlayback)
+                    .disabled(item.albums == 0 || library.isPreparingMusicPlayback)
+                if item.albums > 0 {
+                    MusicEnqueueActions(library: library, session: session, itemID: item.id)
+                }
             } else if item.onDisk {
                 Button("Play") { library.play(itemID: item.id, session: session) }
                 if item.kind == .movie {
@@ -309,8 +313,11 @@ struct LibraryCatalogView: View {
         }
         .buttonStyle(.plain)
         .accessibilityHint("Play from this track")
-        .disabled(!item.onDisk || library.isLoadingPage || library.isPreparingPlayback)
+        .disabled(!item.onDisk || library.isLoadingPage || library.isPreparingMusicPlayback)
         .contextMenu {
+            if item.onDisk {
+                MusicEnqueueActions(library: library, session: session, itemID: item.id)
+            }
             if let albumID = item.parentId {
                 Button("Show Album") { showAlbum(albumID) }
             }

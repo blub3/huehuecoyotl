@@ -101,6 +101,7 @@ final class MediaLibrary: ObservableObject {
     @Published private(set) var detail: VideoDetail?
     @Published private(set) var album: MusicAlbum?
     @Published private(set) var artist: MusicArtist?
+    @Published private(set) var musicQueue: MusicQueue?
     @Published private(set) var detailError: String?
     @Published private(set) var episodes: [LibraryItem] = []
     @Published private(set) var episodeTotal = 0
@@ -192,8 +193,15 @@ final class MediaLibrary: ObservableObject {
     private struct MusicPlayback {
         let mediaID: UUID
         let ticket: MusicTicket
-        var next: MusicTicket?
         var ended = false
+    }
+
+    private struct MusicRequest {
+        let id: UInt64
+        let opensPlayer: Bool
+        let presentsPlayer: Bool
+        let automatic: Bool
+        var cancelled = false
     }
 
     private enum NetworkTarget {
@@ -217,7 +225,7 @@ final class MediaLibrary: ObservableObject {
     private var searchRequests: [UInt64: Collection] = [:]
     private var needsSearchRefresh = false
     @Published private var playbackRequest: PlaybackRequest?
-    @Published private var musicRequest: UInt64?
+    @Published private var musicRequest: MusicRequest?
     @Published private var musicPlayback: MusicPlayback?
     private var followingEpisodeRequest: UInt64?
     private var autoplayAfterLookup: UUID?
@@ -240,9 +248,18 @@ final class MediaLibrary: ObservableObject {
     let episodePageSize = 40
     var options: CatalogOptions { collectionOptions[collection] ?? CatalogOptions() }
 
-    var isPreparingPlayback: Bool { playbackRequest != nil || musicRequest != nil }
+    var isPreparingPlayback: Bool {
+        playbackRequest != nil || (musicRequest?.opensPlayer == true && musicRequest?.cancelled == false)
+    }
+    var isChangingMusicQueue: Bool { musicRequest != nil }
+    var isPreparingMusicPlayback: Bool { isPreparingPlayback || isChangingMusicQueue }
     var nowPlayingMusic: MusicTicket.Metadata? { musicPlayback?.ticket.entry }
-    var canPlayNextMusic: Bool { !isPreparingPlayback && musicPlayback?.next != nil }
+    var canPlayNextMusic: Bool {
+        !isPreparingMusicPlayback && musicPlayback != nil && musicQueue?.canStepForward == true
+    }
+    var canResumeMusicQueue: Bool {
+        !isChangingMusicQueue && (musicQueue?.count ?? 0) > 0 && (musicPlayback == nil || musicPlayback?.ended == true)
+    }
     var canPlayNext: Bool { !isPreparingPlayback && (!playbackQueue.isEmpty || followingEpisode != nil) }
 
     private static let queueKey = "VideoPlaybackQueue"
@@ -311,6 +328,7 @@ final class MediaLibrary: ObservableObject {
         if !searchText.isEmpty { refreshSearch() }
         refreshRecent()
         bridge.submit(LibraryRequest(type: .keyStatus, id: nextID()))
+        bridge.submit(LibraryRequest(type: .musicQueueState, id: nextID()))
 
         eventsTask = Task { [weak self, weak session] in
             let decoder = JSONDecoder()
@@ -911,37 +929,90 @@ final class MediaLibrary: ObservableObject {
 
     func playMusic(itemID: Int64, startingAt trackID: Int64? = nil, versionID: Int64? = nil,
                    session: MacPlaybackSession) {
-        guard let bridge else { return }
-        let id = beginMusicPlayback(session: session)
+        guard let bridge, let id = beginMusicRequest(session: session, opensPlayer: true, presentsPlayer: true)
+        else { return }
         bridge.submit(.init(type: .playMusic, id: id, itemId: itemID,
                             startTrackId: trackID, versionId: versionID))
     }
 
     func playTracks(startingAt trackID: Int64? = nil, session: MacPlaybackSession) {
-        guard collection == .track, !isLoadingPage, !items.isEmpty, let bridge else { return }
-        let id = beginMusicPlayback(session: session)
+        guard collection == .track, !isLoadingPage, !items.isEmpty, let bridge,
+              let id = beginMusicRequest(session: session, opensPlayer: true, presentsPlayer: true) else { return }
         bridge.submit(.init(type: .playTracks, id: id, startTrackId: trackID, sort: options.sort,
                             filter: options.queryFilter, text: options.terms))
     }
 
-    private func beginMusicPlayback(session: MacPlaybackSession) -> UInt64 {
-        cancelPendingPlayback()
-        if musicPlayback != nil {
-            leaveMusicPlayback()
-            session.close()
+    func enqueueMusic(itemID: Int64, next: Bool, versionID: Int64? = nil, session: MacPlaybackSession) {
+        guard let bridge, let musicQueue,
+              let id = beginMusicRequest(session: session, opensPlayer: musicQueue.count == 0) else { return }
+        bridge.submit(.init(type: .insertMusic, id: id, itemId: itemID, versionId: versionID, next: next))
+    }
+
+    private func containsMusicEntry(_ entry: MusicQueueEntry) -> Bool {
+        musicQueue?.entries.contains {
+            $0.index == entry.index && $0.trackId == entry.trackId && $0.fileId == entry.fileId
+        } == true
+    }
+
+    func moveMusic(_ entry: MusicQueueEntry, to position: Int, session: MacPlaybackSession) {
+        guard let bridge, let musicQueue, (0..<musicQueue.count).contains(position), entry.index != position,
+              containsMusicEntry(entry), let id = beginMusicRequest(session: session) else { return }
+        bridge.submit(.init(type: .moveMusic, id: id, from: entry.index, to: position))
+    }
+
+    func removeMusic(_ entry: MusicQueueEntry, session: MacPlaybackSession) {
+        guard let bridge, let musicQueue, containsMusicEntry(entry) else { return }
+        let removesPlaying = entry.index == musicQueue.position && musicPlayback != nil
+        guard let id = beginMusicRequest(session: session, opensPlayer: removesPlaying && musicQueue.count > 1)
+        else { return }
+        if removesPlaying && musicQueue.count == 1 { closeMusic(session: session) }
+        bridge.submit(.init(type: .removeMusic, id: id, position: entry.index))
+    }
+
+    func jumpToMusic(_ entry: MusicQueueEntry, session: MacPlaybackSession) {
+        guard let bridge, containsMusicEntry(entry),
+              let id = beginMusicRequest(session: session, opensPlayer: true) else { return }
+        bridge.submit(.init(type: .jumpMusic, id: id, position: entry.index))
+    }
+
+    func clearMusicQueue(session: MacPlaybackSession) {
+        guard let bridge, let musicQueue, musicQueue.count > 0,
+              let id = beginMusicRequest(session: session) else { return }
+        closeMusic(session: session)
+        bridge.submit(.init(type: .clearMusic, id: id))
+    }
+
+    func resumeMusicQueue(session: MacPlaybackSession) {
+        guard let bridge, canResumeMusicQueue else { return }
+        let afterEnd = musicPlayback?.ended == true
+        guard let id = beginMusicRequest(session: session, opensPlayer: true) else { return }
+        bridge.submit(.init(type: .resumeMusic, id: id, afterEnd: afterEnd))
+    }
+
+    private func beginMusicRequest(session: MacPlaybackSession, opensPlayer: Bool = false,
+                                   presentsPlayer: Bool = false, automatic: Bool = false) -> UInt64? {
+        guard bridge != nil, musicRequest == nil else { return nil }
+        if opensPlayer && !automatic {
+            cancelPendingPlayback()
+            closeMusic(session: session)
         }
         let id = nextID()
-        musicRequest = id
+        musicRequest = MusicRequest(id: id, opensPlayer: opensPlayer, presentsPlayer: presentsPlayer,
+                                    automatic: automatic)
         return id
     }
 
     func playNextMusic(session: MacPlaybackSession) {
-        guard canPlayNextMusic, let musicPlayback, musicPlayback.mediaID == session.mediaID,
-              let next = musicPlayback.next, let bridge else { return }
-        self.musicPlayback?.next = nil
-        if openMusic(next, startAt: 0, session: session) {
-            bridge.submit(.init(type: .advanceMusic, id: nil, ticket: next.ticket))
-        }
+        guard canPlayNextMusic, musicPlayback?.mediaID == session.mediaID, let bridge,
+              let id = beginMusicRequest(session: session, opensPlayer: true) else { return }
+        bridge.submit(.init(type: .stepMusic, id: id))
+    }
+
+    private func advanceMusicIfReady(session: MacPlaybackSession) {
+        guard let bridge, let musicPlayback, musicPlayback.ended, musicPlayback.mediaID == session.mediaID,
+              musicQueue?.hasFollowing == true, playbackRequest == nil,
+              let id = beginMusicRequest(session: session, opensPlayer: true, automatic: true) else { return }
+        bridge.submit(.init(type: .finishMusic, id: id, ticket: musicPlayback.ticket.ticket))
     }
 
     func play(_ item: RecentVideo, session: MacPlaybackSession, startOver: Bool = false) {
@@ -996,12 +1067,13 @@ final class MediaLibrary: ObservableObject {
     }
 
     private func advanceAfterPlayback(mediaID: UUID, session: MacPlaybackSession) {
-        guard session.mediaID == mediaID, !isPreparingPlayback else { return }
+        guard session.mediaID == mediaID else { return }
         if musicPlayback?.mediaID == mediaID {
             musicPlayback?.ended = true
-            playNextMusic(session: session)
+            advanceMusicIfReady(session: session)
             return
         }
+        guard !isPreparingPlayback else { return }
         if let entry = playbackQueue.first {
             playQueueEntry(entry, session: session, queued: true, presentsPlayer: false)
         } else if autoplayNextEpisode {
@@ -1055,7 +1127,7 @@ final class MediaLibrary: ObservableObject {
 
     private func cancelPendingPlayback() {
         playbackRequest = nil
-        musicRequest = nil
+        if musicRequest?.opensPlayer == true { musicRequest?.cancelled = true }
         autoplayAfterLookup = nil
     }
 
@@ -1068,8 +1140,13 @@ final class MediaLibrary: ObservableObject {
     }
 
     private func leaveMusicPlayback() {
-        if let next = musicPlayback?.next { release(next.ticket) }
         musicPlayback = nil
+    }
+
+    private func closeMusic(session: MacPlaybackSession) {
+        guard musicPlayback != nil else { return }
+        leaveMusicPlayback()
+        session.close()
     }
 
     private func openMusic(_ track: MusicTicket, startAt: UInt64, session: MacPlaybackSession) -> Bool {
@@ -1087,43 +1164,40 @@ final class MediaLibrary: ObservableObject {
     }
 
     private func receiveMusic(_ tickets: MusicTickets, session: MacPlaybackSession) {
+        // The native player opens the next track after the core commits the queue transition.
+        if let next = tickets.next { release(next.ticket) }
         switch tickets.action {
         case .play:
-            guard let id = tickets.requestId, id == musicRequest, let track = tickets.current else {
+            guard let request = musicRequest, request.id == tickets.requestId else {
                 if let current = tickets.current { release(current.ticket) }
-                if let next = tickets.next { release(next.ticket) }
                 return
             }
             musicRequest = nil
-            guard openMusic(track, startAt: tickets.startMs ?? 0, session: session) else {
-                if let next = tickets.next { release(next.ticket) }
+            guard let track = tickets.current else { return }
+            guard request.opensPlayer, !request.cancelled else {
+                release(track.ticket)
                 return
             }
-            musicPlayback?.next = tickets.next
-            didOpenPlayback()
+            if openMusic(track, startAt: tickets.startMs ?? 0, session: session) {
+                didOpenPlayback(presentsPlayer: request.presentsPlayer)
+            }
         case .next:
-            guard let current = tickets.currentTicket, musicPlayback?.ticket.ticket == current else {
-                if let next = tickets.next { release(next.ticket) }
-                return
-            }
-            if let previous = musicPlayback?.next, previous.ticket != tickets.next?.ticket {
-                release(previous.ticket)
-            }
-            musicPlayback?.next = tickets.next
-            if musicPlayback?.ended == true { playNextMusic(session: session) }
+            break
         case .stop:
-            if musicPlayback != nil { stopPlayback(session: session) }
+            guard let request = musicRequest, request.id == tickets.requestId else { return }
+            musicRequest = nil
+            closeMusic(session: session)
         }
     }
 
-    private func didOpenPlayback(itemID: Int64? = nil, request: PlaybackRequest? = nil) {
+    private func didOpenPlayback(itemID: Int64? = nil, request: PlaybackRequest? = nil, presentsPlayer: Bool = true) {
         followingEpisodeRequest = nil
         followingEpisode = nil
         autoplayAfterLookup = nil
         if let entryID = request?.queueEntryID {
             playbackQueue.removeAll { $0.id == entryID }
         }
-        if request?.presentsPlayer != false {
+        if presentsPlayer && request?.presentsPlayer != false {
             playerPresentation = UUID()
         }
         if let itemID, let bridge {
@@ -1199,6 +1273,13 @@ final class MediaLibrary: ObservableObject {
             detailRequest = nil
             self.artist = artist
             if needsDetailRefresh { refreshDetail() }
+        case .musicQueue:
+            guard let queue = event.musicQueue else { return }
+            musicQueue = queue
+            if let request = musicRequest, request.id == event.requestId, !queue.replacesPlayback {
+                musicRequest = nil
+                if !request.automatic { advanceMusicIfReady(session: session) }
+            }
         case .musicTickets:
             if let tickets = event.musicTickets { receiveMusic(tickets, session: session) }
         case .episodes:
@@ -1363,8 +1444,9 @@ final class MediaLibrary: ObservableObject {
             } else if pendingExport?.id == id {
                 pendingExport = nil
                 refreshDownloads()
-            } else if musicRequest == id {
+            } else if let request = musicRequest, request.id == id {
                 musicRequest = nil
+                if request.cancelled { return }
             } else if pageRequest == id {
                 pageRequest = nil
                 isLoadingPage = false

@@ -62,6 +62,9 @@ struct PlayerWindow: View {
                         Label("Next Track", systemImage: "forward.end.fill")
                     }
                     .disabled(!library.canPlayNextMusic)
+                    Button(action: showQueue) {
+                        Label("Music Queue", systemImage: "music.note.list")
+                    }
                 } else {
                     if library.canPlayNext {
                         Button {

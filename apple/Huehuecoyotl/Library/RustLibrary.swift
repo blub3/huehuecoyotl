@@ -126,6 +126,31 @@ struct MusicTrack: Decodable, Identifiable {
     let fileId: Int64
 }
 
+struct MusicQueue: Decodable {
+    let count: Int
+    let position: Int
+    let entries: [MusicQueueEntry]
+    let hasFollowing: Bool
+    let canStepForward: Bool
+    let replacesPlayback: Bool
+}
+
+struct MusicQueueEntry: Decodable {
+    enum CodingKeys: String, CodingKey {
+        case index, fileId, title, artists, album, durationMs, poster
+        case trackId = "id"
+    }
+
+    let index: Int
+    let trackId: Int64
+    let fileId: Int64
+    let title: String
+    let artists: String
+    let album: String
+    let durationMs: Int64
+    let poster: String
+}
+
 struct MusicTickets: Decodable {
     enum Action: String, Decodable {
         case play, next, stop
@@ -134,7 +159,6 @@ struct MusicTickets: Decodable {
     let action: Action
     let requestId: UInt64?
     let startMs: UInt64?
-    let currentTicket: UInt64?
     let current: MusicTicket?
     let next: MusicTicket?
 }
@@ -168,6 +192,7 @@ struct LibraryEvent: Decodable {
         case exportConflict = "export_conflict"
         case albumDetail = "album_detail"
         case artistDetail = "artist_detail"
+        case musicQueue = "music_queue"
         case musicTickets = "music_tickets"
         case offlineGroupState = "offline_group_state"
         case continueWatching = "continue_watching"
@@ -184,6 +209,7 @@ struct LibraryEvent: Decodable {
     let detail: VideoDetail?
     let album: MusicAlbum?
     let artist: MusicArtist?
+    let musicQueue: MusicQueue?
     let musicTickets: MusicTickets?
     let recent: [RecentVideo]?
     let downloads: [LibraryDownload]?
@@ -224,7 +250,15 @@ struct LibraryRequest: Encodable {
         case artistDetail = "artist_detail"
         case playMusic = "play_music"
         case playTracks = "play_tracks"
-        case advanceMusic = "advance_music"
+        case musicQueueState = "music_queue_state"
+        case insertMusic = "insert_music"
+        case moveMusic = "move_music"
+        case removeMusic = "remove_music"
+        case jumpMusic = "jump_music"
+        case clearMusic = "clear_music"
+        case resumeMusic = "resume_music"
+        case stepMusic = "step_music"
+        case finishMusic = "finish_music"
         case musicProgress = "music_progress"
         case setOfflineStorage = "set_offline_storage"
         case clearOfflineStorage = "clear_offline_storage"
@@ -269,6 +303,11 @@ struct LibraryRequest: Encodable {
     var itemId: Int64?
     var startTrackId: Int64?
     var versionId: Int64?
+    var next: Bool?
+    var from: Int?
+    var to: Int?
+    var position: Int?
+    var afterEnd: Bool?
     var fileId: Int64?
     var downloadId: Int64?
     var replacing: [String]?

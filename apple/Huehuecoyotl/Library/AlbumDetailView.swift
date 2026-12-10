@@ -51,7 +51,7 @@ struct AlbumDetailView: View {
                         Label("Play Album", systemImage: "play.fill")
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(!album.playable || library.isPreparingPlayback)
+                    .disabled(!album.playable || library.isPreparingMusicPlayback)
                 }
             }
             .padding(.vertical, 12)
@@ -68,8 +68,14 @@ struct AlbumDetailView: View {
                             trackRow(track, albumArtist: album.artist)
                         }
                         .buttonStyle(.plain)
-                        .disabled(!album.playable || track.fileId == 0 || library.isPreparingPlayback)
+                        .disabled(!album.playable || track.fileId == 0 || library.isPreparingMusicPlayback)
                         .accessibilityHint("Play from this track")
+                        .contextMenu {
+                            if album.playable && track.fileId != 0 {
+                                MusicEnqueueActions(library: library, session: session, itemID: track.id,
+                                                    versionID: album.versionId)
+                            }
+                        }
                     }
                 } header: {
                     Text(discs.count > 1 ? LocalizedStringKey("Disc \(disc)") : "Tracks")

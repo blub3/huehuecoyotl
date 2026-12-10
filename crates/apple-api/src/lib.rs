@@ -93,6 +93,15 @@ impl EventReceiver {
                 };
                 Message::ArtistDetail { request_id, artist }
             }
+            Event::QueueChanged { request_id, json } => {
+                let Ok(music_queue) = serde_json::from_str(&json) else {
+                    return;
+                };
+                Message::MusicQueue {
+                    request_id,
+                    music_queue,
+                }
+            }
             Event::MusicTickets { json } => {
                 let Ok(music_tickets) = serde_json::from_str(&json) else {
                     return;
@@ -311,6 +320,10 @@ enum Message {
     ArtistDetail {
         request_id: u64,
         artist: serde_json::Value,
+    },
+    MusicQueue {
+        request_id: u64,
+        music_queue: serde_json::Value,
     },
     MusicTickets {
         music_tickets: serde_json::Value,
@@ -718,6 +731,44 @@ enum Request {
     AdvanceMusic {
         ticket: u64,
     },
+    MusicQueueState {
+        id: u64,
+    },
+    InsertMusic {
+        id: u64,
+        item_id: i64,
+        next: bool,
+        #[serde(default)]
+        version_id: i64,
+    },
+    MoveMusic {
+        id: u64,
+        from: u32,
+        to: u32,
+    },
+    RemoveMusic {
+        id: u64,
+        position: u32,
+    },
+    JumpMusic {
+        id: u64,
+        position: u32,
+    },
+    ClearMusic {
+        id: u64,
+    },
+    ResumeMusic {
+        id: u64,
+        #[serde(default)]
+        after_end: bool,
+    },
+    StepMusic {
+        id: u64,
+    },
+    FinishMusic {
+        id: u64,
+        ticket: u64,
+    },
     MusicProgress {
         ticket: u64,
         position_ms: u64,
@@ -997,6 +1048,20 @@ impl Request {
                 core.queue_play_matching_tracks(id, sort.as_str(), &filter, text, start_track_id);
             }
             Self::AdvanceMusic { ticket } => core.queue_advanced(ticket),
+            Self::MusicQueueState { id } => core.queue_state(id),
+            Self::InsertMusic {
+                id,
+                item_id,
+                next,
+                version_id,
+            } => core.queue_insert(id, vec![item_id], next, version_id, "quality"),
+            Self::MoveMusic { id, from, to } => core.queue_move(id, from, to),
+            Self::RemoveMusic { id, position } => core.queue_remove(id, position),
+            Self::JumpMusic { id, position } => core.queue_jump(id, position),
+            Self::ClearMusic { id } => core.queue_clear(id),
+            Self::ResumeMusic { id, after_end } => core.queue_resume(id, after_end),
+            Self::StepMusic { id } => core.queue_step(id, 1, 0),
+            Self::FinishMusic { id, ticket } => core.queue_finish(id, ticket),
             Self::MusicProgress {
                 ticket,
                 position_ms,
@@ -1198,9 +1263,12 @@ pub unsafe extern "C" fn coyotl_apple_open(
             return Err("The library path or language is not valid UTF-8.".to_owned());
         };
         let events = Arc::clone(&receiver);
-        Core::open(Path::new(directory), language, move |event| {
-            events.post(event)
-        })
+        Core::open_with_music_preload(
+            Path::new(directory),
+            language,
+            move |event| events.post(event),
+            false,
+        )
         .map_err(|error| error.message)
     }));
     let message = match open {

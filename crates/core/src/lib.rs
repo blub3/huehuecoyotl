@@ -416,6 +416,7 @@ struct Inner {
     /// counted as played.
     queue_tx: Mutex<Option<tokio::sync::mpsc::UnboundedSender<(u64, playqueue::Op)>>>,
     music_ticket: AtomicU64,
+    music_preload: bool,
     counted: Mutex<HashSet<u64>>,
     /// Issue #12: TheAudioDB and Fanart.tv, when the user entered keys.
     extras: RwLock<extras::Extras>,
@@ -586,6 +587,16 @@ impl Core {
     /// Open the core. `language` is the UI language as a BCP-47 tag ("de-DE"); metadata is
     /// requested in it with an English fallback.
     pub fn open(data_dir: &Path, language: &str, sink: impl EventSink) -> CResult<Self> {
+        Self::open_with_music_preload(data_dir, language, sink, true)
+    }
+
+    /// Players that load each track individually can disable the gapless follower ticket.
+    pub fn open_with_music_preload(
+        data_dir: &Path,
+        language: &str,
+        sink: impl EventSink,
+        music_preload: bool,
+    ) -> CResult<Self> {
         init_logging(data_dir);
         let lib = Library::open(&data_dir.join("library.db"))?;
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -639,6 +650,7 @@ impl Core {
             export_replacements: Mutex::default(),
             queue_tx: Mutex::default(),
             music_ticket: AtomicU64::new(playqueue::FIRST_MUSIC_TICKET),
+            music_preload,
             counted: Mutex::default(),
             extras: RwLock::default(),
         });
