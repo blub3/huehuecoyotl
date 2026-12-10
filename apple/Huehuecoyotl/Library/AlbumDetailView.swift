@@ -1,0 +1,100 @@
+import SwiftUI
+
+struct AlbumDetailView: View {
+    @ObservedObject var library: MediaLibrary
+    @ObservedObject var session: MacPlaybackSession
+    let itemID: Int64
+
+    var body: some View {
+        Group {
+            if let album = library.album, album.id == itemID {
+                trackList(album)
+            } else if let error = library.detailError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.secondary)
+            } else {
+                ProgressView("Loading album…")
+            }
+        }
+        .frame(minWidth: 480, maxWidth: .infinity, minHeight: 320, maxHeight: .infinity)
+        .navigationTitle(library.album?.title ?? String(localized: "Album"))
+    }
+
+    private func trackList(_ album: MusicAlbum) -> some View {
+        let discs = Dictionary(grouping: album.tracks, by: \.disc)
+        return List {
+            HStack(alignment: .top, spacing: 18) {
+                LibraryArtwork(path: album.posterFull.isEmpty ? album.poster : album.posterFull,
+                               symbol: "music.note", width: 112, height: 112)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(album.title)
+                        .font(.largeTitle.bold())
+                        .accessibilityAddTraits(.isHeader)
+                    if !album.artist.isEmpty { Text(album.artist).font(.title3) }
+                    let facts = [album.year.map(String.init) ?? "", album.genre].filter { !$0.isEmpty }
+                    if !facts.isEmpty {
+                        Text(facts.joined(separator: " · ")).foregroundStyle(.secondary)
+                    }
+                    Button {
+                        play(album)
+                    } label: {
+                        Label("Play Album", systemImage: "play.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!album.playable || library.isPreparingPlayback)
+                }
+            }
+            .padding(.vertical, 12)
+
+            if album.tracks.isEmpty {
+                Text("No tracks available").foregroundStyle(.secondary)
+            }
+            ForEach(discs.keys.sorted(), id: \.self) { disc in
+                Section {
+                    ForEach(discs[disc] ?? []) { track in
+                        Button {
+                            play(album, from: track.id)
+                        } label: {
+                            trackRow(track, albumArtist: album.artist)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!album.playable || track.fileId == 0 || library.isPreparingPlayback)
+                        .accessibilityHint("Play from this track")
+                    }
+                } header: {
+                    Text(discs.count > 1 ? LocalizedStringKey("Disc \(disc)") : "Tracks")
+                }
+            }
+        }
+    }
+
+    private func trackRow(_ track: MusicTrack, albumArtist: String) -> some View {
+        HStack(spacing: 12) {
+            if track.number > 0 {
+                Text(track.number, format: .number)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 24, alignment: .trailing)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(track.title)
+                if !track.artists.isEmpty, track.artists != albumArtist {
+                    Text(track.artists).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            if track.durationMs > 0 {
+                let seconds = track.durationMs / 1_000
+                Text("\(seconds / 60):\(String(format: "%02lld", seconds % 60))")
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .contentShape(Rectangle())
+        .padding(.vertical, 4)
+    }
+
+    private func play(_ album: MusicAlbum, from trackID: Int64? = nil) {
+        library.playMusic(albumID: album.id, startingAt: trackID, versionID: album.versionId, session: session)
+    }
+}

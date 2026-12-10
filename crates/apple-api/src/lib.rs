@@ -44,12 +44,13 @@ impl EventReceiver {
                 request_id,
                 sources: libraries
                     .into_iter()
-                    .filter(|source| source.content == "video")
+                    .filter(|source| matches!(source.content.as_str(), "video" | "music"))
                     .map(|source| Source {
                         id: source.id,
                         name: source.name,
                         root: source.root,
                         kind: source.kind,
+                        content: source.content,
                         files: source.files,
                         scanning: source.scanning,
                         online: source.online,
@@ -72,6 +73,22 @@ impl EventReceiver {
                 request_id,
                 detail: Box::new(VideoDetail::from(*detail)),
             },
+            Event::MusicDetail {
+                request_id,
+                kind,
+                json,
+            } if kind == "album" => {
+                let Ok(album) = serde_json::from_str(&json) else {
+                    return;
+                };
+                Message::AlbumDetail { request_id, album }
+            }
+            Event::MusicTickets { json } => {
+                let Ok(music_tickets) = serde_json::from_str(&json) else {
+                    return;
+                };
+                Message::MusicTickets { music_tickets }
+            }
             Event::Episodes {
                 request_id,
                 total,
@@ -277,6 +294,13 @@ enum Message {
         request_id: u64,
         detail: Box<VideoDetail>,
     },
+    AlbumDetail {
+        request_id: u64,
+        album: serde_json::Value,
+    },
+    MusicTickets {
+        music_tickets: serde_json::Value,
+    },
     Episodes {
         request_id: u64,
         total: u32,
@@ -356,6 +380,7 @@ struct Source {
     name: String,
     root: String,
     kind: String,
+    content: String,
     files: i64,
     scanning: bool,
     online: bool,
@@ -400,6 +425,7 @@ struct Item {
     id: i64,
     kind: String,
     title: String,
+    subtitle: String,
     year: Option<i64>,
     season_no: Option<i64>,
     episode_no: Option<i64>,
@@ -421,6 +447,7 @@ impl From<Summary> for Item {
             id: item.id,
             kind: item.kind,
             title: item.title,
+            subtitle: item.subtitle,
             year: item.year,
             season_no: item.season_no,
             episode_no: item.episode_no,
@@ -603,6 +630,8 @@ enum Request {
     AddFolder {
         id: u64,
         path: String,
+        #[serde(default)]
+        content: FolderContent,
     },
     RemoveFolder {
         id: u64,
@@ -630,6 +659,26 @@ enum Request {
     Detail {
         id: u64,
         item_id: i64,
+    },
+    AlbumDetail {
+        id: u64,
+        item_id: i64,
+    },
+    PlayMusic {
+        id: u64,
+        item_id: i64,
+        #[serde(default)]
+        start_track_id: i64,
+        #[serde(default)]
+        version_id: i64,
+    },
+    AdvanceMusic {
+        ticket: u64,
+    },
+    MusicProgress {
+        ticket: u64,
+        position_ms: u64,
+        duration_ms: u64,
     },
     Episodes {
         id: u64,
@@ -798,6 +847,7 @@ enum ProgressState {
 enum BrowseKind {
     Movie,
     Show,
+    Album,
 }
 
 impl BrowseKind {
@@ -805,6 +855,24 @@ impl BrowseKind {
         match self {
             Self::Movie => "movie",
             Self::Show => "show",
+            Self::Album => "album",
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FolderContent {
+    #[default]
+    Video,
+    Music,
+}
+
+impl FolderContent {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Video => "video",
+            Self::Music => "music",
         }
     }
 }
@@ -851,7 +919,7 @@ impl Request {
     fn submit(self, core: &Core) {
         match self {
             Self::Sources { id } => core.libraries(id),
-            Self::AddFolder { id, path } => core.add_library(id, &path, "video"),
+            Self::AddFolder { id, path, content } => core.add_library(id, &path, content.as_str()),
             Self::RemoveFolder { id, source_id } => core.remove_library(id, source_id),
             Self::Rescan { source_id } => core.rescan(source_id),
             Self::Browse {
@@ -871,6 +939,30 @@ impl Request {
             ),
             Self::Search { id, kind, text } => core.search(id, &text, kind.as_str()),
             Self::Detail { id, item_id } => core.item_detail(id, item_id),
+            Self::AlbumDetail { id, item_id } => core.album_detail(id, item_id, 0, "quality"),
+            Self::PlayMusic {
+                id,
+                item_id,
+                start_track_id,
+                version_id,
+            } => {
+                core.queue_play(
+                    id,
+                    vec![item_id],
+                    start_track_id,
+                    false,
+                    version_id,
+                    "quality",
+                );
+            }
+            Self::AdvanceMusic { ticket } => core.queue_advanced(ticket),
+            Self::MusicProgress {
+                ticket,
+                position_ms,
+                duration_ms,
+            } => {
+                core.music_progress(ticket, position_ms, duration_ms);
+            }
             Self::Episodes {
                 id,
                 season_id,

@@ -21,35 +21,22 @@ struct PlayerWindow: View {
     }
 
     var body: some View {
-        Group {
-            if let mkv = session.mkv {
-                MKVPlayer(playback: mkv, openSubtitle: { openSubtitle() },
-                          changeSpeed: { session.changePlaybackSpeed($0) }).id(mkv.id)
-            } else {
-                switch session.native.state {
-                case .idle:
-                    if library.isPreparingPlayback {
-                        ProgressView("Opening media…")
-                    } else {
-                        welcome
+        VStack(spacing: 0) {
+            if let track = library.nowPlayingMusic {
+                HStack(spacing: 14) {
+                    LibraryArtwork(path: track.poster, symbol: "music.note", width: 64, height: 64)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(track.title).font(.title2.bold())
+                        let credit = [track.artists, track.album].filter { !$0.isEmpty }.joined(separator: " · ")
+                        if !credit.isEmpty { Text(credit).foregroundStyle(.secondary) }
                     }
-                case .loading, .ready:
-                    NativePlayback(player: session.native.player, ready: session.native.state.isReady,
-                                   speeds: PlaybackSpeed.choices(current: session.playbackSpeed,
-                                                                 in: session.native.state.isReady
-                                                                    ? session.playbackSpeedRange : PlaybackSpeed.range))
-                        .overlay {
-                            if case .loading = session.native.state {
-                                ProgressView("Opening media…")
-                                    .padding()
-                                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                case .failed(let source, let message):
-                    playbackError(title: source.title, message: message)
+                    Spacer(minLength: 0)
                 }
+                .padding()
+                Divider()
             }
+            playback
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 480, maxWidth: .infinity, minHeight: 320, maxHeight: .infinity)
         .navigationTitle(visible ? (session.source?.title ?? "Huehuecoyotl") : "")
@@ -68,15 +55,26 @@ struct PlayerWindow: View {
                         Label("Add Subtitle File…", systemImage: "captions.bubble")
                     }
                 }
-                if library.canPlayNext {
+                if library.nowPlayingMusic != nil {
                     Button {
-                        library.playNext(session: session)
+                        library.playNextMusic(session: session)
                     } label: {
-                        Label("Play Next", systemImage: "forward.end.fill")
+                        Label("Next Track", systemImage: "forward.end.fill")
                     }
-                }
-                Button(action: showQueue) {
-                    Label("Playback Queue", systemImage: "list.bullet")
+                    .disabled(!library.canPlayNextMusic)
+                } else {
+                    if library.canPlayNext {
+                        Button {
+                            library.playNext(session: session)
+                        } label: {
+                            Label("Play Next", systemImage: "forward.end.fill")
+                        }
+                    }
+                    Button {
+                        showQueue()
+                    } label: {
+                        Label("Playback Queue", systemImage: "list.bullet")
+                    }
                 }
                 Button(action: close) {
                     Label("Close Media", systemImage: "eject")
@@ -97,6 +95,38 @@ struct PlayerWindow: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(subtitleImportError ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private var playback: some View {
+        if let mkv = session.mkv {
+            MKVPlayer(playback: mkv, openSubtitle: { openSubtitle() },
+                      changeSpeed: { session.changePlaybackSpeed($0) }).id(mkv.id)
+        } else {
+            switch session.native.state {
+            case .idle:
+                if library.isPreparingPlayback {
+                    ProgressView("Opening media…")
+                } else {
+                    welcome
+                }
+            case .loading, .ready:
+                NativePlayback(player: session.native.player, ready: session.native.state.isReady,
+                               speeds: PlaybackSpeed.choices(current: session.playbackSpeed,
+                                                             in: session.native.state.isReady
+                                                                ? session.playbackSpeedRange : PlaybackSpeed.range))
+                    .overlay {
+                        if case .loading = session.native.state {
+                            ProgressView("Opening media…")
+                                .padding()
+                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                                .allowsHitTesting(false)
+                        }
+                    }
+            case .failed(let source, let message):
+                playbackError(title: source.title, message: message)
+            }
         }
     }
 

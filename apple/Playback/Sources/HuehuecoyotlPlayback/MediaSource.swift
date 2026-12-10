@@ -17,9 +17,9 @@ public struct MediaSource: Equatable, Sendable {
         self.catalogTitle = catalogTitle
     }
 
-    public init?(fileURL: URL) {
+    public init?(fileURL: URL, title: String? = nil) {
         guard fileURL.isFileURL, !fileURL.hasDirectoryPath else { return nil }
-        self.init(url: fileURL)
+        self.init(url: fileURL, catalogTitle: title?.isEmpty == false ? title : nil)
     }
 
     /// An internal stream issued by the library catalog.

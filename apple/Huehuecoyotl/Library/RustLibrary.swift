@@ -1,10 +1,15 @@
 import Foundation
 
 struct LibrarySource: Decodable, Identifiable {
+    enum Content: String, Codable {
+        case video, music
+    }
+
     let id: Int64
     let name: String
     let root: String
     let kind: String
+    let content: Content
     let files: Int
     let scanning: Bool
     let online: Bool
@@ -15,12 +20,13 @@ struct LibrarySource: Decodable, Identifiable {
 
 struct LibraryItem: Decodable, Identifiable {
     enum Kind: String, Decodable {
-        case movie, show, season, episode, video
+        case movie, show, season, episode, video, album
     }
 
     let id: Int64
     let kind: Kind
     let title: String
+    let subtitle: String
     let year: Int?
     let seasonNo: Int?
     let episodeNo: Int?
@@ -39,6 +45,7 @@ struct LibraryItem: Decodable, Identifiable {
         switch kind {
         case .show, .season: return onDisk && unwatched == 0
         case .movie, .episode, .video: return watched
+        case .album: return false
         }
     }
 
@@ -67,6 +74,56 @@ struct VideoDetail: Decodable {
     let nextUp: LibraryItem?
 }
 
+struct MusicAlbum: Decodable {
+    let id: Int64
+    let title: String
+    let artist: String
+    let year: Int?
+    let genre: String
+    let posterFull: String
+    let poster: String
+    let playable: Bool
+    let versionId: Int64
+    let tracks: [MusicTrack]
+}
+
+struct MusicTrack: Decodable, Identifiable {
+    let id: Int64
+    let disc: Int
+    let number: Int
+    let title: String
+    let artists: String
+    let durationMs: Int64
+    let fileId: Int64
+}
+
+struct MusicTickets: Decodable {
+    enum Action: String, Decodable {
+        case play, next, stop
+    }
+
+    let action: Action
+    let requestId: UInt64?
+    let startMs: UInt64?
+    let currentTicket: UInt64?
+    let current: MusicTicket?
+    let next: MusicTicket?
+}
+
+struct MusicTicket: Decodable {
+    struct Metadata: Decodable {
+        let title: String
+        let artists: String
+        let album: String
+        let poster: String
+    }
+
+    let ticket: UInt64
+    let url: String
+    let isNetwork: Bool
+    let entry: Metadata
+}
+
 struct RecentVideo: Decodable, Identifiable {
     let id: Int64
     let title: String
@@ -80,6 +137,8 @@ struct LibraryEvent: Decodable {
         case sources, page, detail, episodes, matching, playback, scan, changed, downloads, error
         case downloadsChanged = "downloads_changed"
         case exportConflict = "export_conflict"
+        case albumDetail = "album_detail"
+        case musicTickets = "music_tickets"
         case offlineGroupState = "offline_group_state"
         case continueWatching = "continue_watching"
         case watchStateChanged = "watch_state_changed"
@@ -93,6 +152,8 @@ struct LibraryEvent: Decodable {
     let sources: [LibrarySource]?
     let items: [LibraryItem]?
     let detail: VideoDetail?
+    let album: MusicAlbum?
+    let musicTickets: MusicTickets?
     let recent: [RecentVideo]?
     let downloads: [LibraryDownload]?
     let usedBytes: UInt64?
@@ -128,6 +189,10 @@ struct LibraryRequest: Encodable {
         case sources, browse, search, detail, episodes, play, rescan, progress, downloads
         case saveOffline = "save_offline"
         case exportItem = "export_item"
+        case albumDetail = "album_detail"
+        case playMusic = "play_music"
+        case advanceMusic = "advance_music"
+        case musicProgress = "music_progress"
         case setOfflineStorage = "set_offline_storage"
         case clearOfflineStorage = "clear_offline_storage"
         case offlineGroupState = "offline_group_state"
@@ -166,8 +231,11 @@ struct LibraryRequest: Encodable {
     let type: Kind
     let id: UInt64?
     var path: String?
+    var content: LibrarySource.Content?
     var sourceId: Int64?
     var itemId: Int64?
+    var startTrackId: Int64?
+    var versionId: Int64?
     var fileId: Int64?
     var downloadId: Int64?
     var replacing: [String]?

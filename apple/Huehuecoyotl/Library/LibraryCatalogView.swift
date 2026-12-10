@@ -6,6 +6,7 @@ struct LibraryCatalogView: View {
     let searchAll: Bool
     let showItem: (Int64) -> Void
     let showSources: () -> Void
+    let addMusicFolder: () -> Void
 
     var body: some View {
         Group {
@@ -16,10 +17,16 @@ struct LibraryCatalogView: View {
                                 placement: .toolbar, prompt: "Search movies and shows")
             } else {
                 collection
-                    .navigationTitle(library.collection == .movie ? "Movies" : "Shows")
+                    .navigationTitle(library.collection.title)
                     .searchable(text: option(\.text), placement: .toolbar,
-                                prompt: library.collection == .movie ? "Search movies" : "Search shows")
+                                prompt: Text(library.collection.searchPrompt))
                     .toolbar {
+                        if library.collection == .album {
+                            Button(action: addMusicFolder) {
+                                Label("Add Music Folder…", systemImage: "folder.badge.plus")
+                            }
+                            .disabled(library.isChangingSource)
+                        }
                         Menu {
                             Picker("Sort", selection: option(\.sort)) {
                                 ForEach(CatalogSort.allCases, id: \.self) { sort in
@@ -31,16 +38,18 @@ struct LibraryCatalogView: View {
                         }
                         .help("Sort library")
 
-                        Menu {
-                            Picker("Filter", selection: option(\.filter)) {
-                                ForEach(CatalogFilter.allCases, id: \.self) { filter in
-                                    Text(filter.label).tag(filter)
+                        if library.collection != .album {
+                            Menu {
+                                Picker("Filter", selection: option(\.filter)) {
+                                    ForEach(CatalogFilter.allCases, id: \.self) { filter in
+                                        Text(filter.label).tag(filter)
+                                    }
                                 }
+                            } label: {
+                                Label(library.options.filter.label, systemImage: "line.3.horizontal.decrease.circle")
                             }
-                        } label: {
-                            Label(library.options.filter.label, systemImage: "line.3.horizontal.decrease.circle")
+                            .help("Filter library")
                         }
-                        .help("Filter library")
                     }
             }
         }
@@ -98,13 +107,23 @@ struct LibraryCatalogView: View {
             switch options.filter {
             case .unwatched: title = "No unwatched titles"
             case .saved: title = "No titles saved offline"
-            case .all: title = library.collection == .movie ? "No movies found" : "No shows found"
+            case .all:
+                switch library.collection {
+                case .movie: title = "No movies found"
+                case .show: title = "No shows found"
+                case .album: title = "No albums found"
+                }
             }
         }
         return VStack(spacing: 12) {
             Text(title).font(.title2)
             if options.terms.isEmpty, options.filter == .all {
-                Button("Show Sources", action: showSources)
+                if library.collection == .album {
+                    Button("Add Music Folder…", action: addMusicFolder)
+                        .disabled(library.isChangingSource)
+                } else {
+                    Button("Show Sources", action: showSources)
+                }
             } else {
                 Button("Show All") { library.setOptions(CatalogOptions(sort: options.sort)) }
             }
@@ -142,9 +161,14 @@ struct LibraryCatalogView: View {
             showItem(item.id)
         } label: {
             HStack(spacing: 12) {
-                LibraryArtwork(path: item.poster, symbol: item.kind == .show ? "tv" : "film", width: 42, height: 63)
+                let isAlbum = item.kind == .album
+                let symbol = isAlbum ? "music.note" : (item.kind == .show ? "tv" : "film")
+                LibraryArtwork(path: item.poster, symbol: symbol, width: isAlbum ? 54 : 42, height: isAlbum ? 54 : 63)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(item.title).font(.headline)
+                    if !item.subtitle.isEmpty {
+                        Text(item.subtitle).foregroundStyle(.secondary)
+                    }
                     if let year = item.year {
                         Text(verbatim: String(year)).foregroundStyle(.secondary)
                     }
@@ -169,7 +193,10 @@ struct LibraryCatalogView: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            if item.onDisk {
+            if item.kind == .album {
+                Button("Play Album") { library.playMusic(albumID: item.id, session: session) }
+                    .disabled(library.isPreparingPlayback)
+            } else if item.onDisk {
                 Button("Play") { library.play(itemID: item.id, session: session) }
                 if item.kind == .movie {
                     Button("Play Next") { library.enqueue(PlaybackQueueEntry(item), next: true) }

@@ -17,7 +17,9 @@ final class MacPlaybackSession: ObservableObject {
     private var access: SecurityScopedGrant?
     private var tracking: Tracking?
     private var playbackTracks = PlaybackTracks()
-    private var preferredSpeed = PlaybackSpeed.normal
+    private var videoSpeed = PlaybackSpeed.normal
+    private var musicSpeed = PlaybackSpeed.normal
+    private var isCatalogMusic = false
     private(set) var mediaID = UUID()
     var onPlaybackEnded: ((UUID) -> Void)?
     private var didFinishPlayback = false
@@ -25,7 +27,24 @@ final class MacPlaybackSession: ObservableObject {
     struct Tracking {
         let ticket: UInt64
         let library: RustLibrary
+        var music = false
     }
+
+    private var preferredSpeed: Double {
+        get { isCatalogMusic ? musicSpeed : videoSpeed }
+        set {
+            if isCatalogMusic {
+                musicSpeed = newValue
+            } else {
+                videoSpeed = newValue
+            }
+        }
+    }
+
+    // Keep common local formats on AVFoundation. Use libmpv for the other scanner formats.
+    private static let nativeAudioExtensions: Set<String> = [
+        "aac", "aif", "aifc", "aiff", "caf", "flac", "m4a", "mp3", "wav"
+    ]
 
     private final class StreamLease {
         let tracking: Tracking
@@ -101,10 +120,13 @@ final class MacPlaybackSession: ObservableObject {
               recordProgress: Bool = true) {
         close()
         self.tracking = recordProgress ? tracking : nil
+        isCatalogMusic = tracking?.music == true
         self.access = access
         playbackTracks = tracks
+        let ext = source.url.pathExtension.lowercased()
+        let needsAudioDecoder = tracking?.music == true && !Self.nativeAudioExtensions.contains(ext)
         if source.url.scheme == "coyotl" || (source.url.isFileURL &&
-            (source.url.pathExtension.lowercased() == "mkv" || tracks.needsLibmpv)) {
+            (ext == "mkv" || tracks.needsLibmpv || needsAudioDecoder)) {
             let lifetime = recordProgress ? nil : tracking.map(StreamLease.init)
             openWithLibmpv(source, startAt: startAt, lifetime: lifetime)
         } else {
@@ -134,6 +156,7 @@ final class MacPlaybackSession: ObservableObject {
         access = nil
         mediaID = UUID()
         didFinishPlayback = false
+        isCatalogMusic = false
     }
 
     func changePlaybackSpeed(_ speed: Double) {
@@ -245,7 +268,8 @@ final class MacPlaybackSession: ObservableObject {
         guard duration < Double(Int64.max) else { return }
         let position = min(progress.position * 1_000, duration)
         tracking.library.submit(LibraryRequest(
-            type: .progress, id: nil, ticket: tracking.ticket, positionMs: UInt64(position),
+            type: tracking.music ? .musicProgress : .progress, id: nil,
+            ticket: tracking.ticket, positionMs: UInt64(position),
             durationMs: UInt64(duration),
             state: progress.ended ? .ended : (progress.paused ? .paused : .playing)
         ))

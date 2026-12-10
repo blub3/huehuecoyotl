@@ -34,6 +34,7 @@
 		A0010000000000000000001A /* PlaybackQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000021 /* PlaybackQueue.swift */; };
 		A0010000000000000000001B /* LibraryCatalogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000022 /* LibraryCatalogView.swift */; };
 		A0010000000000000000001C /* OfflineDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000023 /* OfflineDownloads.swift */; };
+		A0010000000000000000001D /* AlbumDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000024 /* AlbumDetailView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -84,6 +85,7 @@
 		A00200000000000000000021 /* PlaybackQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackQueue.swift; sourceTree = "<group>"; };
 		A00200000000000000000022 /* LibraryCatalogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryCatalogView.swift; sourceTree = "<group>"; };
 		A00200000000000000000023 /* OfflineDownloads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineDownloads.swift; sourceTree = "<group>"; };
+		A00200000000000000000024 /* AlbumDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlbumDetailView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -148,6 +150,7 @@
 				A0020000000000000000000E /* LibraryWindow.swift */,
 				A00200000000000000000022 /* LibraryCatalogView.swift */,
 				A00200000000000000000023 /* OfflineDownloads.swift */,
+				A00200000000000000000024 /* AlbumDetailView.swift */,
 				A0020000000000000000000F /* AppleCore.h */,
 				A00200000000000000000016 /* LibraryArtwork.swift */,
 				A00200000000000000000017 /* LibraryDetailView.swift */,
@@ -278,6 +281,7 @@
 				A0010000000000000000000B /* LibraryWindow.swift in Sources */,
 				A0010000000000000000001B /* LibraryCatalogView.swift in Sources */,
 				A0010000000000000000001C /* OfflineDownloads.swift in Sources */,
+				A0010000000000000000001D /* AlbumDetailView.swift in Sources */,
 				A0010000000000000000000C /* MKVView.m in Sources */,
 				A0010000000000000000000D /* MKVPlayer.swift in Sources */,
 				A0010000000000000000000E /* MacPlaybackSession.swift in Sources */,

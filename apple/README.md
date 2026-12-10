@@ -45,6 +45,14 @@ Each word can be a prefix. In a collection, combine search with **All**,
 **Year**. A show is unwatched while it has a regular episode in the catalog
 that you have yet to watch.
 
+Open **Music** and choose **Add Music Folder…** to scan a folder on this Mac or
+a Finder-mounted share. Browse, search, or sort albums, then open an album to
+see its artwork and tracks by disc. **Play Album** starts at the beginning.
+Select a track to start there, and playback continues in album order. Use
+**Next Track** in Now Playing to skip ahead. Common local audio formats use
+AVFoundation, and the shared libmpv engine handles other formats and direct
+network streams.
+
 Choose **Save Offline** on a network movie or episode to keep it on this Mac.
 This works with folders from **Network Shares** and network volumes mounted in
 Finder. **Downloads** shows progress and offers pause, resume, retry, and removal

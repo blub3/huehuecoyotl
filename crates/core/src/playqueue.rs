@@ -407,11 +407,11 @@ async fn run(inner: &Arc<Inner>, st: &mut QueueState, op: Op, request_id: u64) -
                 inner.lib.write(|c| queue::save_position(c, 0)).await?;
             }
             let next = following_json(inner, st).await;
-            json!({ "action": "play", "startMs": start_ms, "current": current, "next": next })
+            json!({ "action": "play", "requestId": request_id, "startMs": start_ms, "current": current, "next": next })
         }
         Then::Following if st.current != 0 => {
             let next = following_json(inner, st).await;
-            json!({ "action": "next", "next": next })
+            json!({ "action": "next", "currentTicket": st.current, "next": next })
         }
         Then::Stop => {
             st.current = 0;

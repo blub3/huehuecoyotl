@@ -21,8 +21,24 @@ struct CatalogOptions: Equatable {
 
 @MainActor
 final class MediaLibrary: ObservableObject {
-    enum Collection: String, CaseIterable {
-        case movie, show
+    enum Collection: String {
+        case movie, show, album
+
+        var title: LocalizedStringKey {
+            switch self {
+            case .movie: return "Movies"
+            case .show: return "Shows"
+            case .album: return "Music"
+            }
+        }
+
+        var searchPrompt: LocalizedStringKey {
+            switch self {
+            case .movie: return "Search movies"
+            case .show: return "Search shows"
+            case .album: return "Search albums"
+            }
+        }
     }
 
     @Published private(set) var sources: [LibrarySource] = []
@@ -39,6 +55,7 @@ final class MediaLibrary: ObservableObject {
     @Published private(set) var items: [LibraryItem] = []
     @Published private(set) var recent: [RecentVideo] = []
     @Published private(set) var detail: VideoDetail?
+    @Published private(set) var album: MusicAlbum?
     @Published private(set) var detailError: String?
     @Published private(set) var episodes: [LibraryItem] = []
     @Published private(set) var episodeTotal = 0
@@ -127,6 +144,13 @@ final class MediaLibrary: ObservableObject {
         var presentsPlayer = true
     }
 
+    private struct MusicPlayback {
+        let mediaID: UUID
+        let ticket: MusicTicket
+        var next: MusicTicket?
+        var ended = false
+    }
+
     private enum NetworkTarget {
         case temporary(NetworkSpec, password: String)
         case saved(Int64)
@@ -148,10 +172,13 @@ final class MediaLibrary: ObservableObject {
     private var searchRequests: [UInt64: Collection] = [:]
     private var needsSearchRefresh = false
     @Published private var playbackRequest: PlaybackRequest?
+    @Published private var musicRequest: UInt64?
+    @Published private var musicPlayback: MusicPlayback?
     private var followingEpisodeRequest: UInt64?
     private var autoplayAfterLookup: UUID?
     private var recentRequest: UInt64?
     private var detailID: Int64?
+    private var detailIsAlbum = false
     private var detailRequest: UInt64?
     private var needsDetailRefresh = false
     private var seasonID: Int64?
@@ -168,7 +195,9 @@ final class MediaLibrary: ObservableObject {
     let episodePageSize = 40
     var options: CatalogOptions { collectionOptions[collection] ?? CatalogOptions() }
 
-    var isPreparingPlayback: Bool { playbackRequest != nil }
+    var isPreparingPlayback: Bool { playbackRequest != nil || musicRequest != nil }
+    var nowPlayingMusic: MusicTicket.Metadata? { musicPlayback?.ticket.entry }
+    var canPlayNextMusic: Bool { !isPreparingPlayback && musicPlayback?.next != nil }
     var canPlayNext: Bool { !isPreparingPlayback && (!playbackQueue.isEmpty || followingEpisode != nil) }
 
     private static let queueKey = "VideoPlaybackQueue"
@@ -566,7 +595,7 @@ final class MediaLibrary: ObservableObject {
         }
         isSearching = true
         searchRequests.removeAll()
-        for collection in Collection.allCases {
+        for collection in [Collection.movie, .show] {
             let id = nextID()
             searchRequests[id] = collection
             bridge.submit(.init(type: .search, id: id, kind: collection.rawValue, text: terms))
@@ -582,12 +611,14 @@ final class MediaLibrary: ObservableObject {
         }
     }
 
-    func showDetails(_ itemID: Int64?) {
-        guard detailID != itemID else { return }
+    func showDetails(_ itemID: Int64?, music: Bool = false) {
+        guard detailID != itemID || detailIsAlbum != music else { return }
         detailID = itemID
+        detailIsAlbum = music
         detailRequest = nil
         needsDetailRefresh = false
         detail = nil
+        album = nil
         detailError = nil
         selectSeason(nil)
         refreshOfflineGroups()
@@ -677,7 +708,7 @@ final class MediaLibrary: ObservableObject {
         submitMatch(LibraryRequest(type: .matchAgain, id: nextID(), itemId: itemID))
     }
 
-    func addFolder(_ url: URL, replacingRoot: String? = nil) {
+    func addFolder(_ url: URL, content: LibrarySource.Content = .video, replacingRoot: String? = nil) {
         guard let bridge, sourceChange == nil else { return }
         let root = url.standardizedFileURL.path
         guard root != "/", !root.contains("\\") else {
@@ -686,6 +717,10 @@ final class MediaLibrary: ObservableObject {
         }
         guard replacingRoot == nil || replacingRoot == root else {
             errorMessage = String(localized: "Select the original folder to restore access.")
+            return
+        }
+        if let source = sources.first(where: { $0.isLocal && $0.root == root }), source.content != content {
+            errorMessage = String(localized: "This folder is already in the library with a different media type.")
             return
         }
         do {
@@ -697,7 +732,7 @@ final class MediaLibrary: ObservableObject {
             bookmarks[root] = bookmark
             grants[root] = grant
             saveBookmarks()
-            bridge.submit(LibraryRequest(type: .addFolder, id: id, path: root))
+            bridge.submit(LibraryRequest(type: .addFolder, id: id, path: root, content: content))
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -793,7 +828,7 @@ final class MediaLibrary: ObservableObject {
     func playNetwork(_ entry: NetworkEntry, session: MacPlaybackSession) {
         guard let bridge, let request = networkCommand(.openNetwork, path: entry.path),
               let id = request.id else { return }
-        autoplayAfterLookup = nil
+        cancelPendingPlayback()
         session.checkpoint()
         networkError = nil
         playbackRequest = PlaybackRequest(id: id, source: nil, access: nil, startOver: false,
@@ -826,6 +861,29 @@ final class MediaLibrary: ObservableObject {
 
     func play(itemID: Int64, session: MacPlaybackSession, startOver: Bool = false) {
         play(itemID: itemID, access: nil, session: session, startOver: startOver)
+    }
+
+    func playMusic(albumID: Int64, startingAt trackID: Int64? = nil, versionID: Int64? = nil,
+                   session: MacPlaybackSession) {
+        guard let bridge else { return }
+        cancelPendingPlayback()
+        if musicPlayback != nil {
+            leaveMusicPlayback()
+            session.close()
+        }
+        let id = nextID()
+        musicRequest = id
+        bridge.submit(.init(type: .playMusic, id: id, itemId: albumID,
+                            startTrackId: trackID, versionId: versionID))
+    }
+
+    func playNextMusic(session: MacPlaybackSession) {
+        guard canPlayNextMusic, let musicPlayback, musicPlayback.mediaID == session.mediaID,
+              let next = musicPlayback.next, let bridge else { return }
+        self.musicPlayback?.next = nil
+        if openMusic(next, startAt: 0, session: session) {
+            bridge.submit(.init(type: .advanceMusic, id: nil, ticket: next.ticket))
+        }
     }
 
     func play(_ item: RecentVideo, session: MacPlaybackSession, startOver: Bool = false) {
@@ -881,6 +939,11 @@ final class MediaLibrary: ObservableObject {
 
     private func advanceAfterPlayback(mediaID: UUID, session: MacPlaybackSession) {
         guard session.mediaID == mediaID, !isPreparingPlayback else { return }
+        if musicPlayback?.mediaID == mediaID {
+            musicPlayback?.ended = true
+            playNextMusic(session: session)
+            return
+        }
         if let entry = playbackQueue.first {
             playQueueEntry(entry, session: session, queued: true, presentsPlayer: false)
         } else if autoplayNextEpisode {
@@ -895,7 +958,7 @@ final class MediaLibrary: ObservableObject {
     private func play(itemID: Int64, access: SecurityScopedGrant?, session: MacPlaybackSession, startOver: Bool,
                       fileID: Int64? = nil, queueEntryID: UUID? = nil, presentsPlayer: Bool = true) {
         guard let bridge else { return }
-        autoplayAfterLookup = nil
+        cancelPendingPlayback()
         session.checkpoint()
         let id = nextID()
         playbackRequest = PlaybackRequest(id: id, source: nil, access: access, startOver: startOver,
@@ -908,12 +971,14 @@ final class MediaLibrary: ObservableObject {
         let ext = source.url.pathExtension.lowercased()
         let type = UTType(filenameExtension: ext)
         guard source.url.isFileURL, ext == "mkv" || type?.conforms(to: .movie) == true else {
+            leaveMusicPlayback()
             session.open(source)
             didOpenPlayback()
             return
         }
         start(session: session)
         guard let bridge else {
+            leaveMusicPlayback()
             session.open(source)
             didOpenPlayback()
             return
@@ -932,14 +997,65 @@ final class MediaLibrary: ObservableObject {
 
     private func cancelPendingPlayback() {
         playbackRequest = nil
+        musicRequest = nil
         autoplayAfterLookup = nil
     }
 
     func stopPlayback(session: MacPlaybackSession) {
         cancelPendingPlayback()
+        leaveMusicPlayback()
         followingEpisodeRequest = nil
         followingEpisode = nil
         session.close()
+    }
+
+    private func leaveMusicPlayback() {
+        if let next = musicPlayback?.next { release(next.ticket) }
+        musicPlayback = nil
+    }
+
+    private func openMusic(_ track: MusicTicket, startAt: UInt64, session: MacPlaybackSession) -> Bool {
+        let source = track.isNetwork
+            ? MediaSource(catalogStream: track.url, title: track.entry.title)
+            : MediaSource(fileURL: URL(fileURLWithPath: track.url), title: track.entry.title)
+        guard let source, let bridge else {
+            release(track.ticket)
+            errorMessage = String(localized: "The library did not return a playable track.")
+            return false
+        }
+        session.open(source, startAt: startAt, tracking: .init(ticket: track.ticket, library: bridge, music: true))
+        musicPlayback = MusicPlayback(mediaID: session.mediaID, ticket: track)
+        return true
+    }
+
+    private func receiveMusic(_ tickets: MusicTickets, session: MacPlaybackSession) {
+        switch tickets.action {
+        case .play:
+            guard let id = tickets.requestId, id == musicRequest, let track = tickets.current else {
+                if let current = tickets.current { release(current.ticket) }
+                if let next = tickets.next { release(next.ticket) }
+                return
+            }
+            musicRequest = nil
+            guard openMusic(track, startAt: tickets.startMs ?? 0, session: session) else {
+                if let next = tickets.next { release(next.ticket) }
+                return
+            }
+            musicPlayback?.next = tickets.next
+            didOpenPlayback()
+        case .next:
+            guard let current = tickets.currentTicket, musicPlayback?.ticket.ticket == current else {
+                if let next = tickets.next { release(next.ticket) }
+                return
+            }
+            if let previous = musicPlayback?.next, previous.ticket != tickets.next?.ticket {
+                release(previous.ticket)
+            }
+            musicPlayback?.next = tickets.next
+            if musicPlayback?.ended == true { playNextMusic(session: session) }
+        case .stop:
+            if musicPlayback != nil { stopPlayback(session: session) }
+        }
     }
 
     private func didOpenPlayback(itemID: Int64? = nil, request: PlaybackRequest? = nil) {
@@ -1015,6 +1131,13 @@ final class MediaLibrary: ObservableObject {
             self.detail = detail
             refreshOfflineGroups()
             if needsDetailRefresh { refreshDetail() }
+        case .albumDetail:
+            guard event.requestId == detailRequest, let album = event.album else { return }
+            detailRequest = nil
+            self.album = album
+            if needsDetailRefresh { refreshDetail() }
+        case .musicTickets:
+            if let tickets = event.musicTickets { receiveMusic(tickets, session: session) }
         case .episodes:
             guard let id = event.requestId, id == episodeRequest, let items = event.items,
                   let total = event.total, let offset = event.offset else { return }
@@ -1061,6 +1184,7 @@ final class MediaLibrary: ObservableObject {
                                         preferences: event.trackPreferences ?? TrackPreferences())
             if let stream = event.streamUrl, let bridge,
                let source = MediaSource(catalogStream: stream, title: event.title ?? "") {
+                leaveMusicPlayback()
                 session.open(source, startAt: request.startOver ? 0 : (event.resumeMs ?? 0),
                              tracking: .init(ticket: ticket, library: bridge), tracks: tracks,
                              recordProgress: event.tracked == true)
@@ -1079,6 +1203,7 @@ final class MediaLibrary: ObservableObject {
                 release(ticket)
                 return
             }
+            leaveMusicPlayback()
             session.open(source, startAt: request.startOver ? 0 : (event.resumeMs ?? 0),
                          tracking: .init(ticket: ticket, library: bridge), access: request.access, tracks: tracks)
             didOpenPlayback(itemID: event.itemId, request: request)
@@ -1175,6 +1300,8 @@ final class MediaLibrary: ObservableObject {
             } else if pendingExport?.id == id {
                 pendingExport = nil
                 refreshDownloads()
+            } else if musicRequest == id {
+                musicRequest = nil
             } else if pageRequest == id {
                 pageRequest = nil
                 isLoadingPage = false
@@ -1197,6 +1324,7 @@ final class MediaLibrary: ObservableObject {
             } else if let request = playbackRequest, request.id == id {
                 playbackRequest = nil
                 if let source = request.source {
+                    leaveMusicPlayback()
                     session.open(source, access: request.access)
                     didOpenPlayback(request: request)
                     return
@@ -1296,7 +1424,7 @@ final class MediaLibrary: ObservableObject {
         detailRequest = id
         detailError = nil
         needsDetailRefresh = false
-        bridge.submit(LibraryRequest(type: .detail, id: id, itemId: detailID))
+        bridge.submit(LibraryRequest(type: detailIsAlbum ? .albumDetail : .detail, id: id, itemId: detailID))
     }
 
     private func finishSourceChange(_ change: SourceChange, succeeded: Bool) {

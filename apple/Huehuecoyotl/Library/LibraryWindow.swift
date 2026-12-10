@@ -11,6 +11,7 @@ struct LibraryWindow: View {
     @State private var selection: Destination? = .home
     @State private var lastLibraryDestination: Destination = .home
     @State private var showsFolderPicker = false
+    @State private var folderContent: LibrarySource.Content = .video
     @State private var replacingRoot: String?
     @State private var pendingRemoval: LibrarySource?
     @State private var selectedTitleID: Int64?
@@ -18,7 +19,7 @@ struct LibraryWindow: View {
     @State private var preferredSeason: Int64?
 
     private enum Destination: Hashable {
-        case home, movies, shows, search, sources, network, player, queue, downloads
+        case home, movies, shows, music, search, sources, network, player, queue, downloads
     }
 
     private var showsPlayer: Bool {
@@ -32,6 +33,7 @@ struct LibraryWindow: View {
                 Label("Home", systemImage: "house").tag(Destination.home)
                 Label("Movies", systemImage: "film").tag(Destination.movies)
                 Label("Shows", systemImage: "tv").tag(Destination.shows)
+                Label("Music", systemImage: "music.note").tag(Destination.music)
                 Label("Search", systemImage: "magnifyingglass").tag(Destination.search)
                 Label("Downloads", systemImage: "arrow.down.circle").tag(Destination.downloads)
                 Label("Sources", systemImage: "folder").tag(Destination.sources)
@@ -76,8 +78,18 @@ struct LibraryWindow: View {
             switch section {
             case .movies: library.select(.movie)
             case .shows: library.select(.show)
+            case .music: library.select(.album)
             default: break
             }
+        }
+        .fileImporter(isPresented: $showsFolderPicker, allowedContentTypes: [.folder]) { result in
+            switch result {
+            case .success(let folder):
+                library.addFolder(folder, content: folderContent, replacingRoot: replacingRoot)
+            case .failure(let error):
+                library.errorMessage = error.localizedDescription
+            }
+            replacingRoot = nil
         }
         .sheet(isPresented: Binding(
             get: { library.matching != nil },
@@ -130,24 +142,27 @@ struct LibraryWindow: View {
             PlaybackQueueView(library: library, session: session)
         } else if selection == .downloads {
             OfflineDownloadsView(library: library, session: session)
+        } else if selection == .music, let itemID = selectedTitleID {
+            AlbumDetailView(library: library, session: session, itemID: itemID)
+                .id(itemID)
+                .toolbar { backButton }
         } else if let itemID = selectedEpisodeID ?? selectedTitleID {
             LibraryDetailView(library: library, itemID: itemID, preferredSeason: $preferredSeason,
                               play: { library.play(itemID: $0, session: session) },
                               showEpisode: { showEpisode($0) },
                               fixMatch: { library.beginMatching($0) })
                 .id(itemID)
-                .toolbar {
-                    Button {
-                        backFromDetails()
-                    } label: {
-                        Label("Back", systemImage: "chevron.left")
-                    }
-                    .help("Back")
-                }
+                .toolbar { backButton }
         } else {
             LibraryCatalogView(library: library, session: session, searchAll: selection == .search,
-                               showItem: showTitle, showSources: { selection = .sources })
+                               showItem: showTitle, showSources: { selection = .sources },
+                               addMusicFolder: { chooseFolder(content: .music) })
         }
+    }
+
+    private var backButton: some View {
+        Button(action: backFromDetails) { Label("Back", systemImage: "chevron.left") }
+            .help("Back")
     }
 
     private var home: some View {
@@ -202,7 +217,7 @@ struct LibraryWindow: View {
                 VStack(spacing: 12) {
                     Label("No folders added", systemImage: "folder")
                         .font(.title2)
-                    Text("Add a folder with movies or shows.")
+                    Text("Add a folder with movies, shows, or music.")
                         .foregroundStyle(.secondary)
                     Button("Add Folder…") { chooseFolder() }
                         .buttonStyle(.borderedProminent)
@@ -225,15 +240,12 @@ struct LibraryWindow: View {
                 }
                 .disabled(library.isChangingSource)
             }
-        }
-        .fileImporter(isPresented: $showsFolderPicker, allowedContentTypes: [.folder]) { result in
-            switch result {
-            case .success(let folder):
-                library.addFolder(folder, replacingRoot: replacingRoot)
-            case .failure(let error):
-                library.errorMessage = error.localizedDescription
+            Button {
+                chooseFolder(content: .music)
+            } label: {
+                Label("Add Music Folder…", systemImage: "music.note")
             }
-            replacingRoot = nil
+            .disabled(library.isChangingSource)
         }
         .confirmationDialog("Remove folder from the library?", isPresented: Binding(
             get: { pendingRemoval != nil },
@@ -255,6 +267,11 @@ struct LibraryWindow: View {
                 Text(source.root)
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                if source.content == .music {
+                    Label("Music", systemImage: "music.note")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
                 if !granted {
                     Text("Folder access is needed")
                         .foregroundStyle(.secondary)
@@ -286,7 +303,7 @@ struct LibraryWindow: View {
                 Button("Rescan") { library.rescan(source) }
                     .disabled((scan?.running ?? source.scanning) || library.isChangingSource)
             } else {
-                Button("Grant Access…") { chooseFolder(replacing: source.root) }
+                Button("Grant Access…") { chooseFolder(replacing: source.root, content: source.content) }
                     .disabled(library.isChangingSource)
             }
             Button("Remove…") { pendingRemoval = source }
@@ -296,8 +313,9 @@ struct LibraryWindow: View {
         .padding(.vertical, 6)
     }
 
-    private func chooseFolder(replacing root: String? = nil) {
+    private func chooseFolder(replacing root: String? = nil, content: LibrarySource.Content = .video) {
         replacingRoot = root
+        folderContent = content
         showsFolderPicker = true
     }
 
@@ -307,7 +325,7 @@ struct LibraryWindow: View {
             preferredSeason = nil
         }
         selectedEpisodeID = nil
-        library.showDetails(itemID)
+        library.showDetails(itemID, music: selection == .music)
     }
 
     private func showEpisode(_ item: LibraryItem) {
