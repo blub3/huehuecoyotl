@@ -276,6 +276,9 @@ struct SourcesSettings: View {
                 }
                 Menu("Manage…") {
                     Button("Add Folder…") { showScanFolders(share) }
+                    if !share.connected || !share.online {
+                        Button("Use Saved Sign-In…") { library.authorizeShare(share) }
+                    }
                     Button("Update Sign-In…") { signInShare = share }
                     Button("Remove Share…", role: .destructive) { removal = .share(share) }
                 }

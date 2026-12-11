@@ -117,6 +117,10 @@ management menu when the password changes. A scan folder’s **Browse Files…**
 action opens audio or video through libmpv. Catalog videos retain resume and
 watched state.
 
+Huehuecoyotl checks Keychain silently at startup. When macOS requires approval
+for a saved credential, use **Use Saved Sign-In…** in the share’s **Manage…**
+menu or **Use Saved Key…** in **Settings → Metadata**.
+
 Select a movie or show to open its details. Shows open on the season containing
 the next episode. Use the season picker to browse other seasons, and select an
 episode to see its details or play it. To download posters, episode stills, and

@@ -396,7 +396,7 @@ pub(crate) async fn share_connection(
     }
     let mut c: RemoteConfig = serde_json::from_str(&found.config_json)
         .map_err(|e| CoreError::new(ErrorKind::Internal, format!("share {share} settings: {e}")))?;
-    crate::network::load_secrets(&mut c, shares::credential_ref(share)).await;
+    crate::network::load_secrets(&mut c, shares::credential_ref(share)).await?;
     let src = crate::network::connect_config(c).await?;
     inner
         .empty_share_remotes
@@ -811,7 +811,13 @@ pub(crate) async fn edit(
     // Issue #198: an empty passphrase keeps the stored one, as the password does.
     let new_passphrase = !cfg.client_passphrase.is_empty();
     let mut stored = cfg.clone();
-    crate::network::load_secrets(&mut stored, shares::credential_ref(share)).await;
+    crate::network::load_secrets_with_access(
+        &mut stored,
+        shares::credential_ref(share),
+        secrets::KeychainAccess::UserRequested,
+        new_password.then(|| password.to_string()),
+    )
+    .await?;
     cfg.password = if new_password {
         password.to_string()
     } else {
@@ -1209,7 +1215,15 @@ impl Core {
 
     /// Replace the password using the saved settings and verify access before storing it.
     pub fn share_update_password(&self, request_id: u64, share: i64, password: &str) {
-        let password = password.to_owned();
+        self.connect_saved_share(request_id, share, Some(password.to_owned()));
+    }
+
+    /// An explicit request to authorize the saved sign-in and reconnect the share.
+    pub fn share_authorize(&self, request_id: u64, share: i64) {
+        self.connect_saved_share(request_id, share, None);
+    }
+
+    fn connect_saved_share(&self, request_id: u64, share: i64, password: Option<String>) {
         self.spawn(request_id, move |inner| async move {
             let config = inner
                 .lib
@@ -1222,14 +1236,27 @@ impl Core {
                 CoreError::new(ErrorKind::Internal, format!("invalid share settings: {e}"))
             })?;
             let reference = shares::credential_ref(share);
-            crate::network::load_secrets(&mut cfg, reference.clone()).await;
-            cfg.password = password.clone();
+            crate::network::load_secrets_with_access(
+                &mut cfg,
+                reference.clone(),
+                secrets::KeychainAccess::UserRequested,
+                password.clone(),
+            )
+            .await?;
             let src = crate::network::connect_config(cfg).await?;
             src.stat(&VPath::new("/")).await?;
-            tokio::task::spawn_blocking(move || secrets::store_password(&reference, &password))
+            if let Some(password) = password {
+                tokio::task::spawn_blocking(move || {
+                    secrets::store_password_with_access(
+                        &reference,
+                        &password,
+                        secrets::KeychainAccess::UserRequested,
+                    )
+                })
                 .await
                 .map_err(|e| CoreError::new(ErrorKind::Internal, e.to_string()))?
                 .map_err(|e| CoreError::new(ErrorKind::Auth, e.to_string()))?;
+            }
             let ids = inner
                 .lib
                 .read(move |c| shares::folder_ids(c, share))

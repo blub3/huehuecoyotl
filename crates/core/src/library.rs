@@ -483,6 +483,37 @@ impl Core {
         });
     }
 
+    /// Ask for Keychain approval only when the user explicitly chooses their saved key.
+    pub fn authorize_tmdb_key(&self, request_id: u64) {
+        self.spawn(request_id, move |inner| async move {
+            let mut loaded = inner.key_loaded.subscribe();
+            let _ = loaded.wait_for(|done| *done).await;
+            let load = tokio::task::spawn_blocking(|| {
+                secrets::load_tmdb_key_with_access(secrets::KeychainAccess::UserRequested)
+            })
+            .await
+            .map_err(internal)?;
+            let message = match load {
+                secrets::KeyLoad::Found(key, source) => {
+                    let tmdb = Tmdb::new(key, inner.language.clone()).map_err(internal)?;
+                    *inner.keystore.lock().unwrap() = Ok(());
+                    inner.set_provider(Some(Arc::new(tmdb)), Some(source));
+                    inner.mark_changed();
+                    String::new()
+                }
+                secrets::KeyLoad::Unavailable(error) => {
+                    *inner.keystore.lock().unwrap() = Err(error);
+                    "Keychain access to the saved TMDB key is unavailable.".into()
+                }
+                secrets::KeyLoad::Absent => {
+                    *inner.keystore.lock().unwrap() = Ok(());
+                    "There is no saved TMDB key.".into()
+                }
+            };
+            Ok(inner.key_status_event(request_id, message))
+        });
+    }
+
     /// Validate a TMDB key with a test request, store it in the OS keystore and start fetching.
     /// Without a keystore the key works until the app closes and the UI says why; it is never
     /// kept anywhere else.

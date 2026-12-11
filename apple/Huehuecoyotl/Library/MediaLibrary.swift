@@ -198,6 +198,7 @@ final class MediaLibrary: ObservableObject {
     @Published private(set) var isLoadingEpisodes = false
     @Published private(set) var episodeError: String?
     @Published private(set) var hasMetadataKey: Bool?
+    @Published private(set) var metadataNeedsKeychainAccess = false
     @Published private(set) var metadataKeyFromEnvironment = false
     @Published private(set) var isSavingMetadataKey = false
     @Published private(set) var metadataMessage: String?
@@ -846,12 +847,20 @@ final class MediaLibrary: ObservableObject {
     }
 
     func updateMetadataKey(_ key: String?) {
+        requestMetadataKey(key == nil ? .clearTmdbKey : .setTmdbKey, key: key)
+    }
+
+    func authorizeMetadataKey() {
+        requestMetadataKey(.authorizeTmdbKey)
+    }
+
+    private func requestMetadataKey(_ type: LibraryRequest.Kind, key: String? = nil) {
         guard let bridge, !isSavingMetadataKey else { return }
         let id = nextID()
         metadataRequest = id
         isSavingMetadataKey = true
         metadataMessage = nil
-        bridge.submit(LibraryRequest(type: key == nil ? .clearTmdbKey : .setTmdbKey, id: id, key: key))
+        bridge.submit(LibraryRequest(type: type, id: id, key: key))
     }
 
     func beginMatching(_ item: LibraryItem) {
@@ -985,6 +994,10 @@ final class MediaLibrary: ObservableObject {
 
     func updateSharePassword(_ share: SavedNetworkShare, password: String) {
         changeShare(.shareUpdatePassword, share: share, password: password)
+    }
+
+    func authorizeShare(_ share: SavedNetworkShare) {
+        changeShare(.shareAuthorize, share: share)
     }
 
     private func changeShare(_ type: LibraryRequest.Kind, share: SavedNetworkShare, password: String? = nil) {
@@ -1629,6 +1642,7 @@ final class MediaLibrary: ObservableObject {
         case .keyStatus:
             hasMetadataKey = event.hasKey
             metadataKeyFromEnvironment = event.fromEnv ?? false
+            metadataNeedsKeychainAccess = event.keyState == "unavailable"
             if event.requestId == metadataRequest {
                 metadataRequest = nil
                 isSavingMetadataKey = false

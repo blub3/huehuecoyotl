@@ -33,6 +33,7 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 - Preload the next track in the macOS music queue for gapless playback across compatible tracks.
 - Browse books, authors, series and narrators on macOS, with audiobook chapters, resume, speed, and sleep timers.
 - Set default audiobook speed and skip intervals in macOS Playback settings.
+- Keep macOS Keychain checks silent at launch and let users authorize saved sign-in from Settings.
 - Simplify the macOS library sidebar and move source management to Settings. Expand a saved share
   to add or remove scan folders while keeping its connection, even when the scan list is empty.
 

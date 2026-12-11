@@ -1711,6 +1711,7 @@ dependencies = [
  "libc",
  "mdns-sd",
  "regex",
+ "security-framework",
  "serde",
  "serde_json",
  "sevenz-rust2",

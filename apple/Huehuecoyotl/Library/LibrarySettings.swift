@@ -86,6 +86,10 @@ struct LibrarySettings: View {
                 if library.metadataKeyFromEnvironment {
                     Text("TMDB API key supplied by the environment")
                 } else {
+                    if library.metadataNeedsKeychainAccess {
+                        Button("Use Saved Key…") { library.authorizeMetadataKey() }
+                            .disabled(library.isSavingMetadataKey)
+                    }
                     SecureField(library.hasMetadataKey == true ? "Replace TMDB API key" : "TMDB API key", text: $key)
                         .onSubmit { save() }
                     Button("Save Key") { save() }

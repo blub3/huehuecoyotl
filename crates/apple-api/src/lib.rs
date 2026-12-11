@@ -280,12 +280,14 @@ impl EventReceiver {
                 has_key,
                 from_env,
                 message,
+                state,
                 ..
             } => Message::KeyStatus {
                 request_id,
                 has_key,
                 from_env,
                 message,
+                key_state: state,
             },
             Event::MusicDetail {
                 request_id,
@@ -511,6 +513,7 @@ enum Message {
         has_key: bool,
         from_env: bool,
         message: String,
+        key_state: String,
     },
     Matching {
         request_id: u64,
@@ -1001,6 +1004,9 @@ enum Request {
     KeyStatus {
         id: u64,
     },
+    AuthorizeTmdbKey {
+        id: u64,
+    },
     SetTmdbKey {
         id: u64,
         key: String,
@@ -1143,6 +1149,10 @@ enum Request {
         id: u64,
         share_id: i64,
         password: String,
+    },
+    ShareAuthorize {
+        id: u64,
+        share_id: i64,
     },
     ListSmbShares {
         id: u64,
@@ -1415,6 +1425,7 @@ impl Request {
                 limit,
             } => core.season_episodes(id, season_id, offset, limit),
             Self::KeyStatus { id } => core.key_status(id),
+            Self::AuthorizeTmdbKey { id } => core.authorize_tmdb_key(id),
             Self::SetTmdbKey { id, key } => core.set_tmdb_key(id, &key),
             Self::ClearTmdbKey { id } => core.clear_tmdb_key(id),
             Self::MatchSearch {
@@ -1561,6 +1572,7 @@ impl Request {
             } => {
                 core.share_update_password(id, share_id, &password);
             }
+            Self::ShareAuthorize { id, share_id } => core.share_authorize(id, share_id),
             Self::ListSmbShares { id, spec, password } => {
                 let server = serde_json::json!({
                     "protocol": "smb",

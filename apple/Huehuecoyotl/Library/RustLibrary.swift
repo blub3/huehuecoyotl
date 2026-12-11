@@ -298,6 +298,7 @@ struct LibraryEvent: Decodable {
     let running: Bool?
     let hasKey: Bool?
     let fromEnv: Bool?
+    let keyState: String?
     let message: String?
 }
 
@@ -359,6 +360,7 @@ struct LibraryRequest: Encodable {
         case setTrackPreferences = "set_track_preferences"
         case releaseTicket = "release_ticket"
         case keyStatus = "key_status"
+        case authorizeTmdbKey = "authorize_tmdb_key"
         case setTmdbKey = "set_tmdb_key"
         case clearTmdbKey = "clear_tmdb_key"
         case matchSearch = "match_search"
@@ -374,6 +376,7 @@ struct LibraryRequest: Encodable {
         case shareAddFolder = "share_add_folder"
         case shareRemove = "share_remove"
         case shareUpdatePassword = "share_update_password"
+        case shareAuthorize = "share_authorize"
         case addNetworkFolder = "add_network_folder"
         case disconnectNetwork = "disconnect_network"
     }

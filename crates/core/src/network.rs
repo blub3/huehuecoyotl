@@ -145,20 +145,47 @@ pub(crate) fn display_url(kind: &str, config_json: &str, root: &str) -> String {
 }
 
 /// The password and, for a client certificate, its passphrase, from the keystore (issue #198).
-pub(crate) async fn load_secrets(cfg: &mut RemoteConfig, reference: String) {
+pub(crate) async fn load_secrets(cfg: &mut RemoteConfig, reference: String) -> CResult<()> {
+    load_secrets_with_access(cfg, reference, secrets::KeychainAccess::Silent, None).await
+}
+
+pub(crate) async fn load_secrets_with_access(
+    cfg: &mut RemoteConfig,
+    reference: String,
+    access: secrets::KeychainAccess,
+    password: Option<String>,
+) -> CResult<()> {
+    if cfg.protocol == Protocol::Nfs {
+        return Ok(());
+    }
     let cert = cfg.client_cert.is_some();
     let (password, passphrase) = tokio::task::spawn_blocking(move || {
+        let read = |reference: &str| {
+            let result = secrets::load_password_with_access(reference, access);
+            if cfg!(target_os = "macos") {
+                result.map_err(|_| {
+                    CoreError::new(ErrorKind::Auth, "Saved sign-in needs Keychain access. Use “Use Saved Sign-In…” in Sources or update the share’s password.")
+                })
+            } else {
+                Ok(result.unwrap_or_default())
+            }
+        };
         let pass = if cert {
-            secrets::load_password(&secrets::cert_ref(&reference))
+            read(&secrets::cert_ref(&reference))?
         } else {
             String::new()
         };
-        (secrets::load_password(&reference), pass)
+        let password = match password {
+            Some(password) => password,
+            None => read(&reference)?,
+        };
+        Ok::<_, CoreError>((password, pass))
     })
     .await
-    .unwrap_or_default();
+    .map_err(|e| CoreError::new(ErrorKind::Internal, e.to_string()))??;
     cfg.password = password;
     cfg.client_passphrase = passphrase;
+    Ok(())
 }
 
 /// Store the passphrase of a share's client certificate next to its password (issue #198).
@@ -223,8 +250,11 @@ impl Inner {
         let mut cfg: RemoteConfig = serde_json::from_str(&row.config_json).map_err(|e| {
             CoreError::new(ErrorKind::Internal, format!("source {id} settings: {e}"))
         })?;
-        if let Some(r) = row.credential_ref.clone() {
-            load_secrets(&mut cfg, r).await;
+        if let Some(r) = row.credential_ref.clone()
+            && let Err(error) = load_secrets(&mut cfg, r).await
+        {
+            self.set_online(id, false);
+            return Err(error);
         }
         let had_key = cfg.host_key.is_some();
         let res = connect(cfg.clone()).await;
