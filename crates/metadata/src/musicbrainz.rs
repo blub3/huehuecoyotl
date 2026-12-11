@@ -440,7 +440,7 @@ impl MusicProvider for MusicBrainz {
 
     async fn artist_groups(&self, id: &str) -> Result<Vec<String>> {
         let v = self
-            .get("/release-group", &[("artist", id), ("limit", "100")])
+            .get("/release-group/", &[("artist", id), ("limit", "100")])
             .await?;
         Ok(v.get("release-groups")
             .and_then(Value::as_array)

@@ -254,6 +254,7 @@ struct MusicPlaylistsView: View {
             if entry.albumId > 0 {
                 Button("Show Album") { showAlbum(entry.albumId) }
             }
+            MusicMatchButton(library: library, itemID: entry.itemId, kind: .track, title: entry.title, artist: entry.artist)
             if playlist.card.isPersonal {
                 Divider()
                 Button("Move Up") { library.movePlaylistTrack(entry, to: entry.position - 1) }

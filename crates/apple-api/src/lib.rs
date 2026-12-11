@@ -789,6 +789,8 @@ enum MatchKind {
     Movie,
     Show,
     Release,
+    Artist,
+    Recording,
 }
 
 #[derive(Deserialize, Serialize)]

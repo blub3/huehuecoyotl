@@ -57,9 +57,8 @@ struct AlbumDetailView: View {
                             .disabled(!album.playable || library.isChangingPlaylist)
                         Button("Edit Tags…") { library.editMusicTags(album.id) }
                     }
-                    Button("Fix MusicBrainz Match…") {
-                        library.beginAlbumMatching(itemID: album.id, title: album.title, artist: album.artist)
-                    }
+                    MusicMatchButton(library: library, itemID: album.id, kind: .album,
+                                     title: album.title, artist: album.artist)
                 }
             }
             .padding(.vertical, 12)
@@ -83,6 +82,8 @@ struct AlbumDetailView: View {
                                 MusicEnqueueActions(library: library, session: session, itemID: track.id,
                                                     versionID: album.versionId)
                             }
+                            MusicMatchButton(library: library, itemID: track.id, kind: .track,
+                                             title: track.title, artist: track.artists)
                         }
                     }
                 } header: {

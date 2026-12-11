@@ -112,21 +112,23 @@ struct LibraryWindow: View {
             }
         }
         .sheet(isPresented: Binding(
-            get: { library.albumMatching != nil },
-            set: { if !$0 { library.closeAlbumMatching() } }
+            get: { library.musicMatching != nil },
+            set: { if !$0 { library.closeMusicMatching() } }
         )) {
-            if let flow = library.albumMatching {
-                AlbumMatchSheet(library: library, flow: flow, close: { library.closeAlbumMatching() },
+            if let flow = library.musicMatching {
+                MusicMatchSheet(library: library, flow: flow, close: { library.closeMusicMatching() },
                                 openMetadataSettings: {
-                                    library.closeAlbumMatching()
+                                    library.closeMusicMatching()
                                     openMetadataSettings()
-                                }) { albumID in
-                    if albumID != flow.itemID, catalogDetails.last?.kind == .album,
+                                }) { itemID in
+                    library.closeMusicMatching()
+                    guard flow.kind != .track else { return }
+                    let kind: MediaLibrary.DetailKind = flow.kind == .artist ? .artist : .album
+                    if itemID != flow.itemID, catalogDetails.last?.kind == kind,
                        catalogDetails.last?.id == flow.itemID {
                         catalogDetails.removeLast()
                     }
-                    library.closeAlbumMatching()
-                    showCatalogDetailPage(albumID, kind: .album)
+                    showCatalogDetailPage(itemID, kind: kind)
                 }
             }
         }

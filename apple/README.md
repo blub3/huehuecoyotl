@@ -90,6 +90,11 @@ artist, or paste a MusicBrainz release or release-group link. Compare editions b
 date, country, label, and format, and review their track titles and lengths
 alongside the library. **Use This Release** saves a manual match in the catalog.
 MusicBrainz matching uses **Look Up Metadata Online** in **Settings → Metadata**.
+Choose **Fix MusicBrainz Match…** on an artist, or Control-click a track and
+choose the same action. Artist results show disambiguation and how many of your
+albums match. Recording results compare title, credits, and duration. Search
+by name or title, or paste a MusicBrainz artist or recording link. Choosing a
+match locks it in the catalog and preserves the original audio files and tags.
 
 Control-click a track, album, or artist to **Play Next** or **Add to Queue**.
 Open **Music Queue** from the toolbar or Now Playing to drag tracks into a

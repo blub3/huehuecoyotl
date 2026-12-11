@@ -91,6 +91,7 @@ struct MusicQueueView: View {
             Button("Play from Here") { library.jumpToMusic(entry, session: session) }
             Button("Add to Playlist…") { library.choosePlaylist(for: entry.trackId) }
                 .disabled(library.isChangingPlaylist)
+            MusicMatchButton(library: library, itemID: entry.trackId, kind: .track, title: entry.title, artist: entry.artists)
             Button("Move Up") { library.moveMusic(entry, to: entry.index - 1, session: session) }
                 .disabled(entry.index == 0)
             Button("Move Down") { library.moveMusic(entry, to: entry.index + 1, session: session) }

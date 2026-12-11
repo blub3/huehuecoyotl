@@ -391,14 +391,14 @@ fn recording_candidate(
     })
 }
 
-/// Issues #104 and #105: candidates for a song (recordings) or an artist.
+/// Issues #104 and #105: the current MusicBrainz ID and candidates for a song or an artist.
 pub(crate) async fn search(
     inner: &Arc<Inner>,
     item: i64,
     kind: &str,
     text: &str,
     q: &Value,
-) -> CResult<Vec<Value>> {
+) -> CResult<(Option<String>, Vec<Value>)> {
     let online = inner.lib.read(music::online).await?;
     if !online {
         return Err(CoreError::new(
@@ -424,22 +424,19 @@ pub(crate) async fn search(
                 } else {
                     text.to_string()
                 };
-                let artist = q["artist"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|a| !a.is_empty())
-                    .map_or_else(|| t.artist.clone(), str::to_string);
-                p.search_recordings(&title, &artist)
+                let artist = q["artist"].as_str().map(str::trim).unwrap_or(&t.artist);
+                p.search_recordings(&title, artist)
                     .await
                     .map_err(crate::books::meta_err)?
             }
         };
-        return Ok(hits
+        let candidates = hits
             .iter()
             .map(|r| {
                 recording_candidate(r, &t.title, &t.artist, t.length_ms, t.recording.as_deref())
             })
-            .collect());
+            .collect();
+        return Ok((t.recording, candidates));
     }
     let t = inner
         .lib
@@ -465,11 +462,16 @@ pub(crate) async fn search(
     for (i, a) in hits.iter().enumerate() {
         // The user's albums are compared for the first few (one request each).
         let n = if i < MAX_FIT_CHECKS {
-            Some(
-                fit(inner, a, &t.albums)
-                    .await
-                    .map_err(crate::books::meta_err)?,
-            )
+            match fit(inner, a, &t.albums).await {
+                Ok(count) => Some(count),
+                Err(error) => {
+                    tracing::info!(
+                        artist = item,
+                        "album comparison for artist candidate failed: {error}"
+                    );
+                    None
+                }
+            }
         } else {
             None
         };
@@ -490,7 +492,7 @@ pub(crate) async fn search(
             "current": t.mbid.as_deref() == Some(a.id.as_str()),
         }));
     }
-    Ok(out)
+    Ok((t.mbid, out))
 }
 
 /// Issues #104 and #105: the user's choice for a song or an artist; it is locked.

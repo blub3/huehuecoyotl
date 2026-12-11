@@ -203,7 +203,7 @@ final class MediaLibrary: ObservableObject {
     @Published private(set) var isSavingMetadataKey = false
     @Published private(set) var metadataMessage: String?
     @Published private(set) var matching: VideoMatchFlow?
-    @Published private(set) var albumMatching: AlbumMatchFlow?
+    @Published private(set) var musicMatching: MusicMatchFlow?
     @Published private(set) var musicTagEditor: MusicTagEditor?
     @Published private(set) var networkFolder: NetworkFolder?
     @Published private(set) var networkTitle: String?
@@ -885,7 +885,7 @@ final class MediaLibrary: ObservableObject {
     }
 
     func beginMatching(_ item: LibraryItem) {
-        guard albumMatching == nil, item.kind == .movie || item.kind == .show else { return }
+        guard musicMatching == nil, item.kind == .movie || item.kind == .show else { return }
         matching = VideoMatchFlow(item: item)
     }
 
@@ -933,47 +933,51 @@ final class MediaLibrary: ObservableObject {
         submitMatch(LibraryRequest(type: .matchAgain, id: nextID(), itemId: itemID))
     }
 
-    func beginAlbumMatching(itemID: Int64, title: String, artist: String) {
-        guard bridge != nil, albumMatching == nil, matching == nil else { return }
-        albumMatching = AlbumMatchFlow(itemID: itemID, title: title, artist: artist)
+    func beginMusicMatching(itemID: Int64, kind: MusicMatchKind, title: String, artist: String = "") {
+        guard bridge != nil, itemID > 0, musicMatching == nil, matching == nil else { return }
+        musicMatching = MusicMatchFlow(itemID: itemID, kind: kind, title: title, artist: artist)
     }
 
-    func closeAlbumMatching() {
-        guard albumMatching?.isUpdating != true else { return }
-        albumMatching = nil
+    func closeMusicMatching() {
+        guard musicMatching?.isUpdating != true else { return }
+        musicMatching = nil
     }
 
-    func searchAlbumMatches(title: String, artist: String) {
-        guard let itemID = albumMatching?.itemID, albumMatching?.pending == nil,
+    func searchMusicMatches(title: String, artist: String) {
+        guard let flow = musicMatching, flow.pending == nil,
               audioMetadataOnline == true else { return }
-        albumMatching?.search = nil
-        albumMatching?.candidate = nil
-        albumMatching?.preview = nil
-        submitAlbumMatch(.init(type: .matchSearch, id: nextID(), itemId: itemID, artist: artist, text: title))
+        musicMatching?.search = nil
+        musicMatching?.candidate = nil
+        musicMatching?.preview = nil
+        submitMusicMatch(.init(type: .matchSearch, id: nextID(), itemId: flow.itemID,
+                              artist: flow.kind == .artist ? nil : artist, text: title))
     }
 
-    func previewAlbumMatch(_ candidate: AlbumMatchCandidate) {
-        guard let itemID = albumMatching?.itemID, albumMatching?.pending == nil,
+    func previewMusicMatch(_ candidate: MusicMatchCandidate) {
+        guard let flow = musicMatching, flow.pending == nil,
               audioMetadataOnline == true else { return }
-        albumMatching?.candidate = candidate
-        albumMatching?.preview = nil
-        submitAlbumMatch(.init(type: .matchPreview, id: nextID(), itemId: itemID,
-                               choice: LibraryMatchChoice(id: candidate.id, kind: "release")))
+        musicMatching?.candidate = candidate
+        musicMatching?.preview = nil
+        musicMatching?.error = nil
+        if flow.kind == .album {
+            submitMusicMatch(.init(type: .matchPreview, id: nextID(), itemId: flow.itemID,
+                                  choice: LibraryMatchChoice(id: candidate.id, kind: flow.kind.entity)))
+        }
     }
 
-    func leaveAlbumMatchPreview() {
-        guard albumMatching?.isUpdating == false else { return }
-        albumMatching?.pending = nil
-        albumMatching?.candidate = nil
-        albumMatching?.preview = nil
-        albumMatching?.error = nil
+    func leaveMusicMatchPreview() {
+        guard musicMatching?.isUpdating == false else { return }
+        musicMatching?.pending = nil
+        musicMatching?.candidate = nil
+        musicMatching?.preview = nil
+        musicMatching?.error = nil
     }
 
-    func chooseAlbumMatch() {
-        guard let flow = albumMatching, let candidate = flow.candidate, flow.preview != nil,
-              flow.pending == nil, audioMetadataOnline == true else { return }
-        submitAlbumMatch(.init(type: .matchChoose, id: nextID(), itemId: flow.itemID,
-                               choice: LibraryMatchChoice(id: candidate.id, kind: "release")))
+    func chooseMusicMatch() {
+        guard let flow = musicMatching, let candidate = flow.candidate, flow.canChoose,
+              audioMetadataOnline == true else { return }
+        submitMusicMatch(.init(type: .matchChoose, id: nextID(), itemId: flow.itemID,
+                              choice: LibraryMatchChoice(id: candidate.id, kind: flow.kind.entity)))
     }
 
     func addFolder(_ url: URL, content: LibrarySource.Content = .video, replacingRoot: String? = nil) {
@@ -1827,9 +1831,9 @@ final class MediaLibrary: ObservableObject {
         case .error:
             guard let id = event.requestId else { return }
             if musicTagEditor?.fail(id: id, message: event.message) == true { return }
-            if albumMatching?.pending?.id == id {
-                albumMatching?.pending = nil
-                albumMatching?.error = event.message
+            if musicMatching?.pending?.id == id {
+                musicMatching?.pending = nil
+                musicMatching?.error = event.message
                 return
             }
             if receivePlaylistError(id, message: event.message) { return }
@@ -1956,27 +1960,27 @@ final class MediaLibrary: ObservableObject {
         bridge.submit(request)
     }
 
-    private func submitAlbumMatch(_ request: LibraryRequest) {
+    private func submitMusicMatch(_ request: LibraryRequest) {
         guard let bridge, let id = request.id else { return }
-        albumMatching?.error = nil
-        albumMatching?.pending = LibraryMatchPending(id: id, action: request.type)
+        musicMatching?.error = nil
+        musicMatching?.pending = LibraryMatchPending(id: id, action: request.type)
         bridge.submit(request)
     }
 
     private func receiveMatch(_ event: LibraryEvent) {
         guard let id = event.requestId, let reply = event.matching else { return }
-        if var albumFlow = albumMatching, albumFlow.pending?.id == id {
-            albumFlow.pending = nil
+        if var musicFlow = musicMatching, musicFlow.pending?.id == id {
+            musicFlow.pending = nil
             switch reply {
-            case .albumSearch(let results): albumFlow.search = results
-            case .albumPreview(let preview): albumFlow.preview = preview
+            case .musicSearch(let results): musicFlow.search = results
+            case .albumPreview(let preview): musicFlow.preview = preview
             case .choose(let outcome):
-                albumFlow.completedID = outcome.newItemId
+                musicFlow.completedID = outcome.newItemId
                 refreshItems()
             case .search, .preview, .again:
-                albumFlow.error = String(localized: "The library returned an unexpected MusicBrainz response.")
+                musicFlow.error = String(localized: "The library returned an unexpected MusicBrainz response.")
             }
-            albumMatching = albumFlow
+            musicMatching = musicFlow
             return
         }
         guard var flow = matching, flow.pending?.id == id else { return }
@@ -2002,7 +2006,7 @@ final class MediaLibrary: ObservableObject {
                 flow.message = String(localized: "The current match was kept.")
             }
             refreshItems()
-        case .albumSearch, .albumPreview:
+        case .musicSearch, .albumPreview:
             flow.error = String(localized: "The library returned an unexpected video match response.")
         }
         matching = flow

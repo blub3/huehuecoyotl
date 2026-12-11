@@ -98,7 +98,11 @@ impl MusicProvider for Mb {
             ..Default::default()
         }])
     }
-    async fn search_recordings(&self, title: &str, _artist: &str) -> Result<Vec<Recording>> {
+    async fn search_recordings(&self, title: &str, artist: &str) -> Result<Vec<Recording>> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("recordings {title} by {artist}"));
         Ok(if title == "Odd Song" {
             vec![Recording {
                 id: "odd-rec".into(),
@@ -124,26 +128,32 @@ impl MusicProvider for Mb {
         })
     }
     async fn search_artists(&self, name: &str) -> Result<Vec<Artist>> {
-        Ok(if name == "Halden Quartet" {
-            ["a1", "a2"]
-                .iter()
-                .map(|id| Artist {
-                    id: (*id).into(),
-                    name: name.into(),
-                    disambiguation: if *id == "a1" {
-                        "string quartet".into()
-                    } else {
-                        "jazz quartet".into()
-                    },
-                    score: 100,
-                    ..Default::default()
-                })
-                .collect()
-        } else {
-            vec![]
-        })
+        let ids: &[&str] = match name {
+            "Halden Quartet" => &["a1", "a2"],
+            "Halden" => &["a1", "a2", "a3"],
+            _ => &[],
+        };
+        Ok(ids
+            .iter()
+            .map(|id| Artist {
+                id: (*id).into(),
+                name: "Halden Quartet".into(),
+                disambiguation: if *id == "a1" {
+                    "string quartet".into()
+                } else {
+                    "jazz quartet".into()
+                },
+                score: 100,
+                ..Default::default()
+            })
+            .collect())
     }
     async fn artist_groups(&self, id: &str) -> Result<Vec<String>> {
+        if id == "a3" {
+            return Err(huehuecoyotl_metadata::MetaError::Network(
+                "album comparison unavailable".into(),
+            ));
+        }
         Ok(if id == "a1" {
             vec!["Winter Rooms".into()]
         } else {
@@ -373,6 +383,7 @@ fn songs_artists_and_following() {
     // #104: the search compares lengths; the choice is locked.
     core.match_search(13, song, r#"{"text":""}"#);
     let s = answer(&rx, 13);
+    assert_eq!(s["current"]["musicBrainzId"], "odd-rec");
     assert_eq!(s["candidates"][0]["current"], true);
     assert!(
         s["candidates"][0]["fit"]
@@ -380,8 +391,8 @@ fn songs_artists_and_following() {
             .unwrap()
             .starts_with("lengthAgrees")
     );
-    core.match_choose(14, song, r#"{"id":"odd-rec","kind":"recording"}"#);
-    answer(&rx, 14);
+    core.match_choose(14, song, r#"{"id":"odd-rec-corrected","kind":"recording"}"#);
+    assert_eq!(answer(&rx, 14)["newItemId"], song);
     assert_eq!(
         q::<i64>(&db, &format!("SELECT locked FROM item WHERE id = {song}")),
         Some(1)
@@ -392,6 +403,7 @@ fn songs_artists_and_following() {
     assert_eq!(answer(&rx, 15)["result"], "unchanged");
     core.match_search(16, halden, r#"{"text":""}"#);
     let s = answer(&rx, 16);
+    assert_eq!(s["current"]["musicBrainzId"], "a1");
     let c = s["candidates"].as_array().unwrap();
     assert_eq!(c.len(), 2);
     assert_eq!(
@@ -446,4 +458,25 @@ fn songs_artists_and_following() {
     assert_eq!(search["current"]["releaseId"], "winter-corrected");
     assert_eq!(search["current"]["locked"], true);
     assert_eq!(search["candidates"][0]["artist"], "");
+
+    core.match_search(21, song, r#"{"text":"Odd Song","artist":""}"#);
+    let search = answer(&rx, 21);
+    assert_eq!(search["current"]["musicBrainzId"], "odd-rec-corrected");
+    assert_eq!(search["current"]["locked"], true);
+    assert_eq!(search["candidates"][0]["current"], false);
+    assert!(
+        mb.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|call| call == "recordings Odd Song by ")
+    );
+
+    core.match_search(22, halden, r#"{"text":"Halden"}"#);
+    let search = answer(&rx, 22);
+    assert_eq!(search["current"]["musicBrainzId"], "a2");
+    assert_eq!(search["current"]["locked"], true);
+    assert_eq!(search["candidates"][1]["current"], true);
+    assert_eq!(search["candidates"][2]["id"], "a3");
+    assert!(search["candidates"][2]["albums"].is_null());
 }

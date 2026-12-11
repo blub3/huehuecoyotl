@@ -87,7 +87,7 @@ struct LibraryMatchOutcome: Decodable {
 enum LibraryMatchReply: Decodable {
     case search(VideoMatchSearch)
     case preview(VideoMatchPreview)
-    case albumSearch(AlbumMatchSearch)
+    case musicSearch(MusicMatchSearch)
     case albumPreview(AlbumMatchPreview)
     case choose(LibraryMatchOutcome)
     case again(LibraryMatchOutcome)
@@ -100,14 +100,15 @@ enum LibraryMatchReply: Decodable {
         let values = try decoder.container(keyedBy: Key.self)
         let action = try values.decode(Action.self, forKey: .action)
         let data = try values.nestedContainer(keyedBy: DataKey.self, forKey: .data)
-        let album = try data.decodeIfPresent(String.self, forKey: .itemKind) == "album"
+        let itemKind = try data.decodeIfPresent(String.self, forKey: .itemKind)
+        let musicKind = itemKind.flatMap(MusicMatchKind.init(rawValue:))
         switch action {
         case .search:
-            self = album ? .albumSearch(try values.decode(AlbumMatchSearch.self, forKey: .data))
-                         : .search(try values.decode(VideoMatchSearch.self, forKey: .data))
+            self = musicKind != nil ? .musicSearch(try values.decode(MusicMatchSearch.self, forKey: .data))
+                                    : .search(try values.decode(VideoMatchSearch.self, forKey: .data))
         case .preview:
-            self = album ? .albumPreview(try values.decode(AlbumMatchPreview.self, forKey: .data))
-                         : .preview(try values.decode(VideoMatchPreview.self, forKey: .data))
+            self = musicKind == .album ? .albumPreview(try values.decode(AlbumMatchPreview.self, forKey: .data))
+                                       : .preview(try values.decode(VideoMatchPreview.self, forKey: .data))
         case .choose: self = .choose(try values.decode(LibraryMatchOutcome.self, forKey: .data))
         case .again: self = .again(try values.decode(LibraryMatchOutcome.self, forKey: .data))
         }

@@ -45,6 +45,7 @@ struct ArtistDetailView: View {
                             Button("Edit Tags…") { library.editMusicTags(artist.id) }
                         }
                     }
+                    MusicMatchButton(library: library, itemID: artist.id, kind: .artist, title: artist.title)
                 }
             }
             .padding(.vertical, 12)

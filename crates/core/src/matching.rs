@@ -715,7 +715,7 @@ fn no_key_error() -> CoreError {
 }
 
 /// Search for a match. `q`: `text` (a title, or an id or link), and by kind `year` and `kind`
-/// ("movie" or "show") for video, `artist` for albums, `author` for books.
+/// ("movie" or "show") for video, `artist` for albums and tracks, `author` for books.
 pub(crate) async fn search(inner: &Arc<Inner>, item: i64, q: &Value) -> crate::CResult<Value> {
     let mut current = current_of(inner, item).await?;
     let kind = current["kind"].as_str().unwrap_or_default().to_string();
@@ -900,7 +900,12 @@ pub(crate) async fn search(inner: &Arc<Inner>, item: i64, q: &Value) -> crate::C
                 .map(|h| book_candidate(h, &t.title, &t.authors, t.work.as_deref()))
                 .collect()
         }
-        "track" | "artist" => crate::music_matching::search(inner, item, &kind, &text, q).await?,
+        "track" | "artist" => {
+            let (mbid, candidates) =
+                crate::music_matching::search(inner, item, &kind, &text, q).await?;
+            current["musicBrainzId"] = json!(mbid);
+            candidates
+        }
         "person" => crate::books_matching::search_authors(inner, item, &text).await?,
         other => {
             return Err(unsupported(&format!(
@@ -995,7 +1000,12 @@ pub(crate) async fn choose(inner: &Arc<Inner>, item: i64, choice: &Value) -> cra
             inner.mark_changed();
             Ok(item)
         }
-        "track" | "artist" => crate::music_matching::choose(inner, item, &kind, &id).await,
+        "track" | "artist" => {
+            if !inner.lib.read(music::online).await? {
+                return Err(offline_error());
+            }
+            crate::music_matching::choose(inner, item, &kind, &id).await
+        }
         "person" => crate::books_matching::choose_author(inner, item, &id).await,
         other => Err(unsupported(&format!(
             "{other} items cannot be matched by hand yet"
