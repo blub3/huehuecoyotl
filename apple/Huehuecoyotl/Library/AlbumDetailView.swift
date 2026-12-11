@@ -57,6 +57,9 @@ struct AlbumDetailView: View {
                             .disabled(!album.playable || library.isChangingPlaylist)
                         Button("Edit Tags…") { library.editMusicTags(album.id) }
                     }
+                    Button("Fix MusicBrainz Match…") {
+                        library.beginAlbumMatching(itemID: album.id, title: album.title, artist: album.artist)
+                    }
                 }
             }
             .padding(.vertical, 12)

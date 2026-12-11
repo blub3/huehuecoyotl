@@ -34,6 +34,7 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 - Add ReplayGain and exclusive Core Audio playback for macOS catalog music, with signal status in Now Playing.
 - Select the macOS catalog music output device and see the active route and exclusive status.
 - Edit track, album, and artist music tags on macOS with a preview and per-file results.
+- Fix album matches on macOS by comparing MusicBrainz releases and locking the chosen edition.
 - Browse books, authors, series and narrators on macOS, with audiobook chapters, resume, speed, and sleep timers.
 - Set default audiobook speed and skip intervals in macOS Playback settings.
 - Keep macOS Keychain checks silent at launch and let users authorize saved sign-in from Settings.

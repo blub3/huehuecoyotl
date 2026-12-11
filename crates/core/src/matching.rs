@@ -340,14 +340,22 @@ pub(crate) async fn apply_release(
         })
         .await
         .map_err(db)?;
-    if !has_cover && let Some(img) = p.front_cover(&r.id, r.group_id.as_deref()).await? {
-        crate::worker::write_cover(
-            inner,
-            &inner.local,
-            new,
-            huehuecoyotl_scanner::music::Cover::Embedded(img.to_vec()),
-        )
-        .await;
+    if !has_cover {
+        match p.front_cover(&r.id, r.group_id.as_deref()).await {
+            Ok(Some(img)) => {
+                crate::worker::write_cover(
+                    inner,
+                    &inner.local,
+                    new,
+                    huehuecoyotl_scanner::music::Cover::Embedded(img.to_vec()),
+                )
+                .await;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::info!(album = new, "cover lookup after matching failed: {error}")
+            }
+        }
     }
     crate::extras::enqueue_artists(inner, &[]).await;
     crate::music_matching::after_artists(inner, &followed).await;
@@ -709,7 +717,7 @@ fn no_key_error() -> CoreError {
 /// Search for a match. `q`: `text` (a title, or an id or link), and by kind `year` and `kind`
 /// ("movie" or "show") for video, `artist` for albums, `author` for books.
 pub(crate) async fn search(inner: &Arc<Inner>, item: i64, q: &Value) -> crate::CResult<Value> {
-    let current = current_of(inner, item).await?;
+    let mut current = current_of(inner, item).await?;
     let kind = current["kind"].as_str().unwrap_or_default().to_string();
     let text = q["text"].as_str().unwrap_or_default().trim().to_string();
     let reference = ids::parse(&text);
@@ -817,17 +825,14 @@ pub(crate) async fn search(inner: &Arc<Inner>, item: i64, q: &Value) -> crate::C
                     } else {
                         text.clone()
                     };
-                    let artist = q["artist"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|a| !a.is_empty())
-                        .map_or_else(|| t.artist.clone(), str::to_string);
-                    p.search_releases(&artist, &title, None)
+                    let artist = q["artist"].as_str().map(str::trim).unwrap_or(&t.artist);
+                    p.search_releases(artist, &title, None)
                         .await
                         .map_err(crate::books::meta_err)?
                 }
             };
             let current_release = t.release_id.clone();
+            current["releaseId"] = json!(current_release);
             hits.iter()
                 .map(|h| release_candidate(h, t.tracks, current_release.as_deref()))
                 .collect()
@@ -947,6 +952,9 @@ pub(crate) async fn choose(inner: &Arc<Inner>, item: i64, choice: &Value) -> cra
             Ok(new)
         }
         "album" => {
+            if !inner.lib.read(music::online).await? {
+                return Err(offline_error());
+            }
             let new = apply_release(inner, item, &id, true)
                 .await
                 .map_err(crate::books::meta_err)?;
@@ -1078,6 +1086,9 @@ impl Core {
                 .unwrap_or_default();
             // Issue #102: an album against a release, track by track.
             let v = if kind == "album" {
+                if !inner.lib.read(music::online).await? {
+                    return Err(offline_error());
+                }
                 let release = choice["id"].as_str().unwrap_or_default().to_string();
                 crate::music_matching::preview_album(&inner, item, &release).await?
             } else if kind == "audiobook" {

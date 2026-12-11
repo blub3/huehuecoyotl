@@ -7,6 +7,7 @@ struct LibraryWindow: View {
     let openFile: () -> Void
     let openURL: () -> Void
     var openSettings: () -> Void = {}
+    var openMetadataSettings: () -> Void = {}
 
     @State private var selection: Destination? = .home
     @State private var utility: Utility?
@@ -107,6 +108,25 @@ struct LibraryWindow: View {
                 VideoMatchSheet(library: library, item: item) { itemID in
                     library.closeMatching()
                     showTitle(itemID)
+                }
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { library.albumMatching != nil },
+            set: { if !$0 { library.closeAlbumMatching() } }
+        )) {
+            if let flow = library.albumMatching {
+                AlbumMatchSheet(library: library, flow: flow, close: { library.closeAlbumMatching() },
+                                openMetadataSettings: {
+                                    library.closeAlbumMatching()
+                                    openMetadataSettings()
+                                }) { albumID in
+                    if albumID != flow.itemID, catalogDetails.last?.kind == .album,
+                       catalogDetails.last?.id == flow.itemID {
+                        catalogDetails.removeLast()
+                    }
+                    library.closeAlbumMatching()
+                    showCatalogDetailPage(albumID, kind: .album)
                 }
             }
         }

@@ -63,7 +63,7 @@ struct VideoMatchPreview: Decodable, Equatable {
     let files: [File]
 }
 
-struct VideoMatchChoice: Encodable {
+struct LibraryMatchChoice: Encodable {
     struct File: Encodable {
         let fileId: Int64
         var season: Int?
@@ -71,11 +71,11 @@ struct VideoMatchChoice: Encodable {
     }
 
     let id: String
-    let kind: VideoMatchKind
+    let kind: String
     var files: [File] = []
 }
 
-struct VideoMatchOutcome: Decodable {
+struct LibraryMatchOutcome: Decodable {
     enum Result: String, Decodable {
         case unchanged, newly, changed, review, notFound, locked
     }
@@ -84,34 +84,44 @@ struct VideoMatchOutcome: Decodable {
     let result: Result?
 }
 
-enum VideoMatchReply: Decodable {
+enum LibraryMatchReply: Decodable {
     case search(VideoMatchSearch)
     case preview(VideoMatchPreview)
-    case choose(VideoMatchOutcome)
-    case again(VideoMatchOutcome)
+    case albumSearch(AlbumMatchSearch)
+    case albumPreview(AlbumMatchPreview)
+    case choose(LibraryMatchOutcome)
+    case again(LibraryMatchOutcome)
 
     private enum Key: CodingKey { case action, data }
+    private enum DataKey: CodingKey { case itemKind }
     private enum Action: String, Decodable { case search, preview, choose, again }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: Key.self)
-        switch try values.decode(Action.self, forKey: .action) {
-        case .search: self = .search(try values.decode(VideoMatchSearch.self, forKey: .data))
-        case .preview: self = .preview(try values.decode(VideoMatchPreview.self, forKey: .data))
-        case .choose: self = .choose(try values.decode(VideoMatchOutcome.self, forKey: .data))
-        case .again: self = .again(try values.decode(VideoMatchOutcome.self, forKey: .data))
+        let action = try values.decode(Action.self, forKey: .action)
+        let data = try values.nestedContainer(keyedBy: DataKey.self, forKey: .data)
+        let album = try data.decodeIfPresent(String.self, forKey: .itemKind) == "album"
+        switch action {
+        case .search:
+            self = album ? .albumSearch(try values.decode(AlbumMatchSearch.self, forKey: .data))
+                         : .search(try values.decode(VideoMatchSearch.self, forKey: .data))
+        case .preview:
+            self = album ? .albumPreview(try values.decode(AlbumMatchPreview.self, forKey: .data))
+                         : .preview(try values.decode(VideoMatchPreview.self, forKey: .data))
+        case .choose: self = .choose(try values.decode(LibraryMatchOutcome.self, forKey: .data))
+        case .again: self = .again(try values.decode(LibraryMatchOutcome.self, forKey: .data))
         }
     }
 }
 
-struct VideoMatchFlow {
-    struct Pending {
-        let id: UInt64
-        let action: LibraryRequest.Kind
-    }
+struct LibraryMatchPending {
+    let id: UInt64
+    let action: LibraryRequest.Kind
+}
 
+struct VideoMatchFlow {
     let item: LibraryItem
-    var pending: Pending?
+    var pending: LibraryMatchPending?
     var search: VideoMatchSearch?
     var candidate: VideoMatchCandidate?
     var preview: VideoMatchPreview?

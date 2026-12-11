@@ -37,7 +37,7 @@ impl MusicProvider for Mb {
     async fn release(&self, id: &str) -> Result<Release> {
         self.calls.lock().unwrap().push(format!("release {id}"));
         let (title, artist, aid) = match id {
-            "winter" => ("Winter Rooms", "Halden Quartet", "a1"),
+            "winter" | "winter-corrected" => ("Winter Rooms", "Halden Quartet", "a1"),
             _ => ("Locked Songs", "Locked Band", "lb"),
         };
         Ok(Release {
@@ -150,7 +150,12 @@ impl MusicProvider for Mb {
             vec![]
         })
     }
-    async fn front_cover(&self, _r: &str, _g: Option<&str>) -> Result<Option<Bytes>> {
+    async fn front_cover(&self, release: &str, _g: Option<&str>) -> Result<Option<Bytes>> {
+        if release == "winter-corrected" {
+            return Err(huehuecoyotl_metadata::MetaError::Network(
+                "cover unavailable".into(),
+            ));
+        }
         Ok(None)
     }
 }
@@ -432,4 +437,13 @@ fn songs_artists_and_following() {
         (a["locked"].as_bool(), a["matchedVia"].is_null()),
         (Some(true), true)
     );
+
+    // Report the chosen match even when the optional artwork request fails after saving it.
+    core.match_choose(19, winter, r#"{"id":"winter-corrected","kind":"release"}"#);
+    assert_eq!(answer(&rx, 19)["newItemId"], winter);
+    core.match_search(20, winter, r#"{"text":"Winter Rooms","artist":""}"#);
+    let search = answer(&rx, 20);
+    assert_eq!(search["current"]["releaseId"], "winter-corrected");
+    assert_eq!(search["current"]["locked"], true);
+    assert_eq!(search["candidates"][0]["artist"], "");
 }

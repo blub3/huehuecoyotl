@@ -788,6 +788,7 @@ struct MatchReply {
 enum MatchKind {
     Movie,
     Show,
+    Release,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1042,7 +1043,8 @@ enum Request {
         item_id: i64,
         text: String,
         year: Option<u16>,
-        kind: MatchKind,
+        kind: Option<MatchKind>,
+        artist: Option<String>,
     },
     MatchPreview {
         id: u64,
@@ -1510,8 +1512,11 @@ impl Request {
                 text,
                 year,
                 kind,
+                artist,
             } => {
-                let query = serde_json::json!({ "text": text, "year": year, "kind": kind });
+                let query = serde_json::json!({
+                    "text": text, "year": year, "kind": kind, "artist": artist,
+                });
                 core.match_search(id, item_id, &query.to_string());
             }
             Self::MatchPreview {

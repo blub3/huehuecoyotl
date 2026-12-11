@@ -26,8 +26,8 @@ struct VideoMatchSheet: View {
             episode = file.episode.map(String.init) ?? ""
         }
 
-        var choice: VideoMatchChoice.File {
-            VideoMatchChoice.File(fileId: id, season: Int(season), episode: Int(episode))
+        var choice: LibraryMatchChoice.File {
+            LibraryMatchChoice.File(fileId: id, season: Int(season), episode: Int(episode))
         }
     }
 

@@ -291,6 +291,10 @@ struct LibraryCatalogView: View {
                 Button("Play Album") { library.playMusic(itemID: item.id, session: session) }
                     .disabled(library.isPreparingMusicPlayback)
                 MusicEnqueueActions(library: library, session: session, itemID: item.id)
+                Button("Fix MusicBrainz Match…") {
+                    library.beginAlbumMatching(itemID: item.id, title: item.title,
+                                               artist: item.artist.isEmpty ? item.subtitle : item.artist)
+                }
             } else if item.kind == .artist {
                 Button("Play Artist") { library.playMusic(itemID: item.id, session: session) }
                     .disabled(item.albums == 0 || library.isPreparingMusicPlayback)

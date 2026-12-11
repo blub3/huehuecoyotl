@@ -277,7 +277,7 @@ struct LibraryEvent: Decodable {
     let storageDir: String?
     let paths: [String]?
     let offlineGroupState: OfflineGroupState?
-    let matching: VideoMatchReply?
+    let matching: LibraryMatchReply?
     let total: Int?
     let offset: Int?
     let path: String?
@@ -422,6 +422,7 @@ struct LibraryRequest: Encodable {
     var online: Bool?
     var speed: Double?
     var author: String?
+    var artist: String?
     var work: String?
     var watched: Bool?
     var ticket: UInt64?
@@ -430,7 +431,7 @@ struct LibraryRequest: Encodable {
     var state: ProgressState?
     var text: String?
     var year: Int?
-    var choice: VideoMatchChoice?
+    var choice: LibraryMatchChoice?
     var spec: NetworkSpec?
     var password: String?
     var trackPreferences: TrackPreferences?

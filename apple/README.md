@@ -85,6 +85,12 @@ For local folders, including shares mounted in Finder, select the original
 source folder to authorize writes for the edit. **Save Tags** updates the
 files and refreshes the catalog. The results list any skipped or failed files.
 
+Choose **Fix MusicBrainz Match…** on an album to search by title and optional
+artist, or paste a MusicBrainz release or release-group link. Compare editions by
+date, country, label, and format, and review their track titles and lengths
+alongside the library. **Use This Release** saves a manual match in the catalog.
+MusicBrainz matching uses **Look Up Metadata Online** in **Settings → Metadata**.
+
 Control-click a track, album, or artist to **Play Next** or **Add to Queue**.
 Open **Music Queue** from the toolbar or Now Playing to drag tracks into a
 new order, move them from the context menu, play from a specific track, or

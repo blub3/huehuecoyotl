@@ -24,6 +24,10 @@ struct HuehuecoyotlApp: App {
                 openSettings: {
                     settingsSection = .sources
                     openWindow(id: "settings")
+                },
+                openMetadataSettings: {
+                    settingsSection = .metadata
+                    openWindow(id: "settings")
                 }
             )
             .fileImporter(isPresented: $showsFilePicker, allowedContentTypes: [

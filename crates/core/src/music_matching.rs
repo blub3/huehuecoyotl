@@ -592,6 +592,7 @@ pub(crate) async fn preview_album(inner: &Arc<Inner>, album: i64, release: &str)
         .count();
     Ok(json!({
         "itemId": album,
+        "itemKind": "album",
         "change": "none",
         "tracks": rows,
         "agree": agree,

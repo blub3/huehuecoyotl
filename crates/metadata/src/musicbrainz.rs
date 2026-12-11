@@ -377,7 +377,10 @@ impl MusicProvider for MusicBrainz {
         title: &str,
         tracks: Option<u32>,
     ) -> Result<Vec<ReleaseHit>> {
-        let mut q = format!("release:{} AND artist:{}", phrase(title), phrase(artist));
+        let mut q = format!("release:{}", phrase(title));
+        if !artist.trim().is_empty() {
+            q.push_str(&format!(" AND artist:{}", phrase(artist)));
+        }
         if let Some(n) = tracks {
             q.push_str(&format!(" AND tracks:{n}"));
         }
