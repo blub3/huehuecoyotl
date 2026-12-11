@@ -8,15 +8,18 @@ final class MacPlaybackSession: ObservableObject {
     let native = PlaybackSession()
     @Published private(set) var mkv: MKVPlayback?
     @Published private(set) var music: CatalogMusicPlayback?
+    @Published private(set) var musicOutputDevices: [String: String] = [:]
     @Published var musicAudioPreferences: MusicAudioPreferences {
         didSet {
             guard oldValue != musicAudioPreferences else { return }
             musicDefaults.set(musicAudioPreferences.bitPerfect, forKey: "musicBitPerfect")
             musicDefaults.set(musicAudioPreferences.replayGain.rawValue, forKey: "musicReplayGain")
+            musicDefaults.set(musicAudioPreferences.deviceUID, forKey: "musicOutputDeviceUID")
             music?.updateAudioPreferences(musicAudioPreferences)
         }
     }
     private let musicDefaults: UserDefaults
+    private let musicDevices = CoyotlMusicDevices()
     private var musicChanges: AnyCancellable?
     private var musicVolume: Double
     private let musicCaptureURL: URL?
@@ -170,9 +173,17 @@ final class MacPlaybackSession: ObservableObject {
         self.musicDefaults = musicDefaults
         musicAudioPreferences = MusicAudioPreferences(
             bitPerfect: musicDefaults.bool(forKey: "musicBitPerfect"),
-            replayGain: musicDefaults.string(forKey: "musicReplayGain").flatMap(ReplayGainMode.init(rawValue:)) ?? .off
+            replayGain: musicDefaults.string(forKey: "musicReplayGain").flatMap(ReplayGainMode.init(rawValue:)) ?? .off,
+            deviceUID: musicDefaults.string(forKey: "musicOutputDeviceUID") ?? ""
         )
         musicVolume = initialMusicVolume
+        musicOutputDevices = musicDevices.namesByUID
+        musicDevices.changed = { [weak self] in
+            guard let self else { return }
+            let devices = self.musicDevices.namesByUID
+            if self.musicOutputDevices != devices { self.musicOutputDevices = devices }
+            self.music?.refreshAudioRoute()
+        }
         nativeChanges = native.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }

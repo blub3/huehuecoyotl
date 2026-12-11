@@ -43,18 +43,103 @@ static MusicFormat readFormat(mpv_handle *player, const char *property) {
     return result;
 }
 
-static BOOL ownsDefaultAudioDevice(void) {
-    AudioObjectPropertyAddress address = {kAudioHardwarePropertyDefaultOutputDevice,
-                                          kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+static AudioObjectPropertyAddress globalProperty(AudioObjectPropertySelector selector) {
+    return (AudioObjectPropertyAddress){selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+}
+
+static AudioDeviceID defaultAudioDevice(void) {
+    AudioObjectPropertyAddress address = globalProperty(kAudioHardwarePropertyDefaultOutputDevice);
     AudioDeviceID device = kAudioObjectUnknown;
     UInt32 size = sizeof device;
-    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, NULL, &size, &device) != noErr ||
-        device == kAudioObjectUnknown) return NO;
-    address.mSelector = kAudioDevicePropertyHogMode;
-    pid_t owner = -1;
-    size = sizeof owner;
-    return AudioObjectGetPropertyData(device, &address, 0, NULL, &size, &owner) == noErr && owner == getpid();
+    return AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, NULL, &size, &device) == noErr
+        ? device : kAudioObjectUnknown;
 }
+
+static NSString *deviceString(AudioDeviceID device, AudioObjectPropertySelector selector) {
+    if (device == kAudioObjectUnknown) return nil;
+    AudioObjectPropertyAddress address = globalProperty(selector);
+    CFStringRef value = NULL;
+    UInt32 size = sizeof value;
+    if (AudioObjectGetPropertyData(device, &address, 0, NULL, &size, &value) != noErr) return nil;
+    return CFBridgingRelease(value);
+}
+
+static BOOL isOutputDevice(AudioDeviceID device) {
+    AudioObjectPropertyAddress streams = {kAudioDevicePropertyStreams, kAudioDevicePropertyScopeOutput,
+                                          kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    return device != kAudioObjectUnknown &&
+           AudioObjectGetPropertyDataSize(device, &streams, 0, NULL, &size) == noErr && size > 0;
+}
+
+static AudioDeviceID audioDeviceForUID(NSString *uid) {
+    AudioObjectPropertyAddress address = globalProperty(kAudioHardwarePropertyTranslateUIDToDevice);
+    CFStringRef qualifier = (__bridge CFStringRef)uid;
+    AudioDeviceID device = kAudioObjectUnknown;
+    UInt32 size = sizeof device;
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, sizeof qualifier, &qualifier, &size, &device) != noErr ||
+        !isOutputDevice(device)) return kAudioObjectUnknown;
+    return device;
+}
+
+static BOOL ownsAudioDevice(AudioDeviceID device) {
+    AudioObjectPropertyAddress address = globalProperty(kAudioDevicePropertyHogMode);
+    pid_t owner = -1;
+    UInt32 size = sizeof owner;
+    return device != kAudioObjectUnknown &&
+        AudioObjectGetPropertyData(device, &address, 0, NULL, &size, &owner) == noErr && owner == getpid();
+}
+
+@implementation CoyotlMusicDevices {
+    AudioObjectPropertyListenerBlock _listener;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (!self) return nil;
+    __weak CoyotlMusicDevices *weakSelf = self;
+    _listener = ^(__unused UInt32 count, __unused const AudioObjectPropertyAddress *addresses) {
+        CoyotlMusicDevices *devices = weakSelf;
+        if (devices.changed) devices.changed();
+    };
+    AudioObjectPropertyAddress deviceList = globalProperty(kAudioHardwarePropertyDevices);
+    AudioObjectPropertyAddress defaultDevice = globalProperty(kAudioHardwarePropertyDefaultOutputDevice);
+    AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &deviceList, dispatch_get_main_queue(), _listener);
+    AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &defaultDevice, dispatch_get_main_queue(), _listener);
+    return self;
+}
+
+- (NSDictionary<NSString *, NSString *> *)namesByUID {
+    AudioObjectPropertyAddress address = globalProperty(kAudioHardwarePropertyDevices);
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &address, 0, NULL, &size) != noErr) return @{};
+    NSMutableData *data = [NSMutableData dataWithLength:size];
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, NULL, &size, data.mutableBytes) != noErr) return @{};
+
+    NSMutableDictionary<NSString *, NSString *> *outputs = [NSMutableDictionary dictionary];
+    const AudioDeviceID *devices = data.bytes;
+    for (size_t i = 0; i < size / sizeof *devices; ++i) {
+        if (!isOutputDevice(devices[i])) continue;
+        NSString *uid = deviceString(devices[i], kAudioDevicePropertyDeviceUID);
+        NSString *name = deviceString(devices[i], kAudioObjectPropertyName);
+        if (uid.length && name.length) outputs[uid] = name;
+    }
+    return [outputs copy];
+}
+
+- (void)dealloc {
+    AudioObjectPropertyAddress devices = globalProperty(kAudioHardwarePropertyDevices);
+    AudioObjectPropertyAddress defaultDevice = globalProperty(kAudioHardwarePropertyDefaultOutputDevice);
+    AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &devices, dispatch_get_main_queue(), _listener);
+    AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &defaultDevice, dispatch_get_main_queue(), _listener);
+}
+@end
+
+typedef NS_ENUM(NSInteger, MusicRoute) {
+    MusicRouteExclusive,
+    MusicRouteShared,
+    MusicRouteDefaultFallback,
+};
 
 @implementation CoyotlMusicOutput {
     mpv_handle *_player;
@@ -62,8 +147,11 @@ static BOOL ownsDefaultAudioDevice(void) {
     BOOL _ready;
     BOOL _capturesPCM;
     BOOL _bitPerfect;
-    BOOL _usingSharedFallback;
     BOOL _signalNeedsUpdate;
+    NSString *_deviceUID;
+    AudioDeviceID _preferredDevice;
+    AudioDeviceID _defaultDevice;
+    MusicRoute _route;
 }
 
 - (instancetype)initWithCaptureURL:(NSURL *)captureURL {
@@ -87,7 +175,14 @@ static BOOL ownsDefaultAudioDevice(void) {
         mpv_set_option_string(_player, "ao", "pcm");
         mpv_set_option_string(_player, "ao-pcm-file", captureURL.fileSystemRepresentation);
         mpv_set_option_string(_player, "ao-pcm-waveheader", "yes");
+    } else {
+        // Keep the queue entry alive while we try a working route if an output cannot open.
+        mpv_set_option_string(_player, "audio-fallback-to-null", "yes");
+        mpv_set_option_string(_player, "ao", "coreaudio");
     }
+    _deviceUID = @"";
+    _route = MusicRouteShared;
+    _defaultDevice = defaultAudioDevice();
 
     int result = mpv_initialize(_player);
     if (result >= 0) result = mpv_stream_cb_add_ro(_player, "coyotl", NULL, coyotl_stream_open);
@@ -187,14 +282,26 @@ static BOOL ownsDefaultAudioDevice(void) {
 
 - (void)updateSignal {
     char *driver = mpv_get_property_string(_player, "current-ao");
-    BOOL exclusiveDriver = driver && strcmp(driver, "coreaudio_exclusive") == 0;
+    if (!driver) return;
+    BOOL exclusiveDriver = strcmp(driver, "coreaudio_exclusive") == 0;
+    BOOL noOutput = strcmp(driver, "null") == 0;
     mpv_free(driver);
-    BOOL exclusive = _bitPerfect && exclusiveDriver && ownsDefaultAudioDevice();
-    if (_bitPerfect && exclusiveDriver && !exclusive && !_usingSharedFallback) {
-        // Core Audio can open the direct driver without granting hog mode. Use its shared
-        // output in that case, without replacing the current playlist entry or its successor.
-        _usingSharedFallback = YES;
-        mpv_set_property_string(_player, "ao", "coreaudio");
+    if (!_capturesPCM && !noOutput && exclusiveDriver != (_route == MusicRouteExclusive)) return;
+    AudioDeviceID device = _route != MusicRouteDefaultFallback && _deviceUID.length
+        ? _preferredDevice : defaultAudioDevice();
+    BOOL exclusive = _route == MusicRouteExclusive && exclusiveDriver && ownsAudioDevice(device);
+    if (_route == MusicRouteExclusive && (noOutput || (exclusiveDriver && !exclusive))) {
+        // The direct driver may open without acquiring hog mode. Try the same device in shared mode.
+        [self applyAudioRoute:MusicRouteShared];
+        return;
+    }
+    if (noOutput && _route == MusicRouteShared && _deviceUID.length) {
+        [self applyAudioRoute:MusicRouteDefaultFallback];
+        return;
+    }
+    if (noOutput) {
+        [self setPlaybackPaused:YES];
+        if (_signalChanged) _signalChanged((CoyotlMusicSignal){.unavailable = true}, nil, nil);
         return;
     }
     if (!_signalChanged) return;
@@ -205,7 +312,38 @@ static BOOL ownsDefaultAudioDevice(void) {
                    source.format[0] && strcmp(source.format, output.format) == 0 &&
                    source.layout[0] && strcmp(source.layout, output.layout) == 0;
     _signalChanged((CoyotlMusicSignal){source.rate, source.channels, output.rate, output.channels,
-                                      exclusive, matches});
+                                      exclusive, matches, _route == MusicRouteDefaultFallback, false},
+                   _capturesPCM ? nil : deviceString(device, kAudioDevicePropertyDeviceUID),
+                   _capturesPCM ? nil : deviceString(device, kAudioObjectPropertyName));
+}
+
+- (void)applyAudioRoute:(MusicRoute)route {
+    _route = route;
+    const char *driver = route == MusicRouteExclusive ? "coreaudio_exclusive" : "coreaudio";
+    NSString *device = route != MusicRouteDefaultFallback && _deviceUID.length
+        ? [NSString stringWithFormat:@"%s/%@", driver, _deviceUID] : @"auto";
+    mpv_set_property_string(_player, "audio-device", device.UTF8String);
+    mpv_set_property_string(_player, "ao", driver);
+    _signalNeedsUpdate = YES;
+}
+
+- (void)refreshAudioRoute {
+    [self selectDevice:_deviceUID bitPerfect:_bitPerfect];
+}
+
+- (void)selectDevice:(NSString *)uid bitPerfect:(BOOL)bitPerfect {
+    if (!_player || _capturesPCM) return;
+    AudioDeviceID preferred = uid.length ? audioDeviceForUID(uid) : kAudioObjectUnknown;
+    AudioDeviceID systemDefault = defaultAudioDevice();
+    if (_bitPerfect == bitPerfect && [_deviceUID isEqualToString:uid] && _preferredDevice == preferred &&
+        (_defaultDevice == systemDefault || (preferred != kAudioObjectUnknown && _route != MusicRouteDefaultFallback))) return;
+    _deviceUID = [uid copy];
+    _bitPerfect = bitPerfect;
+    _preferredDevice = preferred;
+    _defaultDevice = systemDefault;
+    MusicRoute route = uid.length && preferred == kAudioObjectUnknown
+        ? MusicRouteDefaultFallback : (bitPerfect ? MusicRouteExclusive : MusicRouteShared);
+    [self applyAudioRoute:route];
 }
 
 - (void)setPlaybackPaused:(BOOL)paused {
@@ -223,20 +361,13 @@ static BOOL ownsDefaultAudioDevice(void) {
 }
 
 - (void)configureBitPerfect:(BOOL)bitPerfect replayGain:(NSString *)replayGain
-                      rate:(double)rate volume:(double)volume {
+                      rate:(double)rate volume:(double)volume deviceUID:(NSString *)deviceUID {
     if (!_player) return;
     double effectiveRate = bitPerfect ? 1.0 : rate;
     mpv_set_property(_player, "speed", MPV_FORMAT_DOUBLE, &effectiveRate);
     setMusicProcessing(_player, bitPerfect, replayGain.UTF8String);
     if (!bitPerfect) mpv_set_property(_player, "volume", MPV_FORMAT_DOUBLE, &volume);
-    if (_bitPerfect == bitPerfect) return;
-    _bitPerfect = bitPerfect;
-    _usingSharedFallback = NO;
-    _signalNeedsUpdate = YES;
-    if (!_capturesPCM) {
-        // Explicit driver preference permits shared Core Audio if the direct driver fails to open.
-        mpv_set_property_string(_player, "ao", bitPerfect ? "coreaudio_exclusive,coreaudio" : "");
-    }
+    [self selectDevice:deviceUID bitPerfect:bitPerfect];
 }
 
 - (void)seekToSeconds:(double)position {

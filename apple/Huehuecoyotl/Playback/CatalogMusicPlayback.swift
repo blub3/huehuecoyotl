@@ -18,6 +18,8 @@ enum ReplayGainMode: String, CaseIterable {
 struct MusicAudioPreferences: Equatable {
     var bitPerfect = false
     var replayGain = ReplayGainMode.off
+    // An empty UID follows the system output instead of pinning one device.
+    var deviceUID = ""
 }
 
 @MainActor
@@ -41,14 +43,22 @@ final class CatalogMusicPlayback: ObservableObject {
         let outputChannels: Int64
         let exclusive: Bool
         let formatMatches: Bool
+        let usingDefaultFallback: Bool
+        let unavailable: Bool
+        let deviceUID: String?
+        let deviceName: String?
 
-        init(_ signal: CoyotlMusicSignal) {
+        init(_ signal: CoyotlMusicSignal, deviceUID: String?, deviceName: String?) {
             sourceRate = signal.sourceRate
             sourceChannels = signal.sourceChannels
             outputRate = signal.outputRate
             outputChannels = signal.outputChannels
             exclusive = signal.exclusive
             formatMatches = signal.formatMatches
+            usingDefaultFallback = signal.usingDefaultFallback
+            unavailable = signal.unavailable
+            self.deviceUID = deviceUID
+            self.deviceName = deviceName
         }
     }
 
@@ -113,9 +123,10 @@ final class CatalogMusicPlayback: ObservableObject {
                 if pausing { self.checkpoint() }
             }
         }
-        output.signalChanged = { [weak self] signal in
+        output.signalChanged = { [weak self] signal, uid, name in
             guard let self else { return }
-            let path = signal.outputRate > 0 ? SignalPath(signal) : nil
+            let path = signal.outputRate > 0 || signal.unavailable
+                ? SignalPath(signal, deviceUID: uid, deviceName: name) : nil
             if self.signalPath != path { self.signalPath = path }
         }
         applyAudioPreferences()
@@ -131,14 +142,20 @@ final class CatalogMusicPlayback: ObservableObject {
     }
 
     func updateAudioPreferences(_ preferences: MusicAudioPreferences) {
-        if audioPreferences.bitPerfect != preferences.bitPerfect { signalPath = nil }
+        if audioPreferences.bitPerfect != preferences.bitPerfect || audioPreferences.deviceUID != preferences.deviceUID {
+            signalPath = nil
+        }
         audioPreferences = preferences
         applyAudioPreferences()
     }
 
     private func applyAudioPreferences() {
         output.configure(bitPerfect: audioPreferences.bitPerfect, replayGain: audioPreferences.replayGain.rawValue,
-                         rate: speed, volume: volume)
+                         rate: speed, volume: volume, deviceUID: audioPreferences.deviceUID)
+    }
+
+    func refreshAudioRoute() {
+        output.refreshAudioRoute()
     }
 
     func replaceFollowing(_ track: MusicTicket?, for ticket: UInt64) {
@@ -165,7 +182,7 @@ final class CatalogMusicPlayback: ObservableObject {
     }
 
     func togglePlayback() {
-        guard !status.ended else { return }
+        guard !status.ended, signalPath?.unavailable != true else { return }
         output.setPlaybackPaused(!status.paused)
     }
 
@@ -298,7 +315,7 @@ struct CatalogMusicControls: View {
                     Label(status.isPlaying ? "Pause" : "Play", systemImage: status.isPlaying ? "pause.fill" : "play.fill")
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!status.ready && !status.ended)
+                .disabled((!status.ready && !status.ended) || playback.signalPath?.unavailable == true)
                 PlaybackSpeedMenu(speed: playback.effectiveSpeed) { session.changePlaybackSpeed($0) }
                     .disabled(!session.canChangePlaybackSpeed || status.ended)
                 Label("Volume", systemImage: "speaker.wave.2")
@@ -321,22 +338,29 @@ struct CatalogMusicControls: View {
     }
 }
 
-private struct MusicSignalDetails: View {
+struct MusicSignalDetails: View {
     let path: CatalogMusicPlayback.SignalPath
     let preferences: MusicAudioPreferences
 
     var body: some View {
         VStack(spacing: 4) {
-            if path.exclusive && path.formatMatches {
-                Label("Bit-perfect", systemImage: "checkmark.circle")
+            if let deviceName = path.deviceName {
+                Text(deviceName)
+            }
+            if path.unavailable {
+                Label("Audio Output Unavailable", systemImage: "speaker.slash")
+            } else if path.exclusive && path.formatMatches {
+                Label("Exclusive Output · Bit-perfect", systemImage: "checkmark.circle")
             } else if path.exclusive {
                 Label("Exclusive Output · Converted", systemImage: "waveform")
+            } else if path.usingDefaultFallback {
+                Label("Shared Output · Using System Default", systemImage: "speaker.wave.2")
             } else if preferences.bitPerfect {
                 Label("Shared Output · Exclusive Access Unavailable", systemImage: "speaker.wave.2")
             } else {
                 Label("Shared Output", systemImage: "speaker.wave.2")
             }
-            if path.sourceRate > 0 {
+            if path.sourceRate > 0, path.outputRate > 0 {
                 Text("Source \(path.sourceRate) Hz, \(path.sourceChannels) ch · Output \(path.outputRate) Hz, \(path.outputChannels) ch")
             }
         }

@@ -58,6 +58,19 @@ struct LibrarySettings: View {
     private var playback: some View {
         Form {
             Section("Music") {
+                Picker("Music Output", selection: $session.musicAudioPreferences.deviceUID) {
+                    Text("System Default").tag("")
+                    if !session.musicAudioPreferences.deviceUID.isEmpty,
+                       session.musicOutputDevices[session.musicAudioPreferences.deviceUID] == nil {
+                        Text("Unavailable Device").tag(session.musicAudioPreferences.deviceUID)
+                    }
+                    ForEach(session.musicOutputDevices.keys.sorted(by: compareMusicDevices), id: \.self) { uid in
+                        Text(session.musicOutputDevices[uid] ?? "").tag(uid)
+                    }
+                }
+                if let music = session.music, let path = music.signalPath, !music.status.ended {
+                    MusicSignalDetails(path: path, preferences: music.audioPreferences)
+                }
                 Toggle("Bit-perfect Music", isOn: $session.musicAudioPreferences.bitPerfect)
                 Text("Requests exclusive access to the system audio output. App volume is fixed at 100%, speed at 1×, and ReplayGain is bypassed.")
                     .foregroundStyle(.secondary)
@@ -91,6 +104,12 @@ struct LibrarySettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private func compareMusicDevices(_ first: String, _ second: String) -> Bool {
+        let comparison = (session.musicOutputDevices[first] ?? "").localizedStandardCompare(
+            session.musicOutputDevices[second] ?? "")
+        return comparison == .orderedSame ? first < second : comparison == .orderedAscending
     }
 
     private var metadata: some View {

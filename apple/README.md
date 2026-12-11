@@ -64,6 +64,14 @@ output sample rates and channel counts, and whether the output is exclusive,
 converted, or shared. If exclusive access is unavailable, playback continues in
 shared mode.
 
+Use **Music Output** to follow **System Default** or choose a connected Core
+Audio device for catalog music. You can switch devices during playback, and
+the app remembers the selection. Settings and Now Playing show the active
+device and whether Core Audio granted exclusive access. If the device can't
+open exclusively, the app tries it in shared mode. If the device is unavailable,
+playback uses the system default in shared mode and the app remembers the
+preferred device for when it reconnects.
+
 In **Music → Artists**, search artist names and open an artist to browse releases
 by type and find albums they appear on. **Music → Tracks** lists artist, album,
 duration, audio format, and play count. Search, sort, or filter the track list,
