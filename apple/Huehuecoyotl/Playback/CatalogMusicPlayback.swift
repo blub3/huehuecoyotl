@@ -2,6 +2,24 @@ import Foundation
 import HuehuecoyotlPlayback
 import SwiftUI
 
+enum ReplayGainMode: String, CaseIterable {
+    case off = "no"
+    case track, album
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .off: "Off"
+        case .track: "Track"
+        case .album: "Album"
+        }
+    }
+}
+
+struct MusicAudioPreferences: Equatable {
+    var bitPerfect = false
+    var replayGain = ReplayGainMode.off
+}
+
 @MainActor
 final class CatalogMusicPlayback: ObservableObject {
     struct Status: Equatable {
@@ -14,6 +32,24 @@ final class CatalogMusicPlayback: ObservableObject {
         var failure: String?
 
         var isPlaying: Bool { ready && !paused && !buffering && !ended && failure == nil }
+    }
+
+    struct SignalPath: Equatable {
+        let sourceRate: Int64
+        let sourceChannels: Int64
+        let outputRate: Int64
+        let outputChannels: Int64
+        let exclusive: Bool
+        let formatMatches: Bool
+
+        init(_ signal: CoyotlMusicSignal) {
+            sourceRate = signal.sourceRate
+            sourceChannels = signal.sourceChannels
+            outputRate = signal.outputRate
+            outputChannels = signal.outputChannels
+            exclusive = signal.exclusive
+            formatMatches = signal.formatMatches
+        }
     }
 
     private final class TicketLease {
@@ -39,6 +75,8 @@ final class CatalogMusicPlayback: ObservableObject {
     }
 
     @Published private(set) var status = Status()
+    @Published private(set) var signalPath: SignalPath?
+    @Published private(set) var audioPreferences: MusicAudioPreferences
     @Published private(set) var speed: Double
     @Published private(set) var volume: Double
     @Published private var current: Entry?
@@ -48,14 +86,17 @@ final class CatalogMusicPlayback: ObservableObject {
     private let library: RustLibrary
 
     var source: MediaSource? { current?.source }
+    var effectiveSpeed: Double { audioPreferences.bitPerfect ? PlaybackSpeed.normal : speed }
+    var effectiveVolume: Double { audioPreferences.bitPerfect ? 100 : volume }
     var onAdvance: ((MusicTicket) -> Void)?
     var onEnd: (() -> Void)?
 
     init(track: MusicTicket, next: MusicTicket?, startAt: UInt64, library: RustLibrary,
-         speed: Double, volume: Double, captureURL: URL?) {
+         speed: Double, volume: Double, audioPreferences: MusicAudioPreferences, captureURL: URL?) {
         self.library = library
         self.speed = speed
         self.volume = volume
+        self.audioPreferences = audioPreferences
         output = CoyotlMusicOutput(capture: captureURL)
         output.started = { [weak self] id in self?.started(id) }
         output.finished = { [weak self] id, completed, error in
@@ -72,6 +113,12 @@ final class CatalogMusicPlayback: ObservableObject {
                 if pausing { self.checkpoint() }
             }
         }
+        output.signalChanged = { [weak self] signal in
+            guard let self else { return }
+            let path = signal.outputRate > 0 ? SignalPath(signal) : nil
+            if self.signalPath != path { self.signalPath = path }
+        }
+        applyAudioPreferences()
 
         current = load(track, append: false, startAt: startAt)
         guard current != nil else {
@@ -80,9 +127,18 @@ final class CatalogMusicPlayback: ObservableObject {
             return
         }
         if let next { following = load(next, append: true, startAt: 0) }
-        output.setPlaybackRate(speed)
-        output.setVolumePercent(volume)
         output.setPlaybackPaused(false)
+    }
+
+    func updateAudioPreferences(_ preferences: MusicAudioPreferences) {
+        if audioPreferences.bitPerfect != preferences.bitPerfect { signalPath = nil }
+        audioPreferences = preferences
+        applyAudioPreferences()
+    }
+
+    private func applyAudioPreferences() {
+        output.configure(bitPerfect: audioPreferences.bitPerfect, replayGain: audioPreferences.replayGain.rawValue,
+                         rate: speed, volume: volume)
     }
 
     func replaceFollowing(_ track: MusicTicket?, for ticket: UInt64) {
@@ -118,11 +174,13 @@ final class CatalogMusicPlayback: ObservableObject {
     }
 
     func changeSpeed(_ speed: Double) {
+        guard !audioPreferences.bitPerfect else { return }
         self.speed = speed
         output.setPlaybackRate(speed)
     }
 
     func changeVolume(_ volume: Double) {
+        guard !audioPreferences.bitPerfect else { return }
         self.volume = min(max(volume, 0), 100)
         output.setVolumePercent(self.volume)
     }
@@ -160,6 +218,7 @@ final class CatalogMusicPlayback: ObservableObject {
         following = nil
         completedCurrent = false
         status = Status()
+        signalPath = nil
         _ = output.discardUpcoming()
         onAdvance?(next.ticket)
     }
@@ -240,20 +299,48 @@ struct CatalogMusicControls: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!status.ready && !status.ended)
-                PlaybackSpeedMenu(speed: playback.speed) { session.changePlaybackSpeed($0) }
+                PlaybackSpeedMenu(speed: playback.effectiveSpeed) { session.changePlaybackSpeed($0) }
                     .disabled(!session.canChangePlaybackSpeed || status.ended)
                 Label("Volume", systemImage: "speaker.wave.2")
                     .labelStyle(.iconOnly)
                 Slider(value: Binding(
-                    get: { playback.volume },
+                    get: { playback.effectiveVolume },
                     set: { playback.changeVolume($0) }
                 ), in: 0...100)
                 .frame(maxWidth: 140)
                 .accessibilityLabel("Volume")
+                .disabled(playback.audioPreferences.bitPerfect)
+            }
+            if let path = playback.signalPath, !status.ended {
+                MusicSignalDetails(path: path, preferences: playback.audioPreferences)
             }
         }
         .frame(maxWidth: 520)
         .padding(24)
         .onChange(of: session.mediaID) { _ in seeking = false }
+    }
+}
+
+private struct MusicSignalDetails: View {
+    let path: CatalogMusicPlayback.SignalPath
+    let preferences: MusicAudioPreferences
+
+    var body: some View {
+        VStack(spacing: 4) {
+            if path.exclusive && path.formatMatches {
+                Label("Bit-perfect", systemImage: "checkmark.circle")
+            } else if path.exclusive {
+                Label("Exclusive Output · Converted", systemImage: "waveform")
+            } else if preferences.bitPerfect {
+                Label("Shared Output · Exclusive Access Unavailable", systemImage: "speaker.wave.2")
+            } else {
+                Label("Shared Output", systemImage: "speaker.wave.2")
+            }
+            if path.sourceRate > 0 {
+                Text("Source \(path.sourceRate) Hz, \(path.sourceChannels) ch · Output \(path.outputRate) Hz, \(path.outputChannels) ch")
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
     }
 }

@@ -57,6 +57,19 @@ struct LibrarySettings: View {
 
     private var playback: some View {
         Form {
+            Section("Music") {
+                Toggle("Bit-perfect Music", isOn: $session.musicAudioPreferences.bitPerfect)
+                Text("Requests exclusive access to the system audio output. App volume is fixed at 100%, speed at 1×, and ReplayGain is bypassed.")
+                    .foregroundStyle(.secondary)
+                Picker("ReplayGain", selection: $session.musicAudioPreferences.replayGain) {
+                    ForEach(ReplayGainMode.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .disabled(session.musicAudioPreferences.bitPerfect)
+                Text("Track adjusts each song’s loudness. Album applies the same gain across the album when the files include ReplayGain tags.")
+                    .foregroundStyle(.secondary)
+            }
             Section("Audiobooks") {
                 Picker("Default Speed", selection: $library.audiobookPreferences.defaultSpeed) {
                     ForEach(AudiobookPreferences.speeds, id: \.self) { speed in

@@ -31,6 +31,7 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 - Shuffle the macOS music queue and repeat one track or the full queue using the shared Linux queue behavior.
 - Create, edit, play, and save personal playlists on macOS, with all six Linux smart playlists.
 - Preload the next track in the macOS music queue for gapless playback across compatible tracks.
+- Add ReplayGain and exclusive Core Audio playback for macOS catalog music, with signal status in Now Playing.
 - Browse books, authors, series and narrators on macOS, with audiobook chapters, resume, speed, and sleep timers.
 - Set default audiobook speed and skip intervals in macOS Playback settings.
 - Keep macOS Keychain checks silent at launch and let users authorize saved sign-in from Settings.

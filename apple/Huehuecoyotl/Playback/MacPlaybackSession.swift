@@ -8,6 +8,15 @@ final class MacPlaybackSession: ObservableObject {
     let native = PlaybackSession()
     @Published private(set) var mkv: MKVPlayback?
     @Published private(set) var music: CatalogMusicPlayback?
+    @Published var musicAudioPreferences: MusicAudioPreferences {
+        didSet {
+            guard oldValue != musicAudioPreferences else { return }
+            musicDefaults.set(musicAudioPreferences.bitPerfect, forKey: "musicBitPerfect")
+            musicDefaults.set(musicAudioPreferences.replayGain.rawValue, forKey: "musicReplayGain")
+            music?.updateAudioPreferences(musicAudioPreferences)
+        }
+    }
+    private let musicDefaults: UserDefaults
     private var musicChanges: AnyCancellable?
     private var musicVolume: Double
     private let musicCaptureURL: URL?
@@ -128,11 +137,13 @@ final class MacPlaybackSession: ObservableObject {
         }
     }
 
-    var playbackSpeed: Double { music?.speed ?? mkv?.speed ?? Double(native.player.defaultRate) }
+    var playbackSpeed: Double { music?.effectiveSpeed ?? mkv?.speed ?? Double(native.player.defaultRate) }
 
     var playbackSpeedRange: ClosedRange<Double> {
         let range: ClosedRange<Double>
-        if music?.status.ready == true || mkv?.status.ready == true {
+        if music?.audioPreferences.bitPerfect == true {
+            return PlaybackSpeed.normal...PlaybackSpeed.normal
+        } else if music?.status.ready == true || mkv?.status.ready == true {
             range = PlaybackSpeed.range
         } else if case .ready = native.state, mkv == nil {
             range = nativePlaybackSpeedRange
@@ -154,8 +165,13 @@ final class MacPlaybackSession: ObservableObject {
         return size.width > 0 && size.height > 0
     }
 
-    init(musicCaptureURL: URL? = nil, initialMusicVolume: Double = 100) {
+    init(musicCaptureURL: URL? = nil, initialMusicVolume: Double = 100, musicDefaults: UserDefaults = .standard) {
         self.musicCaptureURL = musicCaptureURL
+        self.musicDefaults = musicDefaults
+        musicAudioPreferences = MusicAudioPreferences(
+            bitPerfect: musicDefaults.bool(forKey: "musicBitPerfect"),
+            replayGain: musicDefaults.string(forKey: "musicReplayGain").flatMap(ReplayGainMode.init(rawValue:)) ?? .off
+        )
         musicVolume = initialMusicVolume
         nativeChanges = native.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -212,7 +228,8 @@ final class MacPlaybackSession: ObservableObject {
                    onAdvance: @escaping (UUID, MusicTicket) -> Void) {
         close()
         let playback = CatalogMusicPlayback(track: track, next: next, startAt: startAt, library: library,
-                                            speed: musicSpeed, volume: musicVolume, captureURL: musicCaptureURL)
+                                            speed: musicSpeed, volume: musicVolume,
+                                            audioPreferences: musicAudioPreferences, captureURL: musicCaptureURL)
         music = playback
         musicChanges = playback.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()

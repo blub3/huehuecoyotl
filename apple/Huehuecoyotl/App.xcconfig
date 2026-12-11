@@ -11,6 +11,6 @@ PRODUCT_BUNDLE_IDENTIFIER = io.github.blub3.Huehuecoyotl
 PRODUCT_NAME = $(TARGET_NAME)
 HEADER_SEARCH_PATHS = $(inherited) "$(DERIVED_FILE_DIR)/mpv/include"
 LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/../Frameworks
-OTHER_LDFLAGS = $(inherited) "$(DERIVED_FILE_DIR)/libhuehuecoyotl_apple_api.a" -L "$(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)" -lmpv -framework OpenGL -framework Security -framework SystemConfiguration -lresolv
+OTHER_LDFLAGS = $(inherited) "$(DERIVED_FILE_DIR)/libhuehuecoyotl_apple_api.a" -L "$(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)" -lmpv -framework CoreAudio -framework OpenGL -framework Security -framework SystemConfiguration -lresolv
 SWIFT_OBJC_BRIDGING_HEADER = Huehuecoyotl/Library/AppleCore.h
 SWIFT_EMIT_LOC_STRINGS = YES

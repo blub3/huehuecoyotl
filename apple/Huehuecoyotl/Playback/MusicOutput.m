@@ -1,15 +1,69 @@
 #import "MusicOutput.h"
 
+#import <CoreAudio/CoreAudio.h>
 #import <math.h>
 #import <mpv/stream_cb.h>
+#import <unistd.h>
 #import "../../../app/src/musicoptions.h"
 
 extern int coyotl_stream_open(void *context, char *uri, mpv_stream_cb_info *info);
+
+typedef struct {
+    int64_t rate;
+    int64_t channels;
+    char format[24];
+    char layout[128];
+} MusicFormat;
+
+static MusicFormat readFormat(mpv_handle *player, const char *property) {
+    MusicFormat result = {0};
+    mpv_node node;
+    if (mpv_get_property(player, property, MPV_FORMAT_NODE, &node) < 0) return result;
+    if (node.format == MPV_FORMAT_NODE_MAP) {
+        const mpv_node_list *fields = node.u.list;
+        for (int i = 0; i < fields->num; ++i) {
+            const char *key = fields->keys[i];
+            const mpv_node value = fields->values[i];
+            if (value.format == MPV_FORMAT_INT64 && strcmp(key, "samplerate") == 0) {
+                result.rate = value.u.int64;
+            } else if (value.format == MPV_FORMAT_INT64 && strcmp(key, "channel-count") == 0) {
+                result.channels = value.u.int64;
+            } else if (value.format == MPV_FORMAT_STRING && strcmp(key, "format") == 0) {
+                size_t length = strlcpy(result.format, value.u.string, sizeof result.format);
+                // Planar and interleaved forms carry the same samples.
+                if (length > 0 && length < sizeof result.format && result.format[length - 1] == 'p') {
+                    result.format[length - 1] = '\0';
+                }
+            } else if (value.format == MPV_FORMAT_STRING && strcmp(key, "channels") == 0) {
+                strlcpy(result.layout, value.u.string, sizeof result.layout);
+            }
+        }
+    }
+    mpv_free_node_contents(&node);
+    return result;
+}
+
+static BOOL ownsDefaultAudioDevice(void) {
+    AudioObjectPropertyAddress address = {kAudioHardwarePropertyDefaultOutputDevice,
+                                          kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    AudioDeviceID device = kAudioObjectUnknown;
+    UInt32 size = sizeof device;
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, NULL, &size, &device) != noErr ||
+        device == kAudioObjectUnknown) return NO;
+    address.mSelector = kAudioDevicePropertyHogMode;
+    pid_t owner = -1;
+    size = sizeof owner;
+    return AudioObjectGetPropertyData(device, &address, 0, NULL, &size, &owner) == noErr && owner == getpid();
+}
 
 @implementation CoyotlMusicOutput {
     mpv_handle *_player;
     NSTimer *_timer;
     BOOL _ready;
+    BOOL _capturesPCM;
+    BOOL _bitPerfect;
+    BOOL _usingSharedFallback;
+    BOOL _signalNeedsUpdate;
 }
 
 - (instancetype)initWithCaptureURL:(NSURL *)captureURL {
@@ -29,6 +83,7 @@ extern int coyotl_stream_open(void *context, char *uri, mpv_stream_cb_info *info
     mpv_set_option_string(_player, "pause", "yes");
     if (captureURL) {
         // The audio regression harness uses the same transport with a PCM sink.
+        _capturesPCM = YES;
         mpv_set_option_string(_player, "ao", "pcm");
         mpv_set_option_string(_player, "ao-pcm-file", captureURL.fileSystemRepresentation);
         mpv_set_option_string(_player, "ao-pcm-waveheader", "yes");
@@ -100,9 +155,13 @@ extern int coyotl_stream_open(void *context, char *uri, mpv_stream_cb_info *info
         if (event->event_id == MPV_EVENT_START_FILE) {
             const mpv_event_start_file *start = event->data;
             _ready = NO;
+            _signalNeedsUpdate = YES;
             if (_started) _started(start->playlist_entry_id);
         } else if (event->event_id == MPV_EVENT_FILE_LOADED) {
             _ready = YES;
+            _signalNeedsUpdate = YES;
+        } else if (event->event_id == MPV_EVENT_AUDIO_RECONFIG) {
+            _signalNeedsUpdate = YES;
         } else if (event->event_id == MPV_EVENT_END_FILE) {
             const mpv_event_end_file *end = event->data;
             _ready = NO;
@@ -112,6 +171,10 @@ extern int coyotl_stream_open(void *context, char *uri, mpv_stream_cb_info *info
             }
         }
     }
+    if (_player && _ready && _signalNeedsUpdate) {
+        _signalNeedsUpdate = NO;
+        [self updateSignal];
+    }
     if (!_player || !_status) return;
     double position = 0, duration = 0;
     int paused = 0, buffering = 0;
@@ -120,6 +183,29 @@ extern int coyotl_stream_open(void *context, char *uri, mpv_stream_cb_info *info
     mpv_get_property(_player, "pause", MPV_FORMAT_FLAG, &paused);
     mpv_get_property(_player, "paused-for-cache", MPV_FORMAT_FLAG, &buffering);
     _status(position, duration, _ready, paused != 0, buffering != 0);
+}
+
+- (void)updateSignal {
+    char *driver = mpv_get_property_string(_player, "current-ao");
+    BOOL exclusiveDriver = driver && strcmp(driver, "coreaudio_exclusive") == 0;
+    mpv_free(driver);
+    BOOL exclusive = _bitPerfect && exclusiveDriver && ownsDefaultAudioDevice();
+    if (_bitPerfect && exclusiveDriver && !exclusive && !_usingSharedFallback) {
+        // Core Audio can open the direct driver without granting hog mode. Use its shared
+        // output in that case, without replacing the current playlist entry or its successor.
+        _usingSharedFallback = YES;
+        mpv_set_property_string(_player, "ao", "coreaudio");
+        return;
+    }
+    if (!_signalChanged) return;
+    MusicFormat source = readFormat(_player, "audio-params");
+    MusicFormat output = readFormat(_player, "audio-out-params");
+    BOOL matches = source.rate > 0 && source.rate == output.rate &&
+                   source.channels > 0 && source.channels == output.channels &&
+                   source.format[0] && strcmp(source.format, output.format) == 0 &&
+                   source.layout[0] && strcmp(source.layout, output.layout) == 0;
+    _signalChanged((CoyotlMusicSignal){source.rate, source.channels, output.rate, output.channels,
+                                      exclusive, matches});
 }
 
 - (void)setPlaybackPaused:(BOOL)paused {
@@ -134,6 +220,23 @@ extern int coyotl_stream_open(void *context, char *uri, mpv_stream_cb_info *info
 
 - (void)setVolumePercent:(double)volume {
     if (_player) mpv_set_property_async(_player, 0, "volume", MPV_FORMAT_DOUBLE, &volume);
+}
+
+- (void)configureBitPerfect:(BOOL)bitPerfect replayGain:(NSString *)replayGain
+                      rate:(double)rate volume:(double)volume {
+    if (!_player) return;
+    double effectiveRate = bitPerfect ? 1.0 : rate;
+    mpv_set_property(_player, "speed", MPV_FORMAT_DOUBLE, &effectiveRate);
+    setMusicProcessing(_player, bitPerfect, replayGain.UTF8String);
+    if (!bitPerfect) mpv_set_property(_player, "volume", MPV_FORMAT_DOUBLE, &volume);
+    if (_bitPerfect == bitPerfect) return;
+    _bitPerfect = bitPerfect;
+    _usingSharedFallback = NO;
+    _signalNeedsUpdate = YES;
+    if (!_capturesPCM) {
+        // Explicit driver preference permits shared Core Audio if the direct driver fails to open.
+        mpv_set_property_string(_player, "ao", bitPerfect ? "coreaudio_exclusive,coreaudio" : "");
+    }
 }
 
 - (void)seekToSeconds:(double)position {

@@ -30,18 +30,22 @@ static inline int setMusicOptions(mpv_handle *mpv)
     return rejected;
 }
 
-// Issue #9: bit-perfect mode on the running handle: exclusive access where the output offers it,
-// no audio filters, ReplayGain off and the software volume at 100 %. Off: shared access and the
-// ReplayGain choice ("no", "track" or "album"). mpv already forces no sample rate or format, and
-// with gapless-audio=weak it reopens the device when the format changes between tracks.
-static inline void setBitPerfect(mpv_handle *mpv, bool on, const char *replayGain)
+// Keep the music signal unchanged in bit-perfect mode. Otherwise use the selected ReplayGain mode.
+static inline void setMusicProcessing(mpv_handle *mpv, bool bitPerfect, const char *replayGain)
 {
-    mpv_set_property_string(mpv, "audio-exclusive", on ? "yes" : "no");
-    if (on) {
+    if (bitPerfect) {
         mpv_set_property_string(mpv, "af", "");
         mpv_set_property_string(mpv, "replaygain", "no");
         mpv_set_property_string(mpv, "volume", "100");
     } else {
         mpv_set_property_string(mpv, "replaygain", replayGain);
     }
+}
+
+// Issue #9: request exclusive access where the audio driver supports it. With gapless-audio=weak,
+// mpv reopens the output when the format changes between tracks.
+static inline void setBitPerfect(mpv_handle *mpv, bool on, const char *replayGain)
+{
+    mpv_set_property_string(mpv, "audio-exclusive", on ? "yes" : "no");
+    setMusicProcessing(mpv, on, replayGain);
 }

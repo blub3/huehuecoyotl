@@ -54,6 +54,16 @@ libmpv engine to preload the next track for gapless playback when consecutive
 tracks use a compatible audio format. A format change may reopen the audio
 output. AVFoundation still plays supported files opened outside the catalog.
 
+In **Settings → Playback → Music**, set **ReplayGain** to **Off**, **Track**, or
+**Album**. Track mode uses each track’s gain tag, while Album mode preserves
+volume differences within an album. **Bit-perfect Music** requests exclusive
+access to the system audio output and plays at 1× and 100% app volume with
+ReplayGain bypassed. Turning it off during playback restores the previous music
+speed, volume, and ReplayGain selection. Now Playing shows the source and
+output sample rates and channel counts, and whether the output is exclusive,
+converted, or shared. If exclusive access is unavailable, playback continues in
+shared mode.
+
 In **Music → Artists**, search artist names and open an artist to browse releases
 by type and find albums they appear on. **Music → Tracks** lists artist, album,
 duration, audio format, and play count. Search, sort, or filter the track list,
