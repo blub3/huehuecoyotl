@@ -242,6 +242,7 @@ struct LibraryEvent: Decodable {
         case playlistSaved = "playlist_saved"
         case musicQueue = "music_queue"
         case musicTickets = "music_tickets"
+        case musicTags = "music_tags"
         case offlineGroupState = "offline_group_state"
         case continueWatching = "continue_watching"
         case watchStateChanged = "watch_state_changed"
@@ -269,6 +270,7 @@ struct LibraryEvent: Decodable {
     let started: UInt64?
     let musicQueue: MusicQueue?
     let musicTickets: MusicTickets?
+    let tagReply: MusicTagReply?
     let recent: [RecentVideo]?
     let downloads: [LibraryDownload]?
     let usedBytes: UInt64?
@@ -332,6 +334,7 @@ struct LibraryRequest: Encodable {
         case bookMatch = "book_match"
         case musicQueueState = "music_queue_state"
         case musicQueueMode = "music_queue_mode"
+        case musicTags = "music_tags"
         case insertMusic = "insert_music"
         case moveMusic = "move_music"
         case removeMusic = "remove_music"
@@ -405,6 +408,7 @@ struct LibraryRequest: Encodable {
     var afterEnd: Bool?
     var shuffle: Bool?
     var repeatMode: MusicRepeatMode?
+    var tagRequest: MusicTagRequest?
     var fileId: Int64?
     var downloadId: Int64?
     var replacing: [String]?

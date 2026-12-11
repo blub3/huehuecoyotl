@@ -43,6 +43,7 @@
 		A0010000000000000000002A /* MusicPlaylistsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000002A /* MusicPlaylistsView.swift */; };
 		A0010000000000000000002C /* MusicOutput.m in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000002C /* MusicOutput.m */; };
 		A0010000000000000000002D /* CatalogMusicPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000002D /* CatalogMusicPlayback.swift */; };
+		A0010000000000000000002E /* MusicTagEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000002E /* MusicTagEditor.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -103,6 +104,7 @@
 		A0020000000000000000002B /* MusicOutput.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MusicOutput.h; sourceTree = "<group>"; };
 		A0020000000000000000002C /* MusicOutput.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MusicOutput.m; sourceTree = "<group>"; };
 		A0020000000000000000002D /* CatalogMusicPlayback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogMusicPlayback.swift; sourceTree = "<group>"; };
+		A0020000000000000000002E /* MusicTagEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicTagEditor.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -171,6 +173,7 @@
 				A00200000000000000000025 /* ArtistDetailView.swift */,
 				A00200000000000000000026 /* MusicQueueView.swift */,
 				A0020000000000000000002A /* MusicPlaylistsView.swift */,
+				A0020000000000000000002E /* MusicTagEditor.swift */,
 				A0020000000000000000000F /* AppleCore.h */,
 				A00200000000000000000016 /* LibraryArtwork.swift */,
 				A00200000000000000000017 /* LibraryDetailView.swift */,
@@ -311,6 +314,7 @@
 				A0010000000000000000001E /* ArtistDetailView.swift in Sources */,
 				A0010000000000000000001F /* MusicQueueView.swift in Sources */,
 				A0010000000000000000002A /* MusicPlaylistsView.swift in Sources */,
+				A0010000000000000000002E /* MusicTagEditor.swift in Sources */,
 				A0010000000000000000000C /* MKVView.m in Sources */,
 				A0010000000000000000002C /* MusicOutput.m in Sources */,
 				A0010000000000000000002D /* CatalogMusicPlayback.swift in Sources */,

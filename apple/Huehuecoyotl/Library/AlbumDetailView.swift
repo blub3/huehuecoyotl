@@ -55,6 +55,7 @@ struct AlbumDetailView: View {
                         .disabled(!album.playable || library.isPreparingMusicPlayback)
                         Button("Add to Playlist…") { library.choosePlaylist(for: album.id) }
                             .disabled(!album.playable || library.isChangingPlaylist)
+                        Button("Edit Tags…") { library.editMusicTags(album.id) }
                     }
                 }
             }

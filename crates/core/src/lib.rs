@@ -400,6 +400,7 @@ struct Inner {
     library_move_error: Mutex<Option<String>>,
     /// Issue #157: sources that refused a tag write, shown as read-only until the app restarts.
     read_only_sources: Mutex<HashSet<i64>>,
+    tag_writes: tokio::sync::Mutex<()>,
     /// The "add network share" dialog's connection: (settings key, source).
     probe: Mutex<Option<(String, Arc<dyn RemoteSource>)>>,
     /// Issue #149: the last merge by hand, undoable for a short while.
@@ -643,6 +644,7 @@ impl Core {
             offline: Mutex::default(),
             library_move_error: Mutex::default(),
             read_only_sources: Mutex::default(),
+            tag_writes: tokio::sync::Mutex::default(),
             probe: Mutex::default(),
             merge_undo: Mutex::default(),
             gates: Mutex::default(),

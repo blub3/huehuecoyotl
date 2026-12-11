@@ -34,13 +34,16 @@ struct ArtistDetailView: View {
                         Text(artist.biography).foregroundStyle(.secondary).textSelection(.enabled)
                     }
                     if !artist.albums.isEmpty {
-                        Button {
-                            library.playMusic(itemID: artist.id, session: session)
-                        } label: {
-                            Label("Play Artist", systemImage: "play.fill")
+                        HStack {
+                            Button {
+                                library.playMusic(itemID: artist.id, session: session)
+                            } label: {
+                                Label("Play Artist", systemImage: "play.fill")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(library.isPreparingMusicPlayback)
+                            Button("Edit Tags…") { library.editMusicTags(artist.id) }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(library.isPreparingMusicPlayback)
                     }
                 }
             }

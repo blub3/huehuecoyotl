@@ -150,5 +150,7 @@ struct MusicEnqueueActions: View {
         .disabled(library.musicQueue == nil || library.isChangingMusicQueue)
         Button("Add to Playlist…") { library.choosePlaylist(for: itemID, versionID: versionID) }
             .disabled(library.isChangingPlaylist)
+        Divider()
+        Button("Edit Tags…") { library.editMusicTags(itemID) }
     }
 }

@@ -294,6 +294,21 @@ impl EventReceiver {
                 kind,
                 json,
             } => {
+                if matches!(
+                    kind.as_str(),
+                    "tagPlan" | "tagValues" | "tagPreview" | "tagResult"
+                ) {
+                    return self.send(match serde_json::from_str::<serde_json::Value>(&json) {
+                        Ok(data) => Message::MusicTags {
+                            request_id,
+                            tag_reply: serde_json::json!({ "kind": kind, "data": data }),
+                        },
+                        Err(_) => Message::Error {
+                            request_id,
+                            message: "The library returned an invalid music tag response.".into(),
+                        },
+                    });
+                }
                 if matches!(kind.as_str(), "playlists" | "playlist" | "playlistSaved") {
                     return self.send(match serde_json::from_str::<serde_json::Value>(&json) {
                         Ok(data) if kind == "playlists" => Message::PlaylistList {
@@ -442,6 +457,10 @@ enum Message {
     },
     MusicTickets {
         music_tickets: serde_json::Value,
+    },
+    MusicTags {
+        request_id: u64,
+        tag_reply: serde_json::Value,
     },
     Episodes {
         request_id: u64,
@@ -950,6 +969,10 @@ enum Request {
     MusicQueueState {
         id: u64,
     },
+    MusicTags {
+        id: u64,
+        tag_request: MusicTagRequest,
+    },
     MusicQueueMode {
         id: u64,
         shuffle: bool,
@@ -1278,6 +1301,58 @@ impl BrowseSort {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum MusicTagAction {
+    Plan,
+    Values,
+    Preview,
+    Write,
+}
+
+#[derive(Deserialize)]
+struct MusicTagRequest {
+    action: MusicTagAction,
+    item: Option<i64>,
+    scope: Option<String>,
+    scope_id: Option<i64>,
+    changes: Option<serde_json::Value>,
+    write_ids: Option<bool>,
+    targets: Option<Vec<MusicTagTarget>>,
+    writable_sources: Option<Vec<i64>>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct MusicTagTarget {
+    #[serde(rename(serialize = "fileId"))]
+    file_id: i64,
+    file: String,
+    size: i64,
+    mtime: i64,
+}
+
+impl MusicTagRequest {
+    fn submit(self, core: &Core, id: u64) {
+        let action = match self.action {
+            MusicTagAction::Plan => "tagPlan",
+            MusicTagAction::Values => "tagValues",
+            MusicTagAction::Preview => "tagPreview",
+            MusicTagAction::Write => "tagWrite",
+        };
+        let args = serde_json::json!({
+            "item": self.item,
+            "scope": self.scope,
+            "id": self.scope_id,
+            "changes": self.changes,
+            "writeIds": self.write_ids,
+            "targets": self.targets,
+            "writableSources": self.writable_sources,
+            "nativeFolderAccess": true,
+        });
+        core.library_call(id, action, &args.to_string());
+    }
+}
+
 impl Request {
     fn submit(self, core: &Core) {
         match self {
@@ -1393,6 +1468,7 @@ impl Request {
             }
             Self::AdvanceMusic { ticket } => core.queue_advanced(ticket),
             Self::MusicQueueState { id } => core.queue_state(id),
+            Self::MusicTags { id, tag_request } => tag_request.submit(core, id),
             Self::MusicQueueMode {
                 id,
                 shuffle,

@@ -203,6 +203,7 @@ final class MediaLibrary: ObservableObject {
     @Published private(set) var isSavingMetadataKey = false
     @Published private(set) var metadataMessage: String?
     @Published private(set) var matching: VideoMatchFlow?
+    @Published private(set) var musicTagEditor: MusicTagEditor?
     @Published private(set) var networkFolder: NetworkFolder?
     @Published private(set) var networkTitle: String?
     @Published private(set) var networkError: String?
@@ -446,11 +447,30 @@ final class MediaLibrary: ObservableObject {
             }
             self?.bridge = nil
             self?.isLoadingPage = false
+            self?.musicTagEditor?.fail(id: nil, message: String(localized: "The music library closed."))
         }
     }
 
     func flush() async {
+        await musicTagEditor?.waitForWrite()
         await bridge?.flush()
+    }
+
+    func editMusicTags(_ itemID: Int64) {
+        guard bridge != nil, musicTagEditor == nil else { return }
+        let editor = MusicTagEditor { [weak self] request in
+            guard let self, let bridge = self.bridge else { return nil }
+            let id = self.nextID()
+            bridge.submit(.init(type: .musicTags, id: id, tagRequest: request))
+            return id
+        }
+        musicTagEditor = editor
+        editor.open(itemID)
+    }
+
+    func closeMusicTagEditor() {
+        guard musicTagEditor?.isWriting != true else { return }
+        musicTagEditor = nil
     }
 
     func refreshHome() {
@@ -1624,6 +1644,10 @@ final class MediaLibrary: ObservableObject {
                 musicRequest = nil
                 if !request.automatic { advanceMusicIfReady(session: session) }
             }
+        case .musicTags:
+            if let id = event.requestId, let reply = event.tagReply {
+                musicTagEditor?.receive(reply, id: id)
+            }
         case .musicTickets:
             if let tickets = event.musicTickets { receiveMusic(tickets, session: session) }
         case .episodes:
@@ -1758,6 +1782,7 @@ final class MediaLibrary: ObservableObject {
             if pendingOfflineGroupRefresh.remove(itemID) != nil { requestOfflineGroup(itemID) }
         case .error:
             guard let id = event.requestId else { return }
+            if musicTagEditor?.fail(id: id, message: event.message) == true { return }
             if receivePlaylistError(id, message: event.message) { return }
             if let change = sourceChange, change.requestID == id {
                 finishSourceChange(change, succeeded: false)

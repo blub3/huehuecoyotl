@@ -77,6 +77,14 @@ by type and find albums they appear on. **Music → Tracks** lists artist, album
 duration, audio format, and play count. Search, sort, or filter the track list,
 then select a track or use **Play Tracks** to play the current results in order.
 
+Choose **Edit Tags…** on a track, album, or artist. Pick the scope and edit
+the fields that apply to it. When a MusicBrainz match has values, you can fill
+in those tags and choose to write its identifiers. **Review Changes** shows
+the before and after values and flags offline, read-only, and archived files.
+For local folders, including shares mounted in Finder, select the original
+source folder to authorize writes for the edit. **Save Tags** updates the
+files and refreshes the catalog. The results list any skipped or failed files.
+
 Control-click a track, album, or artist to **Play Next** or **Add to Queue**.
 Open **Music Queue** from the toolbar or Now Playing to drag tracks into a
 new order, move them from the context menu, play from a specific track, or

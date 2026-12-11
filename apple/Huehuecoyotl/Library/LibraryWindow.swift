@@ -92,6 +92,14 @@ struct LibraryWindow: View {
             AddToMusicPlaylistSheet(library: library, item: item)
         }
         .sheet(isPresented: Binding(
+            get: { library.musicTagEditor != nil },
+            set: { if !$0 { library.closeMusicTagEditor() } }
+        )) {
+            if let editor = library.musicTagEditor {
+                MusicTagEditorSheet(editor: editor) { library.closeMusicTagEditor() }
+            }
+        }
+        .sheet(isPresented: Binding(
             get: { library.matching != nil },
             set: { if !$0 { library.closeMatching() } }
         )) {
