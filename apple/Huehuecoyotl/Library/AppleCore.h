@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #import "../Playback/MKVView.h"
+#import "../Playback/MusicOutput.h"
 
 typedef struct CoyotlCore CoyotlCore;
 typedef void (*CoyotlEventCallback)(void *context, const uint8_t *bytes, size_t count);

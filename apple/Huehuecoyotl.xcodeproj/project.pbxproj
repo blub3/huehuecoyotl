@@ -41,6 +41,8 @@
 		A00100000000000000000028 /* Audiobook.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000028 /* Audiobook.swift */; };
 		A00100000000000000000029 /* AudiobookViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000029 /* AudiobookViews.swift */; };
 		A0010000000000000000002A /* MusicPlaylistsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000002A /* MusicPlaylistsView.swift */; };
+		A0010000000000000000002C /* MusicOutput.m in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000002C /* MusicOutput.m */; };
+		A0010000000000000000002D /* CatalogMusicPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000002D /* CatalogMusicPlayback.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -98,6 +100,9 @@
 		A00200000000000000000028 /* Audiobook.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Audiobook.swift; sourceTree = "<group>"; };
 		A00200000000000000000029 /* AudiobookViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudiobookViews.swift; sourceTree = "<group>"; };
 		A0020000000000000000002A /* MusicPlaylistsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicPlaylistsView.swift; sourceTree = "<group>"; };
+		A0020000000000000000002B /* MusicOutput.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MusicOutput.h; sourceTree = "<group>"; };
+		A0020000000000000000002C /* MusicOutput.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MusicOutput.m; sourceTree = "<group>"; };
+		A0020000000000000000002D /* CatalogMusicPlayback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogMusicPlayback.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -187,6 +192,9 @@
 			children = (
 				A00200000000000000000011 /* MKVView.m */,
 				A00200000000000000000012 /* MKVView.h */,
+				A0020000000000000000002B /* MusicOutput.h */,
+				A0020000000000000000002C /* MusicOutput.m */,
+				A0020000000000000000002D /* CatalogMusicPlayback.swift */,
 				A00200000000000000000013 /* MKVPlayer.swift */,
 			A0020000000000000000001F /* ChapterControls.swift */,
 			A00200000000000000000020 /* PlaybackSpeedControls.swift */,
@@ -304,6 +312,8 @@
 				A0010000000000000000001F /* MusicQueueView.swift in Sources */,
 				A0010000000000000000002A /* MusicPlaylistsView.swift in Sources */,
 				A0010000000000000000000C /* MKVView.m in Sources */,
+				A0010000000000000000002C /* MusicOutput.m in Sources */,
+				A0010000000000000000002D /* CatalogMusicPlayback.swift in Sources */,
 				A0010000000000000000000D /* MKVPlayer.swift in Sources */,
 				A0010000000000000000000E /* MacPlaybackSession.swift in Sources */,
 				A0010000000000000000000F /* LibraryArtwork.swift in Sources */,

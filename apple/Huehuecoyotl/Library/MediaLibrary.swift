@@ -321,6 +321,7 @@ final class MediaLibrary: ObservableObject {
     @Published private var playbackRequest: PlaybackRequest?
     @Published private var musicRequest: MusicRequest?
     @Published private var musicPlayback: MusicPlayback?
+    private var waitingForMusicSuccessor: UInt64?
     private var followingEpisodeRequest: UInt64?
     private var autoplayAfterLookup: UUID?
     private var recentRequest: UInt64?
@@ -1183,6 +1184,10 @@ final class MediaLibrary: ObservableObject {
         let id = nextID()
         musicRequest = MusicRequest(id: id, opensPlayer: opensPlayer, presentsPlayer: presentsPlayer,
                                     automatic: automatic)
+        if !opensPlayer, let music = session.music {
+            waitingForMusicSuccessor = id
+            music.discardFollowing()
+        }
         return id
     }
 
@@ -1326,7 +1331,7 @@ final class MediaLibrary: ObservableObject {
     private func cancelPendingPlayback() {
         playbackRequest = nil
         bookPlayRequest = nil
-        if musicRequest?.opensPlayer == true { musicRequest?.cancelled = true }
+        musicRequest?.cancelled = true
         autoplayAfterLookup = nil
     }
 
@@ -1341,6 +1346,7 @@ final class MediaLibrary: ObservableObject {
 
     private func leaveMusicPlayback() {
         musicPlayback = nil
+        waitingForMusicSuccessor = nil
     }
 
     private func closeMusic(session: MacPlaybackSession) {
@@ -1349,40 +1355,51 @@ final class MediaLibrary: ObservableObject {
         session.close()
     }
 
-    private func openMusic(_ track: MusicTicket, startAt: UInt64, session: MacPlaybackSession) -> Bool {
-        let source = track.isNetwork
-            ? MediaSource(catalogStream: track.url, title: track.entry.title)
-            : MediaSource(fileURL: URL(fileURLWithPath: track.url), title: track.entry.title)
-        guard let source, let bridge else {
+    private func openMusic(_ track: MusicTicket, next: MusicTicket?, startAt: UInt64, session: MacPlaybackSession) {
+        guard let bridge else {
             release(track.ticket)
-            errorMessage = String(localized: "The library did not return a playable track.")
-            return false
+            if let next { release(next.ticket) }
+            return
         }
-        session.open(source, startAt: startAt, tracking: .init(ticket: track.ticket, library: bridge, music: true))
+        waitingForMusicSuccessor = nil
+        session.openMusic(track: track, next: next, startAt: startAt, library: bridge) { [weak self] mediaID, track in
+            guard let self, self.musicPlayback != nil else { return }
+            self.musicPlayback = MusicPlayback(mediaID: mediaID, ticket: track)
+            bridge.submit(.init(type: .advanceMusic, id: nil, ticket: track.ticket))
+        }
         musicPlayback = MusicPlayback(mediaID: session.mediaID, ticket: track)
-        return true
+        if let failure = session.playbackFailure { errorMessage = failure }
     }
 
     private func receiveMusic(_ tickets: MusicTickets, session: MacPlaybackSession) {
-        // The native player opens the next track after the core commits the queue transition.
-        if let next = tickets.next { release(next.ticket) }
         switch tickets.action {
         case .play:
             guard let request = musicRequest, request.id == tickets.requestId else {
                 if let current = tickets.current { release(current.ticket) }
+                if let next = tickets.next { release(next.ticket) }
                 return
             }
             musicRequest = nil
-            guard let track = tickets.current else { return }
-            guard request.opensPlayer, !request.cancelled else {
-                release(track.ticket)
+            guard let track = tickets.current, !request.cancelled else {
+                if let current = tickets.current { release(current.ticket) }
+                if let next = tickets.next { release(next.ticket) }
                 return
             }
-            if openMusic(track, startAt: tickets.startMs ?? 0, session: session) {
-                didOpenPlayback(presentsPlayer: request.presentsPlayer)
-            }
+            openMusic(track, next: tickets.next, startAt: tickets.startMs ?? 0, session: session)
+            didOpenPlayback(presentsPlayer: request.presentsPlayer)
         case .next:
-            break
+            if let waitingForMusicSuccessor, waitingForMusicSuccessor != tickets.requestId {
+                if let next = tickets.next { release(next.ticket) }
+                return
+            }
+            waitingForMusicSuccessor = nil
+            guard let ticket = tickets.currentTicket, let music = session.music,
+                  let musicPlayback, musicPlayback.ticket.ticket == ticket,
+                  musicPlayback.mediaID == session.mediaID, !musicPlayback.ended else {
+                if let next = tickets.next { release(next.ticket) }
+                return
+            }
+            music.replaceFollowing(tickets.next, for: ticket)
         case .stop:
             guard let request = musicRequest, request.id == tickets.requestId else { return }
             musicRequest = nil
@@ -1783,7 +1800,12 @@ final class MediaLibrary: ObservableObject {
                 refreshDownloads()
             } else if let request = musicRequest, request.id == id {
                 musicRequest = nil
+                if waitingForMusicSuccessor == id { waitingForMusicSuccessor = nil }
                 if request.cancelled { return }
+                if !request.automatic { advanceMusicIfReady(session: session) }
+            } else if waitingForMusicSuccessor == id {
+                waitingForMusicSuccessor = nil
+                advanceMusicIfReady(session: session)
             } else if pageRequest == id {
                 pageRequest = nil
                 isLoadingPage = false

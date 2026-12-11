@@ -7,6 +7,10 @@ import HuehuecoyotlPlayback
 final class MacPlaybackSession: ObservableObject {
     let native = PlaybackSession()
     @Published private(set) var mkv: MKVPlayback?
+    @Published private(set) var music: CatalogMusicPlayback?
+    private var musicChanges: AnyCancellable?
+    private var musicVolume: Double
+    private let musicCaptureURL: URL?
     private var nativeChanges: AnyCancellable?
     private var nativePause: AnyCancellable?
     private var nativeEnd: AnyCancellable?
@@ -19,7 +23,6 @@ final class MacPlaybackSession: ObservableObject {
     private var playbackTracks = PlaybackTracks()
     private var videoSpeed = PlaybackSpeed.normal
     private var musicSpeed = PlaybackSpeed.normal
-    private var isCatalogMusic = false
     private var book: BookTracking?
     private var bookSpeed = PlaybackSpeed.normal
 
@@ -35,15 +38,14 @@ final class MacPlaybackSession: ObservableObject {
     struct Tracking {
         let ticket: UInt64
         let library: RustLibrary
-        var music = false
     }
 
     private var preferredSpeed: Double {
-        get { book != nil ? bookSpeed : (isCatalogMusic ? musicSpeed : videoSpeed) }
+        get { book != nil ? bookSpeed : (music != nil ? musicSpeed : videoSpeed) }
         set {
             if book != nil {
                 bookSpeed = newValue
-            } else if isCatalogMusic {
+            } else if music != nil {
                 musicSpeed = newValue
             } else {
                 videoSpeed = newValue
@@ -75,9 +77,10 @@ final class MacPlaybackSession: ObservableObject {
         let ended: Bool
     }
 
-    var source: MediaSource? { mkv?.source ?? native.state.source }
+    var source: MediaSource? { music?.source ?? mkv?.source ?? native.state.source }
 
     var isPlaying: Bool {
+        if let music { return music.status.isPlaying }
         if let mkv { return mkv.status.ready && !mkv.status.paused && !mkv.status.ended }
         return native.player.timeControlStatus == .playing
     }
@@ -89,6 +92,7 @@ final class MacPlaybackSession: ObservableObject {
     }
 
     var playbackFailure: String? {
+        if let failure = music?.status.failure { return failure }
         if let message = mkv?.status.error { return message }
         if case .failed(_, let message) = native.state { return message }
         return nil
@@ -96,7 +100,9 @@ final class MacPlaybackSession: ObservableObject {
 
     func seek(to positionMs: UInt64) {
         let seconds = Double(positionMs) / 1_000
-        if let mkv {
+        if let music {
+            music.seek(to: seconds)
+        } else if let mkv {
             mkv.view?.seek(to: seconds)
         } else {
             native.player.seek(to: CMTime(seconds: seconds, preferredTimescale: 1_000),
@@ -111,7 +117,9 @@ final class MacPlaybackSession: ObservableObject {
     }
 
     func togglePlayback() {
-        if let mkv {
+        if let music {
+            music.togglePlayback()
+        } else if let mkv {
             mkv.view?.togglePlayback()
         } else if isPlaying {
             native.player.pause()
@@ -120,11 +128,11 @@ final class MacPlaybackSession: ObservableObject {
         }
     }
 
-    var playbackSpeed: Double { mkv?.speed ?? Double(native.player.defaultRate) }
+    var playbackSpeed: Double { music?.speed ?? mkv?.speed ?? Double(native.player.defaultRate) }
 
     var playbackSpeedRange: ClosedRange<Double> {
         let range: ClosedRange<Double>
-        if let mkv, mkv.status.ready {
+        if music?.status.ready == true || mkv?.status.ready == true {
             range = PlaybackSpeed.range
         } else if case .ready = native.state, mkv == nil {
             range = nativePlaybackSpeedRange
@@ -146,7 +154,9 @@ final class MacPlaybackSession: ObservableObject {
         return size.width > 0 && size.height > 0
     }
 
-    init() {
+    init(musicCaptureURL: URL? = nil, initialMusicVolume: Double = 100) {
+        self.musicCaptureURL = musicCaptureURL
+        musicVolume = initialMusicVolume
         nativeChanges = native.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
@@ -182,11 +192,10 @@ final class MacPlaybackSession: ObservableObject {
         self.tracking = recordProgress ? tracking : nil
         self.book = book
         bookSpeed = book?.speed ?? PlaybackSpeed.normal
-        isCatalogMusic = tracking?.music == true
         self.access = access
         playbackTracks = tracks
         let ext = source.url.pathExtension.lowercased()
-        let needsAudioDecoder = (tracking?.music == true || book != nil) && !Self.nativeAudioExtensions.contains(ext)
+        let needsAudioDecoder = book != nil && !Self.nativeAudioExtensions.contains(ext)
         if source.url.scheme == "coyotl" || (source.url.isFileURL &&
             (ext == "mkv" || tracks.needsLibmpv || needsAudioDecoder)) {
             let lifetime = recordProgress ? nil : tracking.map(StreamLease.init)
@@ -196,20 +205,50 @@ final class MacPlaybackSession: ObservableObject {
             native.player.defaultRate = Float((1...2).contains(preferredSpeed) ? preferredSpeed : PlaybackSpeed.normal)
             native.open(source, startAt: Double(startAt) / 1_000, startsPaused: startsPaused)
         }
-        if self.tracking != nil || book != nil {
-            let timer = Timer(timeInterval: 10, repeats: true) { [weak self] _ in
-                Task { @MainActor [weak self] in self?.checkpoint(whilePlaying: true) }
-            }
-            self.timer = timer
-            RunLoop.main.add(timer, forMode: .common)
+        if self.tracking != nil || book != nil { startCheckpointTimer() }
+    }
+
+    func openMusic(track: MusicTicket, next: MusicTicket?, startAt: UInt64, library: RustLibrary,
+                   onAdvance: @escaping (UUID, MusicTicket) -> Void) {
+        close()
+        let playback = CatalogMusicPlayback(track: track, next: next, startAt: startAt, library: library,
+                                            speed: musicSpeed, volume: musicVolume, captureURL: musicCaptureURL)
+        music = playback
+        musicChanges = playback.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
         }
+        playback.onAdvance = { [weak self] track in
+            guard let self else { return }
+            self.mediaID = UUID()
+            onAdvance(self.mediaID, track)
+        }
+        playback.onEnd = { [weak self] in
+            guard let self else { return }
+            self.onPlaybackEnded?(self.mediaID)
+        }
+        startCheckpointTimer()
+    }
+
+    private func startCheckpointTimer() {
+        let timer = Timer(timeInterval: 10, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.checkpoint(whilePlaying: true) }
+        }
+        self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     func close() {
         if canChangePlaybackSpeed {
             preferredSpeed = playbackSpeed
         }
-        checkpoint()
+        if let music {
+            musicVolume = music.volume
+            music.close()
+        } else {
+            checkpoint()
+        }
+        musicChanges = nil
+        music = nil
         releaseTicket()
         book = nil
         mkvChanges = nil
@@ -219,7 +258,6 @@ final class MacPlaybackSession: ObservableObject {
         access = nil
         mediaID = UUID()
         didFinishPlayback = false
-        isCatalogMusic = false
     }
 
     func changePlaybackSpeed(_ speed: Double, rememberBookSpeed: Bool = true) {
@@ -227,7 +265,10 @@ final class MacPlaybackSession: ObservableObject {
         let range = playbackSpeedRange
         let requested = book == nil ? speed : (speed * 10).rounded() / 10
         let rate = min(max(requested, range.lowerBound), range.upperBound)
-        if let mkv {
+        if let music {
+            music.changeSpeed(rate)
+            preferredSpeed = music.speed
+        } else if let mkv {
             objectWillChange.send()
             mkv.changeSpeed(rate)
             preferredSpeed = mkv.speed
@@ -304,6 +345,11 @@ final class MacPlaybackSession: ObservableObject {
     }
 
     private func currentProgress() -> Progress? {
+        if let status = music?.status {
+            guard status.ready else { return nil }
+            return Progress(position: status.position, duration: status.duration,
+                            paused: !status.isPlaying, ended: status.ended)
+        }
         if let status = mkv?.status {
             guard status.ready else { return nil }
             return Progress(position: status.position, duration: status.duration,
@@ -315,6 +361,10 @@ final class MacPlaybackSession: ObservableObject {
     }
 
     func checkpoint(whilePlaying: Bool = false) {
+        if let music {
+            music.checkpoint(whilePlaying: whilePlaying)
+            return
+        }
         guard let progress = currentProgress(), !whilePlaying || !progress.paused else { return }
         save(progress)
     }
@@ -338,7 +388,7 @@ final class MacPlaybackSession: ObservableObject {
         }
         guard let tracking else { return }
         tracking.library.submit(LibraryRequest(
-            type: tracking.music ? .musicProgress : .progress, id: nil,
+            type: .progress, id: nil,
             ticket: tracking.ticket, positionMs: UInt64(position),
             durationMs: UInt64(duration),
             state: progress.ended ? .ended : (progress.paused ? .paused : .playing)

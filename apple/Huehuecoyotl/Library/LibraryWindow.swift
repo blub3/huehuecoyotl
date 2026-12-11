@@ -211,6 +211,7 @@ struct LibraryWindow: View {
                     .accessibilityLabel("Playback progress")
                 Button {
                     if library.nowPlayingBook != nil { library.toggleBookPlayback(session: session) }
+                    else if session.music?.status.ended == true { library.resumeMusicQueue(session: session) }
                     else { session.togglePlayback() }
                 } label: {
                     Label(session.isPlaying ? "Pause" : "Play", systemImage: session.isPlaying ? "pause.fill" : "play.fill")

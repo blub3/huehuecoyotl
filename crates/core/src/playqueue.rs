@@ -438,7 +438,7 @@ async fn run(inner: &Arc<Inner>, st: &mut QueueState, op: Op, request_id: u64) -
         }
         Then::Following if st.current != 0 && inner.music_preload => {
             let next = following_json(inner, st).await;
-            json!({ "action": "next", "currentTicket": st.current, "next": next })
+            json!({ "action": "next", "requestId": request_id, "currentTicket": st.current, "next": next })
         }
         Then::Stop => {
             st.current = 0;

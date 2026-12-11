@@ -4,7 +4,7 @@
 #include <mpv/client.h>
 
 // Returns how many options mpv rejected.
-inline int setMusicOptions(mpv_handle *mpv)
+static inline int setMusicOptions(mpv_handle *mpv)
 {
     static const char *const opts[][2] = {
         {"vid", "no"},
@@ -25,8 +25,8 @@ inline int setMusicOptions(mpv_handle *mpv)
         {"replaygain", "no"},
     };
     int rejected = 0;
-    for (const auto &o : opts)
-        if (mpv_set_option_string(mpv, o[0], o[1]) < 0) ++rejected;
+    for (size_t i = 0; i < sizeof opts / sizeof opts[0]; ++i)
+        if (mpv_set_option_string(mpv, opts[i][0], opts[i][1]) < 0) ++rejected;
     return rejected;
 }
 
@@ -34,7 +34,7 @@ inline int setMusicOptions(mpv_handle *mpv)
 // no audio filters, ReplayGain off and the software volume at 100 %. Off: shared access and the
 // ReplayGain choice ("no", "track" or "album"). mpv already forces no sample rate or format, and
 // with gapless-audio=weak it reopens the device when the format changes between tracks.
-inline void setBitPerfect(mpv_handle *mpv, bool on, const char *replayGain)
+static inline void setBitPerfect(mpv_handle *mpv, bool on, const char *replayGain)
 {
     mpv_set_property_string(mpv, "audio-exclusive", on ? "yes" : "no");
     if (on) {

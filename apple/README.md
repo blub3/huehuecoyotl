@@ -49,9 +49,10 @@ In **Settings → Sources**, choose **Add Source…** and select **Music** as th
 folder’s media type. Browse, search, or sort albums, then open an album to
 see its artwork and tracks by disc. **Play Album** starts at the beginning.
 Select a track to start there, and playback continues in album order. Use
-**Next Track** in Now Playing to skip ahead. Common local audio formats use
-AVFoundation, and the shared libmpv engine handles other formats and direct
-network streams.
+**Next Track** in Now Playing to skip ahead. Catalog music uses the shared
+libmpv engine to preload the next track for gapless playback when consecutive
+tracks use a compatible audio format. A format change may reopen the audio
+output. AVFoundation still plays supported files opened outside the catalog.
 
 In **Music → Artists**, search artist names and open an artist to browse releases
 by type and find albums they appear on. **Music → Tracks** lists artist, album,

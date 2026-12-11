@@ -29,6 +29,7 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 - Browse artists, releases, and tracks on macOS, and play the current track search or filter in order.
 - Add music to a persistent macOS queue, reorder or remove tracks, and resume the queue after relaunch.
 - Create, edit, play, and save personal playlists on macOS, with all six Linux smart playlists.
+- Preload the next track in the macOS music queue for gapless playback across compatible tracks.
 - Browse books, authors, series and narrators on macOS, with audiobook chapters, resume, speed, and sleep timers.
 - Set default audiobook speed and skip intervals in macOS Playback settings.
 - Simplify the macOS library sidebar and move source management to Settings. Expand a saved share

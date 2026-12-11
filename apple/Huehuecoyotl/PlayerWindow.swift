@@ -105,6 +105,15 @@ struct PlayerWindow: View {
     private var playback: some View {
         if let book = library.nowPlayingBook {
             AudiobookPlayer(library: library, session: session, book: book).id(book.bookId)
+        } else if let music = session.music {
+            if let message = music.status.failure {
+                playbackError(title: music.source?.title ?? String(localized: "Music"), message: message)
+            } else {
+                CatalogMusicControls(playback: music, session: session) {
+                    if music.status.ended { library.resumeMusicQueue(session: session) }
+                    else { session.togglePlayback() }
+                }
+            }
         } else if let mkv = session.mkv {
             MKVPlayer(playback: mkv, openSubtitle: { openSubtitle() },
                       changeSpeed: { session.changePlaybackSpeed($0) }).id(mkv.id)

@@ -1631,12 +1631,9 @@ pub unsafe extern "C" fn coyotl_apple_open(
             return Err("The library path or language is not valid UTF-8.".to_owned());
         };
         let events = Arc::clone(&receiver);
-        Core::open_with_music_preload(
-            Path::new(directory),
-            language,
-            move |event| events.post(event),
-            false,
-        )
+        Core::open(Path::new(directory), language, move |event| {
+            events.post(event)
+        })
         .map_err(|error| error.message)
     }));
     let message = match open {

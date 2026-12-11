@@ -169,6 +169,7 @@ struct MusicTickets: Decodable {
     let action: Action
     let requestId: UInt64?
     let startMs: UInt64?
+    let currentTicket: UInt64?
     let current: MusicTicket?
     let next: MusicTicket?
 }
@@ -179,6 +180,7 @@ struct MusicTicket: Decodable {
         let artists: String
         let album: String
         let poster: String
+        let durationMs: Int64
     }
 
     let ticket: UInt64
@@ -309,6 +311,7 @@ struct LibraryRequest: Encodable {
         case resumeMusic = "resume_music"
         case stepMusic = "step_music"
         case finishMusic = "finish_music"
+        case advanceMusic = "advance_music"
         case musicProgress = "music_progress"
         case setOfflineStorage = "set_offline_storage"
         case clearOfflineStorage = "clear_offline_storage"
