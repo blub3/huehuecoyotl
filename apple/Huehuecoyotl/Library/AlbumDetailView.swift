@@ -45,13 +45,17 @@ struct AlbumDetailView: View {
                     if !facts.isEmpty {
                         Text(facts.joined(separator: " · ")).foregroundStyle(.secondary)
                     }
-                    Button {
-                        play(album)
-                    } label: {
-                        Label("Play Album", systemImage: "play.fill")
+                    HStack {
+                        Button {
+                            play(album)
+                        } label: {
+                            Label("Play Album", systemImage: "play.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!album.playable || library.isPreparingMusicPlayback)
+                        Button("Add to Playlist…") { library.choosePlaylist(for: album.id) }
+                            .disabled(!album.playable || library.isChangingPlaylist)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!album.playable || library.isPreparingMusicPlayback)
                 }
             }
             .padding(.vertical, 12)

@@ -87,6 +87,8 @@ struct MusicQueueView: View {
     private func entryActions(_ entry: MusicQueueEntry, queue: MusicQueue) -> some View {
         Group {
             Button("Play from Here") { library.jumpToMusic(entry, session: session) }
+            Button("Add to Playlist…") { library.choosePlaylist(for: entry.trackId) }
+                .disabled(library.isChangingPlaylist)
             Button("Move Up") { library.moveMusic(entry, to: entry.index - 1, session: session) }
                 .disabled(entry.index == 0)
             Button("Move Down") { library.moveMusic(entry, to: entry.index + 1, session: session) }
@@ -114,5 +116,7 @@ struct MusicEnqueueActions: View {
             }
         }
         .disabled(library.musicQueue == nil || library.isChangingMusicQueue)
+        Button("Add to Playlist…") { library.choosePlaylist(for: itemID, versionID: versionID) }
+            .disabled(library.isChangingPlaylist)
     }
 }

@@ -238,7 +238,7 @@ async fn scan(inner: &Arc<Inner>, source_id: i64) -> Result<(), String> {
         return Ok(());
     };
     #[cfg(target_os = "macos")]
-    if kind == "local" && content == "video" && is_network_mount(&root) {
+    if kind == "local" && is_network_mount(&root) {
         inner
             .lib
             .write(move |c| catalog::record_network_mount(c, source_id))

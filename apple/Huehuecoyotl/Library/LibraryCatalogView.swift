@@ -16,6 +16,12 @@ struct LibraryCatalogView: View {
                     .navigationTitle("Search")
                     .searchable(text: Binding(get: { library.searchText }, set: { library.search($0) }),
                                 placement: .toolbar, prompt: "Search the library")
+            } else if library.collection == .playlist {
+                VStack(spacing: 0) {
+                    mediaSections
+                    MusicPlaylistsView(library: library, session: session, showAlbum: showAlbum)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             } else {
                 VStack(spacing: 0) {
                     if library.collection.isMusic || library.collection.isAudiobook { mediaSections }
@@ -181,6 +187,7 @@ struct LibraryCatalogView: View {
                 case .album: title = "No albums found"
                 case .artist: title = "No artists found"
                 case .track: title = "No tracks found"
+                case .playlist: title = "No playlists found"
                 case .audiobook: title = "No audiobooks found"
                 case .author: title = "No authors found"
                 case .bookSeries: title = "No series found"

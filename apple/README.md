@@ -64,6 +64,13 @@ new order, move them from the context menu, play from a specific track, or
 remove entries. The queue is saved across launches. Use **Resume Queue** to
 pick up playback.
 
+In **Music → Playlists**, create a personal playlist or use **Add to Playlist…**
+on an album or track. Rename, reorder, remove tracks, or delete a playlist from
+its page. The six smart playlists follow the Linux rules for hi-res music, play
+history, recently added albums, and offline copies. Play in order, shuffle, or
+start from a specific track. **Save Offline** downloads the playlist’s network
+tracks and shows their progress in **Downloads**.
+
 Choose **Save Offline** on a network movie or episode to keep it on this Mac.
 This works with shares in **Sources** and network volumes mounted in
 Finder. **Downloads** shows progress and offers pause, resume, retry, and removal

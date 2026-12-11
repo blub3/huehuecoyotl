@@ -32,10 +32,10 @@ struct CatalogOptions: Equatable {
 @MainActor
 final class MediaLibrary: ObservableObject {
     enum Collection: String {
-        case movie, show, album, artist, track, audiobook, author, narrator
+        case movie, show, album, artist, track, playlist, audiobook, author, narrator
         case bookSeries = "book_series"
 
-        static let musicSections: [Self] = [.album, .artist, .track]
+        static let musicSections: [Self] = [.album, .artist, .track, .playlist]
         static let audiobookSections: [Self] = [.audiobook, .author, .bookSeries, .narrator]
         var isMusic: Bool { Self.musicSections.contains(self) }
         var isAudiobook: Bool { Self.audiobookSections.contains(self) }
@@ -51,7 +51,7 @@ final class MediaLibrary: ObservableObject {
         var sorts: [CatalogSort] {
             switch self {
             case .movie, .show, .album, .audiobook: return [.title, .added, .year]
-            case .artist, .author, .narrator, .bookSeries: return [.title]
+            case .artist, .author, .narrator, .bookSeries, .playlist: return [.title]
             case .track: return [.title, .artist, .album, .duration, .quality, .plays]
             }
         }
@@ -71,6 +71,7 @@ final class MediaLibrary: ObservableObject {
             case .album: return "Albums"
             case .artist: return "Artists"
             case .track: return "Tracks"
+            case .playlist: return "Playlists"
             case .audiobook: return "Books"
             case .author: return "Authors"
             case .bookSeries: return "Series"
@@ -85,6 +86,7 @@ final class MediaLibrary: ObservableObject {
             case .album: return "Search albums"
             case .artist: return "Search artists"
             case .track: return "Search tracks"
+            case .playlist: return "Search playlists"
             case .audiobook: return "Search audiobooks"
             case .author: return "Search authors"
             case .bookSeries: return "Search series"
@@ -127,6 +129,36 @@ final class MediaLibrary: ObservableObject {
     @Published private(set) var detail: VideoDetail?
     @Published private(set) var album: MusicAlbum?
     @Published private(set) var artist: MusicArtist?
+    @Published private(set) var musicPlaylists: MusicPlaylists?
+    @Published private(set) var musicPlaylist: MusicPlaylist?
+    @Published private(set) var playlistKey: String?
+    @Published private(set) var playlistAddition: PlaylistAddition?
+    @Published private(set) var playlistError: String?
+    @Published private(set) var playlistNotice: String?
+    @Published private var playlistMutation: PlaylistMutation?
+    @Published private var playlistSaveRequest: UInt64?
+    private var playlistListRequest: UInt64?
+    private var playlistDetailRequest: UInt64?
+    private var playlistRefresh: Task<Void, Never>?
+
+    struct PlaylistAddition: Identifiable {
+        let id = UUID()
+        let itemID: Int64
+        let versionID: Int64?
+    }
+
+    private struct PlaylistMutation {
+        enum Action {
+            case create, add, update, delete(String)
+        }
+
+        let id: UInt64
+        let action: Action
+    }
+
+    var isChangingPlaylist: Bool { playlistMutation != nil }
+    var isSavingPlaylist: Bool { playlistSaveRequest != nil }
+
     @Published private(set) var musicQueue: MusicQueue?
     @Published private(set) var audioMetadataOnline: Bool?
     @Published private(set) var audioMetadataRequest: UInt64?
@@ -362,6 +394,7 @@ final class MediaLibrary: ObservableObject {
         eventsTask?.cancel()
         browseDebounce?.cancel()
         searchDebounce?.cancel()
+        playlistRefresh?.cancel()
         bookSleepTimer?.invalidate()
     }
 
@@ -594,7 +627,13 @@ final class MediaLibrary: ObservableObject {
         guard id >= lastDownloadsResponse, let path = event.storageDir, let used = event.usedBytes else { return }
         lastDownloadsResponse = id
         let entries = event.downloads ?? []
-        downloads = entries.filter { $0.kind == .saved }
+        let savedEntries = entries.filter { $0.kind == .saved }
+        if collection == .playlist || playlistAddition != nil {
+            let previous = Set(downloads.filter { $0.state == .done && $0.itemKind == "track" }.map(\.id))
+            let current = Set(savedEntries.filter { $0.state == .done && $0.itemKind == "track" }.map(\.id))
+            if previous != current { schedulePlaylistRefresh() }
+        }
+        downloads = savedEntries
         exports = entries.filter { $0.kind == .export }
         let folders = Set(exports.map { URL(fileURLWithPath: $0.path).deletingLastPathComponent().path })
         exportGrants = exportGrants.filter { folders.contains($0.key) }
@@ -665,7 +704,13 @@ final class MediaLibrary: ObservableObject {
         guard collection != self.collection else { return }
         self.collection = collection
         clearPage()
-        requestPage(at: 0)
+        if collection == .playlist {
+            isLoadingPage = false
+            refreshMusicPlaylists()
+            refreshMusicPlaylist()
+        } else {
+            requestPage(at: 0)
+        }
     }
 
     func setOptions(_ updated: CatalogOptions) {
@@ -698,6 +743,7 @@ final class MediaLibrary: ObservableObject {
     func requestPage(at offset: Int) {
         browseDebounce?.cancel()
         browseDebounce = nil
+        guard collection != .playlist else { return }
         guard let bridge else {
             isLoadingPage = false
             return
@@ -1495,6 +1541,43 @@ final class MediaLibrary: ObservableObject {
             guard event.requestId == bookMatchRequest else { return }
             bookMatchRequest = nil
             bookMatchResults = event.bookCandidates?.candidates ?? []
+        case .playlistList:
+            guard let id = event.requestId, let list = event.playlists else { return }
+            if let mutation = playlistMutation, mutation.id == id, case .delete(let key) = mutation.action {
+                playlistMutation = nil
+                playlistListRequest = nil
+                if playlistKey == key { showMusicPlaylist(nil) }
+            } else {
+                guard playlistListRequest == id else { return }
+                playlistListRequest = nil
+            }
+            musicPlaylists = list
+        case .playlistDetail:
+            guard let id = event.requestId, let playlist = event.playlist else { return }
+            if let mutation = playlistMutation, mutation.id == id {
+                playlistMutation = nil
+                switch mutation.action {
+                case .create:
+                    if collection == .playlist { playlistKey = playlist.card.key }
+                case .add:
+                    playlistAddition = nil
+                case .update, .delete:
+                    break
+                }
+                refreshMusicPlaylists()
+            } else {
+                guard playlistDetailRequest == id else { return }
+                playlistDetailRequest = nil
+            }
+            if playlistKey == playlist.card.key { musicPlaylist = playlist }
+        case .playlistSaved:
+            guard playlistSaveRequest == event.requestId else { return }
+            playlistSaveRequest = nil
+            if let started = event.started, started > 0 {
+                playlistNotice = String(localized: "Saving \(started) tracks. See Downloads for progress.")
+            } else {
+                playlistNotice = String(localized: "These tracks are already saved or on this Mac.")
+            }
         case .musicQueue:
             guard let queue = event.musicQueue else { return }
             musicQueue = queue
@@ -1591,13 +1674,16 @@ final class MediaLibrary: ObservableObject {
             if !running {
                 refreshPage()
                 refreshOfflineGroups()
+                schedulePlaylistRefresh()
             }
         case .changed:
             refreshSources()
             refreshItems()
             refreshOfflineGroups()
+            schedulePlaylistRefresh()
         case .watchStateChanged:
             refreshItems()
+            schedulePlaylistRefresh()
         case .downloads:
             guard let id = event.requestId else { return }
             if downloadsRequest == id {
@@ -1632,6 +1718,7 @@ final class MediaLibrary: ObservableObject {
             if pendingOfflineGroupRefresh.remove(itemID) != nil { requestOfflineGroup(itemID) }
         case .error:
             guard let id = event.requestId else { return }
+            if receivePlaylistError(id, message: event.message) { return }
             if let change = sourceChange, change.requestID == id {
                 finishSourceChange(change, succeeded: false)
                 shareActionError = event.message
@@ -2099,5 +2186,136 @@ extension MediaLibrary {
         let id = nextID()
         bookMatchRequest = id
         bridge.submit(.init(type: .bookMatch, id: id, itemId: itemID, work: work))
+    }
+}
+
+extension MediaLibrary {
+    func refreshMusicPlaylists() {
+        guard let bridge else { return }
+        let id = nextID()
+        playlistListRequest = id
+        bridge.submit(.init(type: .playlistList, id: id))
+    }
+
+    func showMusicPlaylist(_ card: MusicPlaylistCard?) {
+        guard playlistKey != card?.key else { return }
+        playlistKey = card?.key
+        musicPlaylist = nil
+        playlistDetailRequest = nil
+        playlistError = nil
+        playlistNotice = nil
+        refreshMusicPlaylist()
+    }
+
+    func choosePlaylist(for itemID: Int64, versionID: Int64? = nil) {
+        guard !isChangingPlaylist else { return }
+        playlistError = nil
+        playlistAddition = PlaylistAddition(itemID: itemID, versionID: versionID)
+        refreshMusicPlaylists()
+    }
+
+    func cancelPlaylistAddition() {
+        playlistAddition = nil
+        playlistError = nil
+    }
+
+    func createMusicPlaylist(named name: String, adding item: PlaylistAddition? = nil) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        editPlaylist(item == nil ? .create : .add) { id in
+            .init(type: .playlistCreate, id: id, name: name,
+                  items: item.map { [$0.itemID] } ?? [], versionId: item?.versionID)
+        }
+    }
+
+    func addToMusicPlaylist(_ card: MusicPlaylistCard, item: PlaylistAddition) {
+        guard card.isPersonal else { return }
+        editPlaylist(.add) { id in
+            .init(type: .playlistAdd, id: id, playlistId: card.id, items: [item.itemID], versionId: item.versionID)
+        }
+    }
+
+    func renameMusicPlaylist(_ card: MusicPlaylistCard, to name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard card.isPersonal, !name.isEmpty, name != card.name else { return }
+        editPlaylist(.update) { id in
+            .init(type: .playlistRename, id: id, playlistId: card.id, name: name)
+        }
+    }
+
+    func deleteMusicPlaylist(_ card: MusicPlaylistCard) {
+        guard card.isPersonal else { return }
+        editPlaylist(.delete(card.key)) { id in
+            .init(type: .playlistDelete, id: id, playlistId: card.id)
+        }
+    }
+
+    func movePlaylistTrack(_ entry: MusicPlaylistEntry, to destination: Int) {
+        guard let playlist = musicPlaylist, playlist.card.isPersonal,
+              playlist.entries.contains(entry), destination != entry.position,
+              destination == -1 || playlist.entries.indices.contains(destination) else { return }
+        editPlaylist(.update) { id in
+            .init(type: .playlistMove, id: id, playlistId: playlist.card.id, to: destination, position: entry.position)
+        }
+    }
+
+    func playMusicPlaylist(_ card: MusicPlaylistCard, from position: Int = 0, shuffle: Bool = false,
+                           session: MacPlaybackSession) {
+        guard (0..<card.count).contains(position), let bridge,
+              let id = beginMusicRequest(session: session, opensPlayer: true, presentsPlayer: true) else { return }
+        bridge.submit(.init(type: .playlistPlay, id: id, position: position, shuffle: shuffle, key: card.key))
+    }
+
+    func saveMusicPlaylist(_ card: MusicPlaylistCard) {
+        guard card.count > 0, playlistSaveRequest == nil, let bridge else { return }
+        playlistError = nil
+        playlistNotice = nil
+        let id = nextID()
+        playlistSaveRequest = id
+        bridge.submit(.init(type: .playlistSave, id: id, key: card.key))
+    }
+
+    private func refreshMusicPlaylist() {
+        guard let bridge, let playlistKey, !isChangingPlaylist else { return }
+        let id = nextID()
+        playlistDetailRequest = id
+        bridge.submit(.init(type: .playlistDetail, id: id, key: playlistKey))
+    }
+
+    private func schedulePlaylistRefresh() {
+        guard collection == .playlist || playlistAddition != nil else { return }
+        playlistRefresh?.cancel()
+        playlistRefresh = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.refreshMusicPlaylists()
+            if self.collection == .playlist { self.refreshMusicPlaylist() }
+        }
+    }
+
+    private func editPlaylist(_ action: PlaylistMutation.Action, request: (UInt64) -> LibraryRequest) {
+        guard let bridge, !isChangingPlaylist else { return }
+        playlistError = nil
+        playlistNotice = nil
+        playlistDetailRequest = nil
+        let id = nextID()
+        playlistMutation = PlaylistMutation(id: id, action: action)
+        bridge.submit(request(id))
+    }
+
+    private func receivePlaylistError(_ id: UInt64, message: String?) -> Bool {
+        if playlistMutation?.id == id {
+            playlistMutation = nil
+        } else if playlistListRequest == id {
+            playlistListRequest = nil
+        } else if playlistDetailRequest == id {
+            playlistDetailRequest = nil
+        } else if playlistSaveRequest == id {
+            playlistSaveRequest = nil
+        } else {
+            return false
+        }
+        playlistError = message ?? String(localized: "Couldn’t load the playlist.")
+        return true
     }
 }

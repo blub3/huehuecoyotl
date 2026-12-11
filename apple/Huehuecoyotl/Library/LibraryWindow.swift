@@ -86,6 +86,11 @@ struct LibraryWindow: View {
             default: break
             }
         }
+        .sheet(item: Binding(get: { library.playlistAddition }, set: { value in
+            if value == nil { library.cancelPlaylistAddition() }
+        })) { item in
+            AddToMusicPlaylistSheet(library: library, item: item)
+        }
         .sheet(isPresented: Binding(
             get: { library.matching != nil },
             set: { if !$0 { library.closeMatching() } }

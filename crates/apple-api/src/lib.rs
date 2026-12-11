@@ -292,6 +292,26 @@ impl EventReceiver {
                 kind,
                 json,
             } => {
+                if matches!(kind.as_str(), "playlists" | "playlist" | "playlistSaved") {
+                    return self.send(match serde_json::from_str::<serde_json::Value>(&json) {
+                        Ok(data) if kind == "playlists" => Message::PlaylistList {
+                            request_id,
+                            playlists: data,
+                        },
+                        Ok(data) if kind == "playlist" => Message::PlaylistDetail {
+                            request_id,
+                            playlist: data,
+                        },
+                        Ok(data) => Message::PlaylistSaved {
+                            request_id,
+                            started: data["started"].as_u64().unwrap_or_default(),
+                        },
+                        Err(_) => Message::Error {
+                            request_id,
+                            message: "The library returned an invalid playlist response.".into(),
+                        },
+                    });
+                }
                 if matches!(kind.as_str(), "shares" | "shareFolders") {
                     return self.send(match serde_json::from_str(&json) {
                         Ok(data) if kind == "shares" => Message::ShareOverview {
@@ -401,6 +421,18 @@ enum Message {
     ContinueSeries {
         request_id: u64,
         item_id: i64,
+    },
+    PlaylistList {
+        request_id: u64,
+        playlists: serde_json::Value,
+    },
+    PlaylistDetail {
+        request_id: u64,
+        playlist: serde_json::Value,
+    },
+    PlaylistSaved {
+        request_id: u64,
+        started: u64,
     },
     MusicQueue {
         request_id: u64,
@@ -843,6 +875,53 @@ enum Request {
         id: u64,
         item_id: i64,
     },
+    PlaylistList {
+        id: u64,
+    },
+    PlaylistDetail {
+        id: u64,
+        key: String,
+    },
+    PlaylistCreate {
+        id: u64,
+        name: String,
+        #[serde(default)]
+        items: Vec<i64>,
+        version_id: Option<i64>,
+    },
+    PlaylistRename {
+        id: u64,
+        playlist_id: i64,
+        name: String,
+    },
+    PlaylistDelete {
+        id: u64,
+        playlist_id: i64,
+    },
+    PlaylistAdd {
+        id: u64,
+        playlist_id: i64,
+        items: Vec<i64>,
+        version_id: Option<i64>,
+    },
+    PlaylistMove {
+        id: u64,
+        playlist_id: i64,
+        position: u32,
+        to: i32,
+    },
+    PlaylistPlay {
+        id: u64,
+        key: String,
+        #[serde(default)]
+        position: u32,
+        #[serde(default)]
+        shuffle: bool,
+    },
+    PlaylistSave {
+        id: u64,
+        key: String,
+    },
     PlayMusic {
         id: u64,
         item_id: i64,
@@ -1236,6 +1315,43 @@ impl Request {
             } => core.search_book(id, item_id, &text, &author),
             Self::BookMatch { id, item_id, work } => core.choose_book_match(id, item_id, &work),
             Self::ContinueSeries { id, item_id } => core.continue_series(id, item_id),
+            Self::PlaylistList { id } => core.playlists(id),
+            Self::PlaylistDetail { id, key } => core.playlist_detail(id, &key, 5000),
+            Self::PlaylistCreate {
+                id,
+                name,
+                items,
+                version_id,
+            } => {
+                core.playlist_create(id, &name, items, version_id.unwrap_or(0));
+            }
+            Self::PlaylistRename {
+                id,
+                playlist_id,
+                name,
+            } => core.playlist_rename(id, playlist_id, &name),
+            Self::PlaylistDelete { id, playlist_id } => core.playlist_delete(id, playlist_id),
+            Self::PlaylistAdd {
+                id,
+                playlist_id,
+                items,
+                version_id,
+            } => {
+                core.playlist_add(id, playlist_id, items, version_id.unwrap_or(0));
+            }
+            Self::PlaylistMove {
+                id,
+                playlist_id,
+                position,
+                to,
+            } => core.playlist_move(id, playlist_id, position, to),
+            Self::PlaylistPlay {
+                id,
+                key,
+                position,
+                shuffle,
+            } => core.queue_play_playlist(id, &key, position, shuffle),
+            Self::PlaylistSave { id, key } => core.playlist_save(id, &key),
             Self::PlayMusic {
                 id,
                 item_id,

@@ -208,6 +208,9 @@ struct LibraryEvent: Decodable {
         case bookGroup = "book_group"
         case bookTicket = "book_ticket"
         case bookCandidates = "book_candidates"
+        case playlistList = "playlist_list"
+        case playlistDetail = "playlist_detail"
+        case playlistSaved = "playlist_saved"
         case musicQueue = "music_queue"
         case musicTickets = "music_tickets"
         case offlineGroupState = "offline_group_state"
@@ -232,6 +235,9 @@ struct LibraryEvent: Decodable {
     let bookGroup: AudiobookGroup?
     let bookTicket: AudiobookTicket?
     let bookCandidates: AudiobookCandidates?
+    let playlists: MusicPlaylists?
+    let playlist: MusicPlaylist?
+    let started: UInt64?
     let musicQueue: MusicQueue?
     let musicTickets: MusicTickets?
     let recent: [RecentVideo]?
@@ -275,6 +281,15 @@ struct LibraryRequest: Encodable {
         case artistDetail = "artist_detail"
         case bookDetail = "book_detail"
         case continueSeries = "continue_series"
+        case playlistList = "playlist_list"
+        case playlistDetail = "playlist_detail"
+        case playlistCreate = "playlist_create"
+        case playlistRename = "playlist_rename"
+        case playlistDelete = "playlist_delete"
+        case playlistAdd = "playlist_add"
+        case playlistMove = "playlist_move"
+        case playlistPlay = "playlist_play"
+        case playlistSave = "playlist_save"
         case playMusic = "play_music"
         case playTracks = "play_tracks"
         case prepareAudioMetadata = "prepare_audio_metadata"
@@ -344,6 +359,9 @@ struct LibraryRequest: Encodable {
     var shareId: Int64?
     var shareFolder: NewShareFolder?
     var itemId: Int64?
+    var playlistId: Int64?
+    var name: String?
+    var items: [Int64]?
     var startTrackId: Int64?
     var versionId: Int64?
     var next: Bool?
@@ -351,6 +369,7 @@ struct LibraryRequest: Encodable {
     var to: Int?
     var position: Int?
     var afterEnd: Bool?
+    var shuffle: Bool?
     var fileId: Int64?
     var downloadId: Int64?
     var replacing: [String]?
