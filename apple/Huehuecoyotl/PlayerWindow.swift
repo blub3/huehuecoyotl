@@ -56,6 +56,7 @@ struct PlayerWindow: View {
                     }
                 }
                 if library.nowPlayingMusic != nil {
+                    MusicQueueModeControls(library: library, session: session)
                     Button {
                         library.playNextMusic(session: session)
                     } label: {

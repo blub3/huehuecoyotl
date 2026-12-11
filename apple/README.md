@@ -65,6 +65,12 @@ new order, move them from the context menu, play from a specific track, or
 remove entries. The queue is saved across launches. Use **Resume Queue** to
 pick up playback.
 
+Use **Shuffle** in Music Queue or Now Playing to mix the queue around the current
+track. Turning it off restores the original order at that track. The repeat
+button cycles through **Repeat Off**, **Repeat All**, and **Repeat One**.
+**Next Track** skips ahead even with Repeat One enabled. Both settings are
+remembered with the queue.
+
 In **Music → Playlists**, create a personal playlist or use **Add to Playlist…**
 on an album or track. Rename, reorder, remove tracks, or delete a playlist from
 its page. The six smart playlists follow the Linux rules for hi-res music, play

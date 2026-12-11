@@ -136,10 +136,37 @@ struct MusicTrack: Decodable, Identifiable {
     let fileId: Int64
 }
 
+enum MusicRepeatMode: String, Codable {
+    case off, all, one
+
+    var next: Self {
+        switch self {
+        case .off: .all
+        case .all: .one
+        case .one: .off
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .off: String(localized: "Repeat Off")
+        case .all: String(localized: "Repeat All")
+        case .one: String(localized: "Repeat One")
+        }
+    }
+}
+
 struct MusicQueue: Decodable {
+    enum CodingKeys: String, CodingKey {
+        case count, position, entries, shuffle, hasFollowing, canStepForward, replacesPlayback
+        case repeatMode = "repeat"
+    }
+
     let count: Int
     let position: Int
     let entries: [MusicQueueEntry]
+    let shuffle: Bool
+    let repeatMode: MusicRepeatMode
     let hasFollowing: Bool
     let canStepForward: Bool
     let replacesPlayback: Bool
@@ -303,6 +330,7 @@ struct LibraryRequest: Encodable {
         case bookSearch = "book_search"
         case bookMatch = "book_match"
         case musicQueueState = "music_queue_state"
+        case musicQueueMode = "music_queue_mode"
         case insertMusic = "insert_music"
         case moveMusic = "move_music"
         case removeMusic = "remove_music"
@@ -373,6 +401,7 @@ struct LibraryRequest: Encodable {
     var position: Int?
     var afterEnd: Bool?
     var shuffle: Bool?
+    var repeatMode: MusicRepeatMode?
     var fileId: Int64?
     var downloadId: Int64?
     var replacing: [String]?

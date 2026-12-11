@@ -947,6 +947,11 @@ enum Request {
     MusicQueueState {
         id: u64,
     },
+    MusicQueueMode {
+        id: u64,
+        shuffle: bool,
+        repeat_mode: String,
+    },
     InsertMusic {
         id: u64,
         item_id: i64,
@@ -1378,6 +1383,11 @@ impl Request {
             }
             Self::AdvanceMusic { ticket } => core.queue_advanced(ticket),
             Self::MusicQueueState { id } => core.queue_state(id),
+            Self::MusicQueueMode {
+                id,
+                shuffle,
+                repeat_mode,
+            } => core.queue_set_mode(id, shuffle, &repeat_mode),
             Self::InsertMusic {
                 id,
                 item_id,

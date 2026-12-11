@@ -1167,6 +1167,15 @@ final class MediaLibrary: ObservableObject {
         bridge.submit(.init(type: .clearMusic, id: id))
     }
 
+    func setMusicQueueMode(shuffle: Bool? = nil, repeatMode: MusicRepeatMode? = nil, session: MacPlaybackSession) {
+        guard let bridge, let musicQueue else { return }
+        let shuffle = shuffle ?? musicQueue.shuffle
+        let repeatMode = repeatMode ?? musicQueue.repeatMode
+        guard shuffle != musicQueue.shuffle || repeatMode != musicQueue.repeatMode,
+              let id = beginMusicRequest(session: session) else { return }
+        bridge.submit(.init(type: .musicQueueMode, id: id, shuffle: shuffle, repeatMode: repeatMode))
+    }
+
     func resumeMusicQueue(session: MacPlaybackSession) {
         guard let bridge, canResumeMusicQueue else { return }
         let afterEnd = musicPlayback?.ended == true

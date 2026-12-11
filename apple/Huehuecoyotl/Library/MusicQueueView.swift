@@ -26,6 +26,7 @@ struct MusicQueueView: View {
         }
         .navigationTitle("Music Queue")
         .toolbar {
+            MusicQueueModeControls(library: library, session: session)
             if library.canResumeMusicQueue {
                 Button {
                     library.resumeMusicQueue(session: session)
@@ -81,6 +82,7 @@ struct MusicQueueView: View {
                 .moveDisabled(library.isChangingMusicQueue)
             }
             .onAppear { proxy.scrollTo(queue.position, anchor: .center) }
+            .onChange(of: queue.shuffle) { _ in proxy.scrollTo(queue.position, anchor: .center) }
         }
     }
 
@@ -97,6 +99,36 @@ struct MusicQueueView: View {
             Button("Remove from Queue", role: .destructive) { library.removeMusic(entry, session: session) }
         }
         .disabled(library.isChangingMusicQueue)
+    }
+}
+
+struct MusicQueueModeControls: View {
+    @ObservedObject var library: MediaLibrary
+    let session: MacPlaybackSession
+
+    var body: some View {
+        if let queue = library.musicQueue {
+            Group {
+                Toggle(isOn: Binding(
+                    get: { library.musicQueue?.shuffle ?? false },
+                    set: { library.setMusicQueueMode(shuffle: $0, session: session) }
+                )) {
+                    Label("Shuffle", systemImage: "shuffle")
+                }
+                .toggleStyle(.button)
+                .help(queue.shuffle ? "Shuffle On" : "Shuffle Off")
+
+                Button {
+                    library.setMusicQueueMode(repeatMode: queue.repeatMode.next, session: session)
+                } label: {
+                    Label(queue.repeatMode.title, systemImage: queue.repeatMode == .one ? "repeat.1" : "repeat")
+                        .foregroundStyle(queue.repeatMode == .off ? Color.secondary : Color.accentColor)
+                }
+                .help(queue.repeatMode.title)
+                .accessibilityHint("Switch to \(queue.repeatMode.next.title)")
+            }
+            .disabled(library.isChangingMusicQueue)
+        }
     }
 }
 
