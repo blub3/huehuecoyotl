@@ -8,7 +8,8 @@ enum CatalogSort: String, CaseIterable, Encodable {
 }
 
 enum CatalogFilter: String, CaseIterable, Encodable {
-    case all, unwatched, saved
+    case all, unwatched, saved, unread, finished
+    case inProgress = "in_progress"
 }
 
 enum MusicFilter: String {
@@ -31,15 +32,26 @@ struct CatalogOptions: Equatable {
 @MainActor
 final class MediaLibrary: ObservableObject {
     enum Collection: String {
-        case movie, show, album, artist, track
+        case movie, show, album, artist, track, audiobook, author, narrator
+        case bookSeries = "book_series"
 
         static let musicSections: [Self] = [.album, .artist, .track]
+        static let audiobookSections: [Self] = [.audiobook, .author, .bookSeries, .narrator]
         var isMusic: Bool { Self.musicSections.contains(self) }
+        var isAudiobook: Bool { Self.audiobookSections.contains(self) }
+
+        var statusFilters: [CatalogFilter] {
+            switch self {
+            case .audiobook: return [.all, .unread, .inProgress, .finished]
+            case .movie, .show: return [.all, .unwatched, .saved]
+            default: return []
+            }
+        }
 
         var sorts: [CatalogSort] {
             switch self {
-            case .movie, .show, .album: return [.title, .added, .year]
-            case .artist: return [.title]
+            case .movie, .show, .album, .audiobook: return [.title, .added, .year]
+            case .artist, .author, .narrator, .bookSeries: return [.title]
             case .track: return [.title, .artist, .album, .duration, .quality, .plays]
             }
         }
@@ -59,6 +71,10 @@ final class MediaLibrary: ObservableObject {
             case .album: return "Albums"
             case .artist: return "Artists"
             case .track: return "Tracks"
+            case .audiobook: return "Books"
+            case .author: return "Authors"
+            case .bookSeries: return "Series"
+            case .narrator: return "Narrators"
             }
         }
 
@@ -69,18 +85,23 @@ final class MediaLibrary: ObservableObject {
             case .album: return "Search albums"
             case .artist: return "Search artists"
             case .track: return "Search tracks"
+            case .audiobook: return "Search audiobooks"
+            case .author: return "Search authors"
+            case .bookSeries: return "Search series"
+            case .narrator: return "Search narrators"
             }
         }
     }
 
     enum DetailKind: Equatable {
-        case video, album, artist
+        case video, album, artist, book, bookGroup, bookSeries
 
         var request: LibraryRequest.Kind {
             switch self {
             case .video: return .detail
             case .album: return .albumDetail
             case .artist: return .artistDetail
+            case .book, .bookGroup, .bookSeries: return .bookDetail
             }
         }
     }
@@ -107,6 +128,37 @@ final class MediaLibrary: ObservableObject {
     @Published private(set) var album: MusicAlbum?
     @Published private(set) var artist: MusicArtist?
     @Published private(set) var musicQueue: MusicQueue?
+    @Published private(set) var audioMetadataOnline: Bool?
+    @Published private(set) var audioMetadataRequest: UInt64?
+    @Published private(set) var book: AudiobookDetail?
+    @Published private(set) var bookGroup: AudiobookGroup?
+    @Published private(set) var bookMatchResults: [AudiobookCandidate]?
+    @Published private(set) var bookMatchError: String?
+    @Published private(set) var bookMatchRequest: UInt64?
+    @Published private(set) var bookMatchCompleted = false
+    @Published var audiobookPreferences: AudiobookPreferences {
+        didSet { audiobookPreferences.save(to: defaults) }
+    }
+    @Published private(set) var bookSleep: BookSleep?
+    @Published private var bookPlayback: BookPlayback?
+    @Published private var bookPlayRequest: UInt64?
+    private var bookSleepTimer: Timer?
+
+    enum BookSleep: Equatable {
+        case time(Date)
+        case chapter(UInt64)
+    }
+
+    private struct BookPlayback {
+        let ticket: AudiobookTicket
+        var part: Int
+        var offset: UInt64
+        var speed: Double
+        var finished = false
+    }
+
+    var nowPlayingBook: AudiobookTicket? { bookPlayback?.ticket }
+    var bookEnded: Bool { bookPlayback?.finished == true }
     @Published private(set) var detailError: String?
     @Published private(set) var episodes: [LibraryItem] = []
     @Published private(set) var episodeTotal = 0
@@ -259,7 +311,7 @@ final class MediaLibrary: ObservableObject {
     var options: CatalogOptions { collectionOptions[collection] ?? CatalogOptions() }
 
     var isPreparingPlayback: Bool {
-        playbackRequest != nil || (musicRequest?.opensPlayer == true && musicRequest?.cancelled == false)
+        playbackRequest != nil || bookPlayRequest != nil || (musicRequest?.opensPlayer == true && musicRequest?.cancelled == false)
     }
     var isChangingMusicQueue: Bool { musicRequest != nil }
     var isPreparingMusicPlayback: Bool { isPreparingPlayback || isChangingMusicQueue }
@@ -300,6 +352,7 @@ final class MediaLibrary: ObservableObject {
     init(defaults: UserDefaults = .standard, dataDirectory: URL? = nil) {
         self.defaults = defaults
         self.dataDirectory = dataDirectory
+        audiobookPreferences = AudiobookPreferences(defaults: defaults)
         let queue = defaults.data(forKey: Self.queueKey)
         playbackQueue = queue.flatMap { try? JSONDecoder().decode([PlaybackQueueEntry].self, from: $0) } ?? []
         autoplayNextEpisode = defaults.object(forKey: Self.autoplayKey) == nil || defaults.bool(forKey: Self.autoplayKey)
@@ -309,6 +362,7 @@ final class MediaLibrary: ObservableObject {
         eventsTask?.cancel()
         browseDebounce?.cancel()
         searchDebounce?.cancel()
+        bookSleepTimer?.invalidate()
     }
 
     func start(session: MacPlaybackSession) {
@@ -328,6 +382,9 @@ final class MediaLibrary: ObservableObject {
         defaultStoragePath = support.appendingPathComponent("Saved", isDirectory: true).path
         let bridge = RustLibrary(directory: support, language: Locale.preferredLanguages.first ?? "en")
         self.bridge = bridge
+        let metadataID = nextID()
+        audioMetadataRequest = metadataID
+        bridge.submit(.init(type: .prepareAudioMetadata, id: metadataID))
         session.onPlaybackEnded = { [weak self, weak session] mediaID in
             guard let self, let session else { return }
             self.advanceAfterPlayback(mediaID: mediaID, session: session)
@@ -426,6 +483,10 @@ final class MediaLibrary: ObservableObject {
 
     func playDownload(_ download: LibraryDownload, session: MacPlaybackSession) {
         guard download.kind == .saved, download.state == .done else { return }
+        if download.itemKind == LibraryItem.Kind.audiobook.rawValue {
+            playBook(download.itemId, session: session)
+            return
+        }
         play(itemID: download.itemId, access: nil, session: session, startOver: false, fileID: download.fileId)
     }
 
@@ -580,7 +641,7 @@ final class MediaLibrary: ObservableObject {
 
     private func refreshOfflineGroups() {
         let showID = detail?.item.kind == .show ? detail?.item.id : nil
-        let active = Set([showID, seasonID].compactMap { $0 })
+        let active = Set([showID, seasonID, book?.id].compactMap { $0 })
         offlineGroupRequests = offlineGroupRequests.filter { active.contains($0.key) }
         pendingOfflineGroupRefresh.formIntersection(active)
         for id in Set(offlineGroupStates.keys).subtracting(active) {
@@ -679,7 +740,7 @@ final class MediaLibrary: ObservableObject {
         }
         isSearching = true
         searchRequests.removeAll()
-        for collection in [Collection.movie, .show, .album, .artist, .track] {
+        for collection in [Collection.movie, .show, .album, .artist, .track, .audiobook, .bookSeries] {
             let id = nextID()
             searchRequests[id] = collection
             bridge.submit(.init(type: .search, id: id, kind: collection.rawValue, text: terms))
@@ -704,6 +765,8 @@ final class MediaLibrary: ObservableObject {
         detail = nil
         album = nil
         artist = nil
+        book = nil
+        bookGroup = nil
         detailError = nil
         selectSeason(nil)
         refreshOfflineGroups()
@@ -1143,6 +1206,20 @@ final class MediaLibrary: ObservableObject {
 
     private func advanceAfterPlayback(mediaID: UUID, session: MacPlaybackSession) {
         guard session.mediaID == mediaID else { return }
+        if let current = bookPlayback, !current.finished {
+            let nextIndex = current.part + 1
+            if current.ticket.files.indices.contains(nextIndex) {
+                let position = current.ticket.files[nextIndex].startMs
+                let sleepsHere = bookSleep == .chapter(position)
+                if sleepsHere { setBookSleep(nil, session: session) }
+                openBookPart(current.ticket, index: nextIndex, position: position, speed: current.speed,
+                             startsPaused: sleepsHere, session: session)
+            } else {
+                bookPlayback?.finished = true
+                setBookSleep(nil, session: session)
+            }
+            return
+        }
         if musicPlayback?.mediaID == mediaID {
             musicPlayback?.ended = true
             advanceMusicIfReady(session: session)
@@ -1202,6 +1279,7 @@ final class MediaLibrary: ObservableObject {
 
     private func cancelPendingPlayback() {
         playbackRequest = nil
+        bookPlayRequest = nil
         if musicRequest?.opensPlayer == true { musicRequest?.cancelled = true }
         autoplayAfterLookup = nil
     }
@@ -1212,6 +1290,7 @@ final class MediaLibrary: ObservableObject {
         followingEpisodeRequest = nil
         followingEpisode = nil
         session.close()
+        clearBookPlayback()
     }
 
     private func leaveMusicPlayback() {
@@ -1266,6 +1345,7 @@ final class MediaLibrary: ObservableObject {
     }
 
     private func didOpenPlayback(itemID: Int64? = nil, request: PlaybackRequest? = nil, presentsPlayer: Bool = true) {
+        clearBookPlayback()
         followingEpisodeRequest = nil
         followingEpisode = nil
         autoplayAfterLookup = nil
@@ -1366,6 +1446,55 @@ final class MediaLibrary: ObservableObject {
             detailRequest = nil
             self.artist = artist
             if needsDetailRefresh { refreshDetail() }
+        case .audioMetadata:
+            guard event.requestId == audioMetadataRequest else { return }
+            audioMetadataRequest = nil
+            audioMetadataOnline = event.online
+        case .bookDetail:
+            guard let book = event.book else { return }
+            if event.requestId == bookMatchRequest {
+                bookMatchRequest = nil
+                bookMatchCompleted = true
+            } else if event.requestId == detailRequest {
+                detailRequest = nil
+            } else {
+                return
+            }
+            guard detailID == book.id else { return }
+            self.book = book
+            refreshOfflineGroups()
+            if needsDetailRefresh { refreshDetail() }
+        case .bookGroup:
+            guard event.requestId == detailRequest, let group = event.bookGroup else { return }
+            detailRequest = nil
+            bookGroup = group
+            if needsDetailRefresh { refreshDetail() }
+        case .bookTicket:
+            guard event.requestId == bookPlayRequest, let ticket = event.bookTicket else { return }
+            bookPlayRequest = nil
+            guard let index = ticket.part(at: ticket.positionMs) else {
+                errorMessage = String(localized: "The audiobook has no playable files.")
+                return
+            }
+            clearBookPlayback()
+            leaveMusicPlayback()
+            followingEpisodeRequest = nil
+            followingEpisode = nil
+            openBookPart(ticket, index: index, position: ticket.positionMs,
+                         speed: ticket.speed ?? audiobookPreferences.defaultSpeed, session: session)
+            playerPresentation = UUID()
+        case .continueSeries:
+            guard event.requestId == bookPlayRequest else { return }
+            bookPlayRequest = nil
+            if let itemID = event.itemId, itemID > 0 {
+                playBook(itemID, session: session)
+            } else {
+                errorMessage = String(localized: "Every book in this series is finished.")
+            }
+        case .bookCandidates:
+            guard event.requestId == bookMatchRequest else { return }
+            bookMatchRequest = nil
+            bookMatchResults = event.bookCandidates?.candidates ?? []
         case .musicQueue:
             guard let queue = event.musicQueue else { return }
             musicQueue = queue
@@ -1536,6 +1665,14 @@ final class MediaLibrary: ObservableObject {
                 matching?.pending = nil
                 matching?.error = event.message
                 return
+            } else if audioMetadataRequest == id {
+                audioMetadataRequest = nil
+            } else if bookMatchRequest == id {
+                bookMatchRequest = nil
+                bookMatchError = event.message
+                return
+            } else if bookPlayRequest == id {
+                bookPlayRequest = nil
             } else if detailRequest == id {
                 detailRequest = nil
                 detailError = event.message
@@ -1801,5 +1938,166 @@ final class SecurityScopedGrant {
 
     deinit {
         if scoped { url.stopAccessingSecurityScopedResource() }
+    }
+}
+
+extension MediaLibrary {
+    func setAudioMetadataOnline(_ online: Bool) {
+        guard let bridge, audioMetadataRequest == nil else { return }
+        let id = nextID()
+        audioMetadataRequest = id
+        bridge.submit(.init(type: .setAudioMetadata, id: id, online: online))
+    }
+
+    func playBook(_ itemID: Int64, position: UInt64? = nil, session: MacPlaybackSession) {
+        guard let bridge else { return }
+        // The core reads the resume position on a separate connection.
+        session.checkpoint()
+        cancelPendingPlayback()
+        let id = nextID()
+        bookPlayRequest = id
+        Task { [weak self] in
+            await bridge.flush()
+            guard self?.bookPlayRequest == id else { return }
+            bridge.submit(.init(type: .bookPlay, id: id, itemId: itemID, positionMs: position))
+        }
+    }
+
+    func continueSeries(_ itemID: Int64) {
+        guard let bridge else { return }
+        cancelPendingPlayback()
+        let id = nextID()
+        bookPlayRequest = id
+        bridge.submit(.init(type: .continueSeries, id: id, itemId: itemID))
+    }
+
+    private func openBookPart(_ ticket: AudiobookTicket, index: Int, position: UInt64,
+                              speed: Double, startsPaused: Bool = false, session: MacPlaybackSession) {
+        let part = ticket.files[index]
+        let source = part.isNetwork
+            ? MediaSource(catalogStream: part.url, title: ticket.title)
+            : MediaSource(fileURL: URL(fileURLWithPath: part.url), title: ticket.title)
+        guard let source else {
+            errorMessage = String(localized: "The audiobook file could not be opened.")
+            return
+        }
+        let offset = position >= part.startMs ? position - part.startMs : 0
+        let tracking = MacPlaybackSession.BookTracking(speed: speed) { [weak self] local, ended in
+            let end = part.startMs + part.durationMs
+            let absolute = ended && part.durationMs > 0 ? end : part.startMs + local
+            self?.saveBookProgress(ticket, position: absolute)
+        } speedChanged: { [weak self] actual in
+            guard let self, self.bookPlayback?.ticket.bookId == ticket.bookId else { return }
+            self.bookPlayback?.speed = actual
+            self.bridge?.submit(.init(type: .bookSpeed, id: nil, itemId: ticket.bookId, speed: actual))
+        }
+        session.open(source, startAt: offset, book: tracking, startsPaused: startsPaused)
+        bookPlayback = BookPlayback(ticket: ticket, part: index, offset: offset, speed: speed)
+    }
+
+    func bookPosition(session: MacPlaybackSession) -> UInt64 {
+        guard let current = bookPlayback else { return 0 }
+        if current.finished { return current.ticket.durationMs }
+        let start = current.ticket.files[current.part].startMs
+        return start + (session.positionMs ?? current.offset)
+    }
+
+    func seekBook(to position: UInt64, session: MacPlaybackSession) {
+        guard let current = bookPlayback else { return }
+        let target = current.ticket.durationMs > 0
+            ? min(position, current.ticket.durationMs - 1) : position
+        guard let index = current.ticket.part(at: target) else { return }
+        if index == current.part, !current.finished, session.positionMs != nil {
+            session.seek(to: target - current.ticket.files[index].startMs)
+        } else {
+            openBookPart(current.ticket, index: index, position: target, speed: current.speed,
+                         startsPaused: !current.finished && !session.isPlaying, session: session)
+        }
+        saveBookProgress(current.ticket, position: target)
+    }
+
+    func useDefaultBookSpeed(session: MacPlaybackSession) {
+        guard let current = bookPlayback, session.canChangePlaybackSpeed else { return }
+        session.changePlaybackSpeed(audiobookPreferences.defaultSpeed, rememberBookSpeed: false)
+        bookPlayback?.speed = session.playbackSpeed
+        bridge?.submit(.init(type: .bookSpeed, id: nil, itemId: current.ticket.bookId, speed: 0))
+    }
+
+    func skipBook(seconds: Int64, session: MacPlaybackSession) {
+        let target = max(0, Int64(bookPosition(session: session)) + seconds * 1_000)
+        seekBook(to: UInt64(target), session: session)
+    }
+
+    func toggleBookPlayback(session: MacPlaybackSession) {
+        if let current = bookPlayback, current.finished {
+            seekBook(to: 0, session: session)
+        } else {
+            session.togglePlayback()
+        }
+    }
+
+    func setBookSleep(_ sleep: BookSleep?, session: MacPlaybackSession) {
+        bookSleepTimer?.invalidate()
+        bookSleepTimer = nil
+        bookSleep = sleep
+        guard let sleep else { return }
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self, weak session] _ in
+            Task { @MainActor [weak self, weak session] in
+                guard let self, let session, self.bookSleep == sleep else { return }
+                let done = switch sleep {
+                case .time(let deadline): Date.now >= deadline
+                case .chapter(let position): self.bookPosition(session: session) >= position
+                }
+                guard done else { return }
+                if session.isPlaying { session.togglePlayback() }
+                session.checkpoint()
+                self.setBookSleep(nil, session: session)
+            }
+        }
+        bookSleepTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func clearBookPlayback() {
+        bookSleepTimer?.invalidate()
+        bookSleepTimer = nil
+        bookSleep = nil
+        bookPlayback = nil
+    }
+
+    private func saveBookProgress(_ book: AudiobookTicket, position: UInt64) {
+        let value = book.durationMs == 0 ? position : min(position, book.durationMs)
+        bridge?.submit(.init(type: .bookProgress, id: nil, itemId: book.bookId, positionMs: value))
+    }
+
+    func markBookFinished(_ book: AudiobookDetail, session: MacPlaybackSession) {
+        guard let bridge, detailID == book.id, detailRequest == nil else { return }
+        if nowPlayingBook?.bookId == book.id { stopPlayback(session: session) }
+        let id = nextID()
+        detailRequest = id
+        bridge.submit(.init(type: .bookFinished, id: id, itemId: book.id, watched: !book.finished))
+    }
+
+    func resetBookMatch() {
+        bookMatchRequest = nil
+        bookMatchError = nil
+        bookMatchResults = nil
+        bookMatchCompleted = false
+    }
+
+    func searchBook(_ itemID: Int64, title: String, author: String) {
+        guard let bridge else { return }
+        resetBookMatch()
+        let id = nextID()
+        bookMatchRequest = id
+        bridge.submit(.init(type: .bookSearch, id: id, itemId: itemID, author: author, text: title))
+    }
+
+    func matchBook(_ itemID: Int64, work: String) {
+        guard let bridge else { return }
+        bookMatchError = nil
+        let id = nextID()
+        bookMatchRequest = id
+        bridge.submit(.init(type: .bookMatch, id: id, itemId: itemID, work: work))
     }
 }

@@ -234,7 +234,7 @@ struct NetworkBrowser: View {
                 List(folder.entries) { entry in
                     Button {
                         if entry.isDir {
-                            if let guess = entry.guess, guess != .audiobooks { content = guess }
+                            if let guess = entry.guess { content = guess }
                             library.browseNetwork(path: entry.path)
                         } else {
                             play(entry)
@@ -277,6 +277,7 @@ struct NetworkBrowser: View {
                         Picker("Media Type", selection: $content) {
                             Text(LibrarySource.Content.video.title).tag(LibrarySource.Content.video)
                             Text(LibrarySource.Content.music.title).tag(LibrarySource.Content.music)
+                            Text(LibrarySource.Content.audiobooks.title).tag(LibrarySource.Content.audiobooks)
                         }
                         .fixedSize()
                         if library.isSavingNetworkFolder {

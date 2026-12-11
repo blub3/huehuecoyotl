@@ -329,7 +329,7 @@ struct MKVPlayer: View {
     }
 }
 
-private struct MKVVideo: NSViewRepresentable {
+struct MKVVideo: NSViewRepresentable {
     let playback: MKVPlayback
 
     func makeNSView(context: Context) -> CoyotlMKVView {

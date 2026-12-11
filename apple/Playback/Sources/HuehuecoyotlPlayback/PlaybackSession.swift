@@ -29,7 +29,7 @@ public final class PlaybackSession: ObservableObject {
 
     public init() {}
 
-    public func open(_ source: MediaSource, startAt position: TimeInterval = 0) {
+    public func open(_ source: MediaSource, startAt position: TimeInterval = 0, startsPaused: Bool = false) {
         removeCurrentItem()
         if source.url.isFileURL {
             fileAccess = SecurityScopedAccess(url: source.url)
@@ -47,7 +47,7 @@ public final class PlaybackSession: ObservableObject {
                 switch status {
                 case .readyToPlay:
                     guard case .loading = self.state else { return }
-                    self.start(source, item: item, position: position)
+                    self.start(source, item: item, position: position, startsPaused: startsPaused)
                 case .failed:
                     self.fail(source, error: item.error)
                 default:
@@ -66,7 +66,7 @@ public final class PlaybackSession: ObservableObject {
             self.fail(source, error: error ?? item.error)
         }
 
-        if !position.isFinite || position <= 0 {
+        if !startsPaused, !position.isFinite || position <= 0 {
             player.play()
         }
     }
@@ -76,7 +76,7 @@ public final class PlaybackSession: ObservableObject {
         state = .idle
     }
 
-    private func start(_ source: MediaSource, item: AVPlayerItem, position: TimeInterval) {
+    private func start(_ source: MediaSource, item: AVPlayerItem, position: TimeInterval, startsPaused: Bool) {
         let resume = position.isFinite && position > 0
         let duration = item.duration.seconds
         if resume, !duration.isFinite || position < duration {
@@ -85,14 +85,14 @@ public final class PlaybackSession: ObservableObject {
                 Task { @MainActor in
                     guard let self, let item, self.player.currentItem === item else { return }
                     if completed {
-                        self.ready(source, startPlayback: true)
+                        self.ready(source, startPlayback: !startsPaused)
                     } else {
                         self.fail(source, message: String(localized: "Couldn’t seek to the saved position."))
                     }
                 }
             }
         } else {
-            ready(source, startPlayback: resume)
+            ready(source, startPlayback: resume && !startsPaused)
         }
     }
 

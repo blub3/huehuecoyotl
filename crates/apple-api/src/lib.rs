@@ -44,7 +44,6 @@ impl EventReceiver {
                 request_id,
                 sources: libraries
                     .into_iter()
-                    .filter(|source| matches!(source.content.as_str(), "video" | "music"))
                     .map(|source| Source {
                         id: source.id,
                         name: source.name,
@@ -92,6 +91,47 @@ impl EventReceiver {
                     return;
                 };
                 Message::ArtistDetail { request_id, artist }
+            }
+            Event::MusicDetail {
+                request_id,
+                kind,
+                json,
+            } if matches!(
+                kind.as_str(),
+                "book" | "person" | "series" | "bookTicket" | "bookCandidates" | "continueSeries"
+            ) =>
+            {
+                match serde_json::from_str(&json) {
+                    Ok(data) => match kind.as_str() {
+                        "book" => Message::BookDetail {
+                            request_id,
+                            book: data,
+                        },
+                        "person" | "series" => Message::BookGroup {
+                            request_id,
+                            book_group: data,
+                        },
+                        "bookTicket" => Message::BookTicket {
+                            request_id,
+                            book_ticket: data,
+                        },
+                        "bookCandidates" => Message::BookCandidates {
+                            request_id,
+                            book_candidates: data,
+                        },
+                        _ => Message::ContinueSeries {
+                            request_id,
+                            item_id: data["bookId"].as_i64().unwrap_or(0),
+                        },
+                    },
+                    Err(_) => Message::Error {
+                        request_id,
+                        message: "The library returned an invalid audiobook response.".into(),
+                    },
+                }
+            }
+            Event::MusicOnline { request_id, online } => {
+                Message::AudioMetadata { request_id, online }
             }
             Event::QueueChanged { request_id, json } => {
                 let Ok(music_queue) = serde_json::from_str(&json) else {
@@ -211,6 +251,7 @@ impl EventReceiver {
                         id: item.id,
                         kind: item.kind,
                         item_id: item.item_id,
+                        item_kind: item.item_kind,
                         file_id: item.file_id,
                         title: item.title,
                         path: item.path,
@@ -336,6 +377,30 @@ enum Message {
     ArtistDetail {
         request_id: u64,
         artist: serde_json::Value,
+    },
+    AudioMetadata {
+        request_id: u64,
+        online: bool,
+    },
+    BookDetail {
+        request_id: u64,
+        book: serde_json::Value,
+    },
+    BookGroup {
+        request_id: u64,
+        book_group: serde_json::Value,
+    },
+    BookTicket {
+        request_id: u64,
+        book_ticket: serde_json::Value,
+    },
+    BookCandidates {
+        request_id: u64,
+        book_candidates: serde_json::Value,
+    },
+    ContinueSeries {
+        request_id: u64,
+        item_id: i64,
     },
     MusicQueue {
         request_id: u64,
@@ -607,6 +672,7 @@ struct LibraryDownload {
     id: i64,
     kind: String,
     item_id: i64,
+    item_kind: String,
     file_id: i64,
     title: String,
     path: String,
@@ -730,6 +796,50 @@ enum Request {
         item_id: i64,
     },
     ArtistDetail {
+        id: u64,
+        item_id: i64,
+    },
+    PrepareAudioMetadata {
+        id: u64,
+    },
+    SetAudioMetadata {
+        id: u64,
+        online: bool,
+    },
+    BookDetail {
+        id: u64,
+        item_id: i64,
+    },
+    BookPlay {
+        id: u64,
+        item_id: i64,
+        position_ms: Option<i64>,
+    },
+    BookProgress {
+        item_id: i64,
+        position_ms: i64,
+    },
+    BookSpeed {
+        item_id: i64,
+        speed: f64,
+    },
+    BookFinished {
+        id: u64,
+        item_id: i64,
+        watched: bool,
+    },
+    BookSearch {
+        id: u64,
+        item_id: i64,
+        text: String,
+        author: String,
+    },
+    BookMatch {
+        id: u64,
+        item_id: i64,
+        work: String,
+    },
+    ContinueSeries {
         id: u64,
         item_id: i64,
     },
@@ -997,6 +1107,10 @@ enum BrowseKind {
     Album,
     Artist,
     Track,
+    Audiobook,
+    Author,
+    Narrator,
+    BookSeries,
 }
 
 impl BrowseKind {
@@ -1007,6 +1121,17 @@ impl BrowseKind {
             Self::Album => "album",
             Self::Artist => "artist",
             Self::Track => "track",
+            Self::Audiobook => "audiobook",
+            Self::Author | Self::Narrator => "person",
+            Self::BookSeries => "book_series",
+        }
+    }
+
+    fn filter(&self, user_filter: &str) -> String {
+        match self {
+            Self::Author => "author".into(),
+            Self::Narrator => "narrator".into(),
+            _ => user_filter.to_owned(),
         }
     }
 }
@@ -1017,6 +1142,7 @@ enum FolderContent {
     #[default]
     Video,
     Music,
+    Audiobooks,
 }
 
 impl FolderContent {
@@ -1024,6 +1150,7 @@ impl FolderContent {
         match self {
             Self::Video => "video",
             Self::Music => "music",
+            Self::Audiobooks => "audiobooks",
         }
     }
 }
@@ -1071,11 +1198,44 @@ impl Request {
                 sort,
                 filter,
                 text,
-            } => core.browse_videos(id, kind.as_str(), sort.as_str(), &filter, offset, text),
+            } => core.browse_videos(
+                id,
+                kind.as_str(),
+                sort.as_str(),
+                &kind.filter(&filter),
+                offset,
+                text,
+            ),
             Self::Search { id, kind, text } => core.search(id, &text, kind.as_str()),
             Self::Detail { id, item_id } => core.item_detail(id, item_id),
             Self::AlbumDetail { id, item_id } => core.album_detail(id, item_id, 0, "quality"),
             Self::ArtistDetail { id, item_id } => core.artist_detail(id, item_id),
+            Self::PrepareAudioMetadata { id } => core.prepare_online_choice(id),
+            Self::SetAudioMetadata { id, online } => core.set_music_online(id, online),
+            Self::BookDetail { id, item_id } => core.book_detail(id, item_id),
+            Self::BookPlay {
+                id,
+                item_id,
+                position_ms,
+            } => core.book_play(id, item_id, position_ms.unwrap_or(-1)),
+            Self::BookProgress {
+                item_id,
+                position_ms,
+            } => core.book_progress(item_id, position_ms),
+            Self::BookSpeed { item_id, speed } => core.book_set_speed(item_id, speed),
+            Self::BookFinished {
+                id,
+                item_id,
+                watched,
+            } => core.book_mark_finished(id, item_id, watched),
+            Self::BookSearch {
+                id,
+                item_id,
+                text,
+                author,
+            } => core.search_book(id, item_id, &text, &author),
+            Self::BookMatch { id, item_id, work } => core.choose_book_match(id, item_id, &work),
+            Self::ContinueSeries { id, item_id } => core.continue_series(id, item_id),
             Self::PlayMusic {
                 id,
                 item_id,

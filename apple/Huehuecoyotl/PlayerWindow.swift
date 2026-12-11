@@ -65,7 +65,7 @@ struct PlayerWindow: View {
                     Button(action: showQueue) {
                         Label("Music Queue", systemImage: "music.note.list")
                     }
-                } else {
+                } else if library.nowPlayingBook == nil {
                     if library.canPlayNext {
                         Button {
                             library.playNext(session: session)
@@ -103,7 +103,9 @@ struct PlayerWindow: View {
 
     @ViewBuilder
     private var playback: some View {
-        if let mkv = session.mkv {
+        if let book = library.nowPlayingBook {
+            AudiobookPlayer(library: library, session: session, book: book).id(book.bookId)
+        } else if let mkv = session.mkv {
             MKVPlayer(playback: mkv, openSubtitle: { openSubtitle() },
                       changeSpeed: { session.changePlaybackSpeed($0) }).id(mkv.id)
         } else {

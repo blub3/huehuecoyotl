@@ -38,6 +38,8 @@
 		A0010000000000000000001E /* ArtistDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000025 /* ArtistDetailView.swift */; };
 		A00100000000000000000020 /* SourcesSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000027 /* SourcesSettings.swift */; };
 		A0010000000000000000001F /* MusicQueueView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000026 /* MusicQueueView.swift */; };
+		A00100000000000000000028 /* Audiobook.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000028 /* Audiobook.swift */; };
+		A00100000000000000000029 /* AudiobookViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000029 /* AudiobookViews.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -92,6 +94,8 @@
 		A00200000000000000000025 /* ArtistDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtistDetailView.swift; sourceTree = "<group>"; };
 		A00200000000000000000027 /* SourcesSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourcesSettings.swift; sourceTree = "<group>"; };
 		A00200000000000000000026 /* MusicQueueView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicQueueView.swift; sourceTree = "<group>"; };
+		A00200000000000000000028 /* Audiobook.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Audiobook.swift; sourceTree = "<group>"; };
+		A00200000000000000000029 /* AudiobookViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudiobookViews.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -164,6 +168,8 @@
 				A00200000000000000000017 /* LibraryDetailView.swift */,
 				A00200000000000000000018 /* LibrarySettings.swift */,
 				A00200000000000000000027 /* SourcesSettings.swift */,
+				A00200000000000000000029 /* AudiobookViews.swift */,
+				A00200000000000000000028 /* Audiobook.swift */,
 				A0020000000000000000001A /* VideoMatch.swift */,
 				A0020000000000000000001B /* VideoMatchSheet.swift */,
 				A0020000000000000000001C /* NetworkShare.swift */,
@@ -300,6 +306,8 @@
 				A00100000000000000000010 /* LibraryDetailView.swift in Sources */,
 				A00100000000000000000011 /* LibrarySettings.swift in Sources */,
 				A00100000000000000000020 /* SourcesSettings.swift in Sources */,
+				A00100000000000000000029 /* AudiobookViews.swift in Sources */,
+				A00100000000000000000028 /* Audiobook.swift in Sources */,
 				A00100000000000000000013 /* VideoMatch.swift in Sources */,
 				A00100000000000000000014 /* VideoMatchSheet.swift in Sources */,
 				A00100000000000000000015 /* NetworkShare.swift in Sources */,

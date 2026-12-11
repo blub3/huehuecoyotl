@@ -3,13 +3,14 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum LibrarySettingsSection: String, CaseIterable {
-    case sources, metadata, storage
+    case sources, metadata, storage, playback
 
     var title: LocalizedStringKey {
         switch self {
         case .sources: "Sources"
         case .metadata: "Metadata"
         case .storage: "Storage"
+        case .playback: "Playback"
         }
     }
 
@@ -18,6 +19,7 @@ enum LibrarySettingsSection: String, CaseIterable {
         case .sources: "folder"
         case .metadata: "tag"
         case .storage: "internaldrive"
+        case .playback: "play.circle"
         }
     }
 }
@@ -45,11 +47,37 @@ struct LibrarySettings: View {
                 case .sources: SourcesSettings(library: library, session: session)
                 case .metadata: metadata
                 case .storage: OfflineStorageSettings(library: library)
+                case .playback: playback
                 }
             }
             .navigationTitle(section.title)
         }
         .frame(minWidth: 700, minHeight: 450)
+    }
+
+    private var playback: some View {
+        Form {
+            Section("Audiobooks") {
+                Picker("Default Speed", selection: $library.audiobookPreferences.defaultSpeed) {
+                    ForEach(AudiobookPreferences.speeds, id: \.self) { speed in
+                        Text(PlaybackSpeed.title(speed)).tag(speed)
+                    }
+                }
+                Picker("Skip Back", selection: $library.audiobookPreferences.skipBack) {
+                    ForEach(AudiobookPreferences.backIntervals, id: \.self) { seconds in
+                        Text("\(seconds) s").tag(seconds)
+                    }
+                }
+                Picker("Skip Forward", selection: $library.audiobookPreferences.skipForward) {
+                    ForEach(AudiobookPreferences.forwardIntervals, id: \.self) { seconds in
+                        Text("\(seconds) s").tag(seconds)
+                    }
+                }
+                Text("Books with a saved speed keep their own setting. Choose Use Default Speed in the audiobook player to reset a book.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
     }
 
     private var metadata: some View {
@@ -75,6 +103,15 @@ struct LibrarySettings: View {
                     Label("TMDB connected", systemImage: "checkmark.circle")
                 }
                 Link("Get a TMDB API key", destination: URL(string: "https://www.themoviedb.org/settings/api")!)
+            }
+            Section("Music and Audiobook Metadata") {
+                Toggle("Look Up Metadata Online", isOn: Binding(
+                    get: { library.audioMetadataOnline == true },
+                    set: { library.setAudioMetadataOnline($0) }
+                ))
+                .disabled(library.audioMetadataRequest != nil)
+                Text("Uses MusicBrainz for music and Open Library for audiobook titles, authors, descriptions, and covers.")
+                    .foregroundStyle(.secondary)
             }
             Section("Credits") {
                 if let url = Bundle.main.url(forResource: "tmdb-blue-short", withExtension: "png"),

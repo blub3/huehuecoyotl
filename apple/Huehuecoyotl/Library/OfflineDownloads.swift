@@ -24,6 +24,7 @@ struct LibraryDownload: Decodable, Identifiable {
     let id: Int64
     let kind: Kind
     let itemId: Int64
+    let itemKind: String
     let fileId: Int64
     let title: String
     let path: String
@@ -43,6 +44,7 @@ struct SaveAsButton: View {
     let file: ExportFile?
     let itemID: Int64
     var title: LocalizedStringKey = "Save As…"
+    var groupPickerTitle = String(localized: "Copy Every Episode Into")
     @State private var showsPanel = false
 
     var body: some View {
@@ -52,7 +54,7 @@ struct SaveAsButton: View {
 
     private func selectDestination() {
         let panel = NSOpenPanel()
-        panel.title = file == nil ? String(localized: "Copy Every Episode Into") : String(localized: "Save As")
+        panel.title = file == nil ? groupPickerTitle : String(localized: "Save As")
         panel.prompt = String(localized: "Save")
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -100,29 +102,42 @@ struct OfflineGroupState: Decodable, Equatable {
 
 struct OfflineGroupControl: View {
     @ObservedObject var library: MediaLibrary
-    let item: LibraryItem
+    let itemID: Int64
+    let title: String
+    let kind: LibraryItem.Kind
+
+    init(library: MediaLibrary, itemID: Int64, title: String, kind: LibraryItem.Kind) {
+        self.library = library
+        self.itemID = itemID
+        self.title = title
+        self.kind = kind
+    }
+
+    init(library: MediaLibrary, item: LibraryItem) {
+        self.init(library: library, itemID: item.id, title: item.title, kind: item.kind)
+    }
     @State private var confirmsRemoval = false
 
     var body: some View {
-        if let status = library.offlineGroupStates[item.id], status.saveable > 0 || status.hasCopies {
+        if let status = library.offlineGroupStates[itemID], status.saveable > 0 || status.hasCopies {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 10) {
                     if status.hasCopies {
                         groupMenu(status)
                     } else {
                         Button {
-                            library.saveOffline(itemID: item.id)
+                            library.saveOffline(itemID: itemID)
                         } label: {
                             Label(saveTitle, systemImage: "arrow.down.circle")
                         }
                     }
                     if status.hasCopies, status.saveable > 0 {
-                        Text("\(status.saved) of \(status.saveable) episodes saved")
+                        Text(kind == .audiobook ? "\(status.saved) of \(status.saveable) files saved" : "\(status.saved) of \(status.saveable) episodes saved")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
                 }
-                .disabled(library.isChangingOfflineCopy(for: item.id))
+                .disabled(library.isChangingOfflineCopy(for: itemID))
                 if let progress = status.progress {
                     ProgressView(value: progress)
                         .frame(maxWidth: 240)
@@ -133,30 +148,34 @@ struct OfflineGroupControl: View {
                 }
             }
             .confirmationDialog("Remove Offline Copies?", isPresented: $confirmsRemoval, titleVisibility: .visible) {
-                Button("Remove Offline Copies", role: .destructive) { library.deleteOfflineGroup(item.id) }
+                Button("Remove Offline Copies", role: .destructive) { library.deleteOfflineGroup(itemID) }
             } message: {
-                Text("This removes the offline episodes in “\(item.title)” from this Mac.")
+                Text("This removes the offline copies for “\(title)” from this Mac.")
             }
         }
     }
 
     private var saveTitle: LocalizedStringKey {
-        item.kind == .season ? "Save Season Offline" : "Save Show Offline"
+        switch kind {
+        case .season: return "Save Season Offline"
+        case .audiobook: return "Save Book Offline"
+        default: return "Save Show Offline"
+        }
     }
 
     private func groupMenu(_ status: OfflineGroupState) -> some View {
         Menu {
             switch status.state {
             case .queued, .running:
-                Button("Pause") { library.pauseOfflineGroup(item.id) }
+                Button("Pause") { library.pauseOfflineGroup(itemID) }
             case .paused:
-                Button("Resume") { library.resumeOfflineGroup(item.id) }
+                Button("Resume") { library.resumeOfflineGroup(itemID) }
             case .failed:
-                Button("Try Again") { library.resumeOfflineGroup(item.id) }
+                Button("Try Again") { library.resumeOfflineGroup(itemID) }
             case .outdated:
-                Button("Save Again") { library.saveOffline(itemID: item.id) }
+                Button("Save Again") { library.saveOffline(itemID: itemID) }
             case nil:
-                Button("Save Remaining Episodes") { library.saveOffline(itemID: item.id) }
+                Button(kind == .audiobook ? "Save Remaining Files" : "Save Remaining Episodes") { library.saveOffline(itemID: itemID) }
             case .done:
                 EmptyView()
             }

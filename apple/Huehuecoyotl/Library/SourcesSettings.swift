@@ -208,6 +208,7 @@ struct SourcesSettings: View {
         Picker("Media Type", selection: $content) {
             Text(LibrarySource.Content.video.title).tag(LibrarySource.Content.video)
             Text(LibrarySource.Content.music.title).tag(LibrarySource.Content.music)
+            Text(LibrarySource.Content.audiobooks.title).tag(LibrarySource.Content.audiobooks)
         }
     }
 

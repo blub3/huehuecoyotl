@@ -1823,6 +1823,7 @@ pub struct DownloadInfo {
     /// `saved` or `export`.
     pub kind: String,
     pub item_id: i64,
+    pub item_kind: String,
     pub file_id: i64,
     pub title: String,
     pub path: String,
@@ -1850,14 +1851,14 @@ fn combined_state(main: &str, others: &[&Copy]) -> String {
 
 pub(crate) async fn list(inner: &Arc<Inner>) -> CResult<(Vec<DownloadInfo>, u64)> {
     let rows = inner.lib.read(copies::all).await?;
-    let titles: HashMap<i64, String> = {
+    let items: HashMap<i64, (String, String)> = {
         let ids: Vec<i64> = rows.iter().filter_map(|r| r.item_id).collect();
         inner
             .lib
             .read(move |c| {
                 let mut m = HashMap::new();
                 for id in ids {
-                    m.insert(id, display_title(c, id)?);
+                    m.insert(id, download_item(c, id)?);
                 }
                 Ok(m)
             })
@@ -1871,20 +1872,19 @@ pub(crate) async fn list(inner: &Arc<Inner>) -> CResult<(Vec<DownloadInfo>, u64)
     let mut out = Vec::new();
     for m in rows.iter().filter(|r| r.main_id.is_none()) {
         let others = by_main.remove(&m.id).unwrap_or_default();
+        let item = m.item_id.and_then(|id| items.get(&id));
         let mut d = DownloadInfo {
             id: m.id,
             kind: m.kind.clone(),
             item_id: m.item_id.unwrap_or(0),
+            item_kind: item.map(|(kind, _)| kind.clone()).unwrap_or_default(),
             file_id: m.file_id.unwrap_or(0),
-            title: m
-                .item_id
-                .and_then(|i| titles.get(&i).cloned())
-                .unwrap_or_else(|| {
-                    PathBuf::from(&m.path)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_default()
-                }),
+            title: item.map(|(_, title)| title.clone()).unwrap_or_else(|| {
+                PathBuf::from(&m.path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            }),
             path: m.path.clone(),
             state: combined_state(&m.state, &others),
             bytes_done: m.bytes_done,
@@ -1921,7 +1921,10 @@ type TitleRow = (
 );
 
 /// "Alien (1979)", "Firefly · S01E02 · The Train Job".
-fn display_title(c: &rusqlite::Connection, id: i64) -> huehuecoyotl_library::Result<String> {
+fn download_item(
+    c: &rusqlite::Connection,
+    id: i64,
+) -> huehuecoyotl_library::Result<(String, String)> {
     use huehuecoyotl_library::rusqlite::OptionalExtension;
     let r: Option<TitleRow> = c
         .query_row(
@@ -1933,10 +1936,10 @@ fn display_title(c: &rusqlite::Connection, id: i64) -> huehuecoyotl_library::Res
         )
         .optional()?;
     let Some((kind, title, year, ep, show, season)) = r else {
-        return Ok(String::new());
+        return Ok((String::new(), String::new()));
     };
     let title = title.unwrap_or_default();
-    Ok(if kind == "episode" {
+    let display = if kind == "episode" {
         let code = format!("S{:02}E{:02}", season.unwrap_or(0), ep.unwrap_or(0));
         [show.unwrap_or_default(), code, title]
             .into_iter()
@@ -1948,7 +1951,8 @@ fn display_title(c: &rusqlite::Connection, id: i64) -> huehuecoyotl_library::Res
             Some(y) if y > 0 => format!("{title} ({y})"),
             _ => title,
         }
-    })
+    };
+    Ok((kind, display))
 }
 
 /// Delete every saved copy (Settings → Storage), or those of one source (a removed library).

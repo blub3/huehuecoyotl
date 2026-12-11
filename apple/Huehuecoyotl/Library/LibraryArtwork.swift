@@ -6,6 +6,7 @@ struct LibraryArtwork: View {
     let symbol: String
     let width: CGFloat
     let height: CGFloat
+    var contentMode: ContentMode = .fill
 
     @State private var artwork: Artwork?
 
@@ -20,7 +21,7 @@ struct LibraryArtwork: View {
             if let artwork, artwork.path == path {
                 Image(decorative: artwork.image, scale: 1)
                     .resizable()
-                    .scaledToFill()
+                    .aspectRatio(contentMode: contentMode)
             } else {
                 Image(systemName: symbol)
                     .font(.system(size: max(14, min(width, height) / 4)))

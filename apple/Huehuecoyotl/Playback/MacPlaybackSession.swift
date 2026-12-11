@@ -20,6 +20,14 @@ final class MacPlaybackSession: ObservableObject {
     private var videoSpeed = PlaybackSpeed.normal
     private var musicSpeed = PlaybackSpeed.normal
     private var isCatalogMusic = false
+    private var book: BookTracking?
+    private var bookSpeed = PlaybackSpeed.normal
+
+    struct BookTracking {
+        let speed: Double
+        let checkpoint: (UInt64, Bool) -> Void
+        let speedChanged: (Double) -> Void
+    }
     private(set) var mediaID = UUID()
     var onPlaybackEnded: ((UUID) -> Void)?
     private var didFinishPlayback = false
@@ -31,9 +39,11 @@ final class MacPlaybackSession: ObservableObject {
     }
 
     private var preferredSpeed: Double {
-        get { isCatalogMusic ? musicSpeed : videoSpeed }
+        get { book != nil ? bookSpeed : (isCatalogMusic ? musicSpeed : videoSpeed) }
         set {
-            if isCatalogMusic {
+            if book != nil {
+                bookSpeed = newValue
+            } else if isCatalogMusic {
                 musicSpeed = newValue
             } else {
                 videoSpeed = newValue
@@ -43,7 +53,7 @@ final class MacPlaybackSession: ObservableObject {
 
     // Keep common local formats on AVFoundation. Use libmpv for the other scanner formats.
     private static let nativeAudioExtensions: Set<String> = [
-        "aac", "aif", "aifc", "aiff", "caf", "flac", "m4a", "mp3", "wav"
+        "aac", "aif", "aifc", "aiff", "caf", "flac", "m4a", "m4b", "mp3", "wav"
     ]
 
     private final class StreamLease {
@@ -72,6 +82,28 @@ final class MacPlaybackSession: ObservableObject {
         return native.player.timeControlStatus == .playing
     }
 
+    var positionMs: UInt64? {
+        guard let progress = currentProgress(), progress.position.isFinite,
+              progress.position >= 0, progress.position < Double(Int64.max) / 1_000 else { return nil }
+        return UInt64(progress.position * 1_000)
+    }
+
+    var playbackFailure: String? {
+        if let message = mkv?.status.error { return message }
+        if case .failed(_, let message) = native.state { return message }
+        return nil
+    }
+
+    func seek(to positionMs: UInt64) {
+        let seconds = Double(positionMs) / 1_000
+        if let mkv {
+            mkv.view?.seek(to: seconds)
+        } else {
+            native.player.seek(to: CMTime(seconds: seconds, preferredTimescale: 1_000),
+                               toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+    }
+
     var playbackFraction: Double {
         guard let progress = currentProgress(), progress.duration.isFinite, progress.duration > 0,
               progress.position.isFinite else { return 0 }
@@ -91,9 +123,16 @@ final class MacPlaybackSession: ObservableObject {
     var playbackSpeed: Double { mkv?.speed ?? Double(native.player.defaultRate) }
 
     var playbackSpeedRange: ClosedRange<Double> {
-        if let mkv, mkv.status.ready { return PlaybackSpeed.range }
-        if case .ready = native.state, mkv == nil { return nativePlaybackSpeedRange }
-        return PlaybackSpeed.normal...PlaybackSpeed.normal
+        let range: ClosedRange<Double>
+        if let mkv, mkv.status.ready {
+            range = PlaybackSpeed.range
+        } else if case .ready = native.state, mkv == nil {
+            range = nativePlaybackSpeedRange
+        } else {
+            return PlaybackSpeed.normal...PlaybackSpeed.normal
+        }
+        if book != nil { return max(0.5, range.lowerBound)...min(3, range.upperBound) }
+        return range
     }
 
     var canChangePlaybackSpeed: Bool {
@@ -138,24 +177,26 @@ final class MacPlaybackSession: ObservableObject {
 
     func open(_ source: MediaSource, startAt: UInt64 = 0, tracking: Tracking? = nil,
               access: SecurityScopedGrant? = nil, tracks: PlaybackTracks = PlaybackTracks(),
-              recordProgress: Bool = true) {
+              recordProgress: Bool = true, book: BookTracking? = nil, startsPaused: Bool = false) {
         close()
         self.tracking = recordProgress ? tracking : nil
+        self.book = book
+        bookSpeed = book?.speed ?? PlaybackSpeed.normal
         isCatalogMusic = tracking?.music == true
         self.access = access
         playbackTracks = tracks
         let ext = source.url.pathExtension.lowercased()
-        let needsAudioDecoder = tracking?.music == true && !Self.nativeAudioExtensions.contains(ext)
+        let needsAudioDecoder = (tracking?.music == true || book != nil) && !Self.nativeAudioExtensions.contains(ext)
         if source.url.scheme == "coyotl" || (source.url.isFileURL &&
             (ext == "mkv" || tracks.needsLibmpv || needsAudioDecoder)) {
             let lifetime = recordProgress ? nil : tracking.map(StreamLease.init)
-            openWithLibmpv(source, startAt: startAt, lifetime: lifetime)
+            openWithLibmpv(source, startAt: startAt, lifetime: lifetime, startsPaused: startsPaused)
         } else {
             // AVKit guarantees 1× through 2×. Other rates depend on the ready item's capabilities.
             native.player.defaultRate = Float((1...2).contains(preferredSpeed) ? preferredSpeed : PlaybackSpeed.normal)
-            native.open(source, startAt: Double(startAt) / 1_000)
+            native.open(source, startAt: Double(startAt) / 1_000, startsPaused: startsPaused)
         }
-        if self.tracking != nil {
+        if self.tracking != nil || book != nil {
             let timer = Timer(timeInterval: 10, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in self?.checkpoint(whilePlaying: true) }
             }
@@ -170,6 +211,7 @@ final class MacPlaybackSession: ObservableObject {
         }
         checkpoint()
         releaseTicket()
+        book = nil
         mkvChanges = nil
         mkv?.view?.stop()
         mkv = nil
@@ -180,10 +222,11 @@ final class MacPlaybackSession: ObservableObject {
         isCatalogMusic = false
     }
 
-    func changePlaybackSpeed(_ speed: Double) {
+    func changePlaybackSpeed(_ speed: Double, rememberBookSpeed: Bool = true) {
         guard canChangePlaybackSpeed, speed.isFinite else { return }
         let range = playbackSpeedRange
-        let rate = min(max(speed, range.lowerBound), range.upperBound)
+        let requested = book == nil ? speed : (speed * 10).rounded() / 10
+        let rate = min(max(requested, range.lowerBound), range.upperBound)
         if let mkv {
             objectWillChange.send()
             mkv.changeSpeed(rate)
@@ -192,6 +235,7 @@ final class MacPlaybackSession: ObservableObject {
             changeNativePlaybackSpeed(rate)
             preferredSpeed = Double(native.player.defaultRate)
         }
+        if rememberBookSpeed { book?.speedChanged(preferredSpeed) }
     }
 
     private var nativePlaybackSpeedRange: ClosedRange<Double> {
@@ -283,11 +327,16 @@ final class MacPlaybackSession: ObservableObject {
     }
 
     private func save(_ progress: Progress) {
-        guard let tracking, progress.duration.isFinite, progress.duration > 0,
+        guard progress.duration.isFinite, progress.duration > 0,
               progress.position.isFinite, progress.position >= 0 else { return }
         let duration = progress.duration * 1_000
         guard duration < Double(Int64.max) else { return }
         let position = min(progress.position * 1_000, duration)
+        if let book {
+            book.checkpoint(UInt64(position), progress.ended)
+            return
+        }
+        guard let tracking else { return }
         tracking.library.submit(LibraryRequest(
             type: tracking.music ? .musicProgress : .progress, id: nil,
             ticket: tracking.ticket, positionMs: UInt64(position),

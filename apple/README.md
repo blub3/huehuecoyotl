@@ -120,6 +120,21 @@ or use its context menu to start over or mark it watched. Movies and shows also
 have a watched toggle. Like Linux, the app remembers video positions from 30
 seconds onward and marks a video watched at 92% or when playback ends.
 
+## Audiobooks
+
+In **Settings → Sources**, add a local or network scan folder and select
+**Audiobooks**. Browse books, authors, series and narrators in the Audiobooks
+sidebar. The shared scanner groups audio files into books and reads embedded
+chapters, tags, covers and local sidecars such as `metadata.opf`.
+
+The player keeps one timeline across a book’s files, remembers the listening
+position and speed, and supports chapter jumps, skip controls and a sleep timer.
+Save network books for offline playback or export their files with **Save As…**.
+Use **Settings → Playback** to change the default audiobook speed or the skip
+intervals. A book with a saved speed keeps it until you choose **Use Default
+Speed** in the player. Enable lookups in **Settings → Metadata** to fetch or
+correct a book match through Open Library.
+
 ## Run on macOS
 
 Use macOS 13 Ventura or newer, Xcode 15.2 or newer, and Rust 1.95 or newer.

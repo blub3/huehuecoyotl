@@ -6,8 +6,7 @@ struct LibraryCatalogView: View {
     let searchAll: Bool
     let showItem: (LibraryItem) -> Void
     let showSources: () -> Void
-    let addMusicFolder: () -> Void
-    let selectMusicSection: (MediaLibrary.Collection) -> Void
+    let selectSection: (MediaLibrary.Collection) -> Void
     let showAlbum: (Int64) -> Void
 
     var body: some View {
@@ -16,19 +15,19 @@ struct LibraryCatalogView: View {
                 searchResults
                     .navigationTitle("Search")
                     .searchable(text: Binding(get: { library.searchText }, set: { library.search($0) }),
-                                placement: .toolbar, prompt: "Search movies, shows, and music")
+                                placement: .toolbar, prompt: "Search the library")
             } else {
                 VStack(spacing: 0) {
-                    if library.collection.isMusic { musicSections }
+                    if library.collection.isMusic || library.collection.isAudiobook { mediaSections }
                     collection
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                    .navigationTitle(library.collection.isMusic ? "Music" : library.collection.title)
+                    .navigationTitle(catalogTitle)
                     .searchable(text: option(\.text), placement: .toolbar,
                                 prompt: Text(library.collection.searchPrompt))
                     .toolbar {
-                        if library.collection.isMusic {
-                            Button(action: addMusicFolder) {
+                        if library.collection.isMusic || library.collection.isAudiobook {
+                            Button(action: showSources) {
                                 Label("Sources Settings", systemImage: "folder.badge.plus")
                             }
                             .disabled(library.isChangingSource)
@@ -55,10 +54,10 @@ struct LibraryCatalogView: View {
                         }
                         if !library.collection.filters.isEmpty {
                             musicFilterMenu
-                        } else if !library.collection.isMusic {
+                        } else if !library.collection.statusFilters.isEmpty {
                             Menu {
                                 Picker("Filter", selection: option(\.filter)) {
-                                    ForEach(CatalogFilter.allCases, id: \.self) { filter in
+                                    ForEach(library.collection.statusFilters, id: \.self) { filter in
                                         Text(filter.label).tag(filter)
                                     }
                                 }
@@ -73,9 +72,17 @@ struct LibraryCatalogView: View {
         .frame(minWidth: 480, maxWidth: .infinity, minHeight: 320, maxHeight: .infinity)
     }
 
-    private var musicSections: some View {
-        Picker("Music", selection: Binding(get: { library.collection }, set: selectMusicSection)) {
-            ForEach(MediaLibrary.Collection.musicSections, id: \.self) { section in
+    private var catalogTitle: LocalizedStringKey {
+        if library.collection.isMusic { return "Music" }
+        if library.collection.isAudiobook { return "Audiobooks" }
+        return library.collection.title
+    }
+
+    private var mediaSections: some View {
+        let sections = library.collection.isMusic
+            ? MediaLibrary.Collection.musicSections : MediaLibrary.Collection.audiobookSections
+        return Picker(catalogTitle, selection: Binding(get: { library.collection }, set: selectSection)) {
+            ForEach(sections, id: \.self) { section in
                 Text(section.title).tag(section)
             }
         }
@@ -164,6 +171,9 @@ struct LibraryCatalogView: View {
             switch options.filter {
             case .unwatched: title = "No unwatched titles"
             case .saved: title = "No titles saved offline"
+            case .unread: title = "No unread audiobooks"
+            case .inProgress: title = "No audiobooks in progress"
+            case .finished: title = "No finished audiobooks"
             case .all:
                 switch library.collection {
                 case .movie: title = "No movies found"
@@ -171,18 +181,18 @@ struct LibraryCatalogView: View {
                 case .album: title = "No albums found"
                 case .artist: title = "No artists found"
                 case .track: title = "No tracks found"
+                case .audiobook: title = "No audiobooks found"
+                case .author: title = "No authors found"
+                case .bookSeries: title = "No series found"
+                case .narrator: title = "No narrators found"
                 }
             }
         }
         return VStack(spacing: 12) {
             Text(title).font(.title2)
             if options.terms.isEmpty, options.queryFilter.isEmpty {
-                if library.collection.isMusic {
-                    Button("Open Sources Settings…", action: addMusicFolder)
-                        .disabled(library.isChangingSource)
-                } else {
-                    Button("Open Sources Settings…", action: showSources)
-                }
+                Button("Open Sources Settings…", action: showSources)
+                    .disabled(library.isChangingSource)
             } else {
                 Button("Show All") { library.setOptions(CatalogOptions(sort: options.sort)) }
             }
@@ -192,9 +202,9 @@ struct LibraryCatalogView: View {
     @ViewBuilder
     private var searchResults: some View {
         let terms = library.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sections: [MediaLibrary.Collection] = [.movie, .show, .album, .artist, .track]
+        let sections: [MediaLibrary.Collection] = [.movie, .show, .album, .artist, .track, .audiobook, .bookSeries]
         if terms.isEmpty {
-            Label("Search movies, shows, and music", systemImage: "magnifyingglass")
+            Label("Search the library", systemImage: "magnifyingglass")
                 .foregroundStyle(.secondary)
         } else if sections.allSatisfy({ library.searchResults[$0]?.isEmpty != false }) {
             if library.isSearching {
@@ -228,6 +238,9 @@ struct LibraryCatalogView: View {
                 case .album: "music.note"
                 case .artist: "person.crop.circle"
                 case .show: "tv"
+                case .audiobook: "headphones"
+                case .bookSeries: "books.vertical"
+                case .person: "person.crop.circle"
                 default: "film"
                 }
                 LibraryArtwork(path: item.poster, symbol: symbol, width: music ? 54 : 42, height: music ? 54 : 63)
@@ -255,7 +268,7 @@ struct LibraryCatalogView: View {
                         .help("Saved Offline")
                 }
                 if item.isWatched {
-                    Label("Watched", systemImage: "checkmark.circle.fill")
+                    Label(item.kind == .audiobook ? "Finished" : "Watched", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.secondary)
                 }
                 Image(systemName: "chevron.right")
@@ -277,7 +290,10 @@ struct LibraryCatalogView: View {
                 if item.albums > 0 {
                     MusicEnqueueActions(library: library, session: session, itemID: item.id)
                 }
-            } else if item.onDisk {
+            } else if item.kind == .audiobook {
+                Button("Play Audiobook") { library.playBook(item.id, session: session) }
+                    .disabled(library.isPreparingPlayback)
+            } else if item.onDisk && item.kind != .person && item.kind != .bookSeries {
                 Button("Play") { library.play(itemID: item.id, session: session) }
                 if item.kind == .movie {
                     Button("Play Next") { library.enqueue(PlaybackQueueEntry(item), next: true) }
@@ -360,6 +376,9 @@ private extension CatalogFilter {
         case .all: return "All"
         case .unwatched: return "Unwatched"
         case .saved: return "Saved Offline"
+        case .unread: return "Unread"
+        case .inProgress: return "In Progress"
+        case .finished: return "Finished"
         }
     }
 }

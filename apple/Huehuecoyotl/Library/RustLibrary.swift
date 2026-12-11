@@ -28,7 +28,8 @@ struct LibrarySource: Decodable, Identifiable {
 
 struct LibraryItem: Decodable, Identifiable {
     enum Kind: String, Decodable {
-        case movie, show, season, episode, video, album, artist, track
+        case movie, show, season, episode, video, album, artist, track, audiobook, person
+        case bookSeries = "book_series"
     }
 
     let id: Int64
@@ -60,7 +61,8 @@ struct LibraryItem: Decodable, Identifiable {
         switch kind {
         case .show, .season: return onDisk && unwatched == 0
         case .movie, .episode, .video: return watched
-        case .album, .artist, .track: return false
+        case .audiobook: return watched
+        case .album, .artist, .track, .person, .bookSeries: return false
         }
     }
 
@@ -200,6 +202,12 @@ struct LibraryEvent: Decodable {
         case exportConflict = "export_conflict"
         case albumDetail = "album_detail"
         case artistDetail = "artist_detail"
+        case bookDetail = "book_detail"
+        case continueSeries = "continue_series"
+        case audioMetadata = "audio_metadata"
+        case bookGroup = "book_group"
+        case bookTicket = "book_ticket"
+        case bookCandidates = "book_candidates"
         case musicQueue = "music_queue"
         case musicTickets = "music_tickets"
         case offlineGroupState = "offline_group_state"
@@ -219,6 +227,11 @@ struct LibraryEvent: Decodable {
     let detail: VideoDetail?
     let album: MusicAlbum?
     let artist: MusicArtist?
+    let online: Bool?
+    let book: AudiobookDetail?
+    let bookGroup: AudiobookGroup?
+    let bookTicket: AudiobookTicket?
+    let bookCandidates: AudiobookCandidates?
     let musicQueue: MusicQueue?
     let musicTickets: MusicTickets?
     let recent: [RecentVideo]?
@@ -260,8 +273,18 @@ struct LibraryRequest: Encodable {
         case exportItem = "export_item"
         case albumDetail = "album_detail"
         case artistDetail = "artist_detail"
+        case bookDetail = "book_detail"
+        case continueSeries = "continue_series"
         case playMusic = "play_music"
         case playTracks = "play_tracks"
+        case prepareAudioMetadata = "prepare_audio_metadata"
+        case setAudioMetadata = "set_audio_metadata"
+        case bookPlay = "book_play"
+        case bookProgress = "book_progress"
+        case bookSpeed = "book_speed"
+        case bookFinished = "book_finished"
+        case bookSearch = "book_search"
+        case bookMatch = "book_match"
         case musicQueueState = "music_queue_state"
         case insertMusic = "insert_music"
         case moveMusic = "move_music"
@@ -338,6 +361,10 @@ struct LibraryRequest: Encodable {
     var filter: String?
     var limit: Int?
     var key: String?
+    var online: Bool?
+    var speed: Double?
+    var author: String?
+    var work: String?
     var watched: Bool?
     var ticket: UInt64?
     var positionMs: UInt64?

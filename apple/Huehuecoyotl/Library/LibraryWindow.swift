@@ -15,7 +15,8 @@ struct LibraryWindow: View {
     @State private var selectedEpisodeID: Int64?
     @State private var preferredSeason: Int64?
     @State private var musicSection: MediaLibrary.Collection = .album
-    @State private var musicDetails: [MusicPage] = []
+    @State private var bookSection: MediaLibrary.Collection = .audiobook
+    @State private var catalogDetails: [CatalogDetailPage] = []
 
     private enum Destination: Hashable {
         case home, movies, shows, music, audiobooks, downloads
@@ -23,7 +24,7 @@ struct LibraryWindow: View {
 
     private enum Utility { case search, player, queue, musicQueue }
 
-    private struct MusicPage: Equatable {
+    private struct CatalogDetailPage: Equatable {
         let id: Int64
         let kind: MediaLibrary.DetailKind
     }
@@ -81,6 +82,7 @@ struct LibraryWindow: View {
             case .movies: library.select(.movie)
             case .shows: library.select(.show)
             case .music: library.select(musicSection)
+            case .audiobooks: library.select(bookSection)
             default: break
             }
         }
@@ -128,19 +130,12 @@ struct LibraryWindow: View {
         } else if utility == .musicQueue {
             MusicQueueView(library: library, session: session)
         } else if utility == nil && (selection == .home || selection == nil) &&
-                    selectedTitleID == nil && musicDetails.isEmpty {
+                    selectedTitleID == nil && catalogDetails.isEmpty {
             home
         } else if utility == nil && selection == .downloads {
             OfflineDownloadsView(library: library, session: session)
-        } else if utility == nil && selection == .audiobooks {
-            VStack(spacing: 12) {
-                Image(systemName: "headphones").font(.largeTitle).foregroundStyle(.secondary)
-                Text("Audiobooks").font(.title2.bold())
-                Text("Your audiobook library will appear here.").foregroundStyle(.secondary)
-            }
-            .navigationTitle("Audiobooks")
-        } else if let page = musicDetails.last {
-            musicDetail(page)
+        } else if let page = catalogDetails.last {
+            catalogDetail(page)
                 .id(page.id)
                 .toolbar { backButton }
         } else if let itemID = selectedEpisodeID ?? selectedTitleID {
@@ -153,11 +148,11 @@ struct LibraryWindow: View {
         } else {
             LibraryCatalogView(library: library, session: session, searchAll: utility == .search,
                                showItem: showCatalogItem, showSources: openSettings,
-                               addMusicFolder: openSettings,
-                               selectMusicSection: { section in
-                                   musicSection = section
+                               selectSection: { section in
+                                   if section.isAudiobook { bookSection = section }
+                                   else { musicSection = section }
                                    library.select(section)
-                               }, showAlbum: { showMusicPage($0, kind: .album) })
+                               }, showAlbum: { showCatalogDetailPage($0, kind: .album) })
         }
     }
 
@@ -165,7 +160,7 @@ struct LibraryWindow: View {
     private var libraryTools: some ToolbarContent {
         ToolbarItemGroup {
             if utility == .queue || utility == .musicQueue ||
-                (utility == .search && selectedTitleID == nil && musicDetails.isEmpty) {
+                (utility == .search && selectedTitleID == nil && catalogDetails.isEmpty) {
                 Button {
                     utility = queueFromPlayer && (utility == .queue || utility == .musicQueue) ? .player : nil
                     queueFromPlayer = false
@@ -194,26 +189,36 @@ struct LibraryWindow: View {
     private func miniPlayer(title: String) -> some View {
         HStack(spacing: 13) {
             Button { utility = .player } label: {
-                Label(title, systemImage: library.nowPlayingMusic == nil ? "play.rectangle" : "music.note")
+                Label(title, systemImage: library.nowPlayingBook != nil ? "headphones" : (library.nowPlayingMusic == nil ? "play.rectangle" : "music.note"))
                     .lineLimit(1)
             }
             .buttonStyle(.borderless)
             .help("Now Playing")
             Spacer()
             TimelineView(.periodic(from: .now, by: 1)) { _ in
-                ProgressView(value: session.playbackFraction)
+                let fraction = if let book = library.nowPlayingBook, book.durationMs > 0 {
+                    min(1, Double(library.bookPosition(session: session)) / Double(book.durationMs))
+                } else {
+                    session.playbackFraction
+                }
+                ProgressView(value: fraction)
                     .frame(maxWidth: 240)
                     .accessibilityLabel("Playback progress")
-                Button { session.togglePlayback() } label: {
+                Button {
+                    if library.nowPlayingBook != nil { library.toggleBookPlayback(session: session) }
+                    else { session.togglePlayback() }
+                } label: {
                     Label(session.isPlaying ? "Pause" : "Play", systemImage: session.isPlaying ? "pause.fill" : "play.fill")
                         .labelStyle(.iconOnly)
                 }
                 .buttonStyle(.borderless)
             }
-            Button { openQueue(library.nowPlayingMusic == nil ? .queue : .musicQueue) } label: {
-                Label("Show Queue", systemImage: "list.bullet").labelStyle(.iconOnly)
+            if library.nowPlayingBook == nil {
+                Button { openQueue(library.nowPlayingMusic == nil ? .queue : .musicQueue) } label: {
+                    Label("Show Queue", systemImage: "list.bullet").labelStyle(.iconOnly)
+                }
+                .buttonStyle(.borderless)
             }
-            .buttonStyle(.borderless)
         }
         .padding(.horizontal, 15)
         .padding(.vertical, 8)
@@ -225,18 +230,22 @@ struct LibraryWindow: View {
         selectedTitleID = nil
         selectedEpisodeID = nil
         preferredSeason = nil
-        musicDetails.removeAll()
+        catalogDetails.removeAll()
         library.showDetails(nil)
     }
 
     @ViewBuilder
-    private func musicDetail(_ page: MusicPage) -> some View {
-        if page.kind == .artist {
+    private func catalogDetail(_ page: CatalogDetailPage) -> some View {
+        if [.book, .bookGroup, .bookSeries].contains(page.kind) {
+            AudiobookDetailView(library: library, session: session, isSeries: page.kind == .bookSeries,
+                                showBook: { showCatalogDetailPage($0, kind: .book) },
+                                showGroup: { showCatalogDetailPage($0, kind: $1 ? .bookSeries : .bookGroup) })
+        } else if page.kind == .artist {
             ArtistDetailView(library: library, session: session, itemID: page.id,
-                             showAlbum: { showMusicPage($0, kind: .album) })
+                             showAlbum: { showCatalogDetailPage($0, kind: .album) })
         } else {
             AlbumDetailView(library: library, session: session, itemID: page.id,
-                            openArtist: { showMusicPage($0, kind: .artist) })
+                            openArtist: { showCatalogDetailPage($0, kind: .artist) })
         }
     }
 
@@ -350,8 +359,11 @@ struct LibraryWindow: View {
 
     private func showCatalogItem(_ item: LibraryItem) {
         switch item.kind {
-        case .album: showMusicPage(item.id, kind: .album)
-        case .artist: showMusicPage(item.id, kind: .artist)
+        case .audiobook: showCatalogDetailPage(item.id, kind: .book)
+        case .person: showCatalogDetailPage(item.id, kind: .bookGroup)
+        case .bookSeries: showCatalogDetailPage(item.id, kind: .bookSeries)
+        case .album: showCatalogDetailPage(item.id, kind: .album)
+        case .artist: showCatalogDetailPage(item.id, kind: .artist)
         case .track:
             if utility == .search { library.playMusic(itemID: item.id, session: session) }
             else { library.playTracks(startingAt: item.id, session: session) }
@@ -359,12 +371,12 @@ struct LibraryWindow: View {
         }
     }
 
-    private func showMusicPage(_ id: Int64, kind: MediaLibrary.DetailKind) {
-        let page = MusicPage(id: id, kind: kind)
-        if let position = musicDetails.firstIndex(of: page) {
-            musicDetails.removeSubrange(musicDetails.index(after: position)..<musicDetails.endIndex)
+    private func showCatalogDetailPage(_ id: Int64, kind: MediaLibrary.DetailKind) {
+        let page = CatalogDetailPage(id: id, kind: kind)
+        if let position = catalogDetails.firstIndex(of: page) {
+            catalogDetails.removeSubrange(catalogDetails.index(after: position)..<catalogDetails.endIndex)
         } else {
-            musicDetails.append(page)
+            catalogDetails.append(page)
         }
         library.showDetails(page.id, kind: page.kind)
     }
@@ -375,9 +387,9 @@ struct LibraryWindow: View {
     }
 
     private func backFromDetails() {
-        if !musicDetails.isEmpty {
-            _ = musicDetails.popLast()
-            library.showDetails(musicDetails.last?.id, kind: musicDetails.last?.kind ?? .video)
+        if !catalogDetails.isEmpty {
+            _ = catalogDetails.popLast()
+            library.showDetails(catalogDetails.last?.id, kind: catalogDetails.last?.kind ?? .video)
         } else if selectedEpisodeID != nil {
             selectedEpisodeID = nil
             library.showDetails(selectedTitleID)
