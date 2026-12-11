@@ -36,6 +36,7 @@
 		A0010000000000000000001C /* OfflineDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000023 /* OfflineDownloads.swift */; };
 		A0010000000000000000001D /* AlbumDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000024 /* AlbumDetailView.swift */; };
 		A0010000000000000000001E /* ArtistDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000025 /* ArtistDetailView.swift */; };
+		A00100000000000000000020 /* SourcesSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000027 /* SourcesSettings.swift */; };
 		A0010000000000000000001F /* MusicQueueView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000026 /* MusicQueueView.swift */; };
 /* End PBXBuildFile section */
 
@@ -89,6 +90,7 @@
 		A00200000000000000000023 /* OfflineDownloads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineDownloads.swift; sourceTree = "<group>"; };
 		A00200000000000000000024 /* AlbumDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlbumDetailView.swift; sourceTree = "<group>"; };
 		A00200000000000000000025 /* ArtistDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtistDetailView.swift; sourceTree = "<group>"; };
+		A00200000000000000000027 /* SourcesSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourcesSettings.swift; sourceTree = "<group>"; };
 		A00200000000000000000026 /* MusicQueueView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicQueueView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -161,6 +163,7 @@
 				A00200000000000000000016 /* LibraryArtwork.swift */,
 				A00200000000000000000017 /* LibraryDetailView.swift */,
 				A00200000000000000000018 /* LibrarySettings.swift */,
+				A00200000000000000000027 /* SourcesSettings.swift */,
 				A0020000000000000000001A /* VideoMatch.swift */,
 				A0020000000000000000001B /* VideoMatchSheet.swift */,
 				A0020000000000000000001C /* NetworkShare.swift */,
@@ -296,6 +299,7 @@
 				A0010000000000000000000F /* LibraryArtwork.swift in Sources */,
 				A00100000000000000000010 /* LibraryDetailView.swift in Sources */,
 				A00100000000000000000011 /* LibrarySettings.swift in Sources */,
+				A00100000000000000000020 /* SourcesSettings.swift in Sources */,
 				A00100000000000000000013 /* VideoMatch.swift in Sources */,
 				A00100000000000000000014 /* VideoMatchSheet.swift in Sources */,
 				A00100000000000000000015 /* NetworkShare.swift in Sources */,

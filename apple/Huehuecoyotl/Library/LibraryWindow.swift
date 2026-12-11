@@ -1,19 +1,16 @@
 import HuehuecoyotlPlayback
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct LibraryWindow: View {
     @ObservedObject var library: MediaLibrary
     @ObservedObject var session: MacPlaybackSession
     let openFile: () -> Void
     let openURL: () -> Void
+    var openSettings: () -> Void = {}
 
     @State private var selection: Destination? = .home
-    @State private var lastLibraryDestination: Destination = .home
-    @State private var showsFolderPicker = false
-    @State private var folderContent: LibrarySource.Content = .video
-    @State private var replacingRoot: String?
-    @State private var pendingRemoval: LibrarySource?
+    @State private var utility: Utility?
+    @State private var queueFromPlayer = false
     @State private var selectedTitleID: Int64?
     @State private var selectedEpisodeID: Int64?
     @State private var preferredSeason: Int64?
@@ -21,18 +18,17 @@ struct LibraryWindow: View {
     @State private var musicDetails: [MusicPage] = []
 
     private enum Destination: Hashable {
-        case home, movies, shows, music, search, sources, network, player, queue, musicQueue, downloads
+        case home, movies, shows, music, audiobooks, downloads
     }
+
+    private enum Utility { case search, player, queue, musicQueue }
 
     private struct MusicPage: Equatable {
         let id: Int64
         let kind: MediaLibrary.DetailKind
     }
 
-    private var showsPlayer: Bool {
-        selection == .player || ((selection == .home || selection == nil) &&
-                                 session.source == nil && library.recent.isEmpty)
-    }
+    private var showsPlayer: Bool { utility == .player }
 
     var body: some View {
         NavigationSplitView {
@@ -41,15 +37,8 @@ struct LibraryWindow: View {
                 Label("Movies", systemImage: "film").tag(Destination.movies)
                 Label("Shows", systemImage: "tv").tag(Destination.shows)
                 Label("Music", systemImage: "music.note").tag(Destination.music)
-                Label("Search", systemImage: "magnifyingglass").tag(Destination.search)
+                Label("Audiobooks", systemImage: "headphones").tag(Destination.audiobooks)
                 Label("Downloads", systemImage: "arrow.down.circle").tag(Destination.downloads)
-                Label("Sources", systemImage: "folder").tag(Destination.sources)
-                Label("Network Shares", systemImage: "network").tag(Destination.network)
-                if session.source != nil || selection == .player {
-                    Label("Now Playing", systemImage: "play.circle").tag(Destination.player)
-                }
-                Label("Playback Queue", systemImage: "list.bullet").tag(Destination.queue)
-                Label("Music Queue", systemImage: "music.note.list").tag(Destination.musicQueue)
             }
             .listStyle(.sidebar)
             .navigationSplitViewColumnWidth(min: 140, ideal: 180)
@@ -59,48 +48,41 @@ struct LibraryWindow: View {
                     // Keep the renderer attached while another library destination is visible.
                     PlayerWindow(session: session, library: library, visible: showsPlayer,
                                  openFile: openFile, openURL: openURL,
-                                 showQueue: { selection = library.nowPlayingMusic == nil ? .queue : .musicQueue },
-                                 close: {
+                                 showQueue: {
+                        queueFromPlayer = true
+                        utility = library.nowPlayingMusic == nil ? .queue : .musicQueue
+                    }, close: {
                         library.stopPlayback(session: session)
-                        selection = lastLibraryDestination
+                        utility = nil
                     })
                     .opacity(showsPlayer ? 1 : 0)
                     .disabled(!showsPlayer)
                     .allowsHitTesting(showsPlayer)
                     .accessibilityHidden(!showsPlayer)
                 }
-                if !showsPlayer { libraryPage }
+                if !showsPlayer {
+                    VStack(spacing: 0) {
+                        libraryPage
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        if let source = session.source { miniPlayer(title: source.title) }
+                    }
+                    .toolbar { libraryTools }
+                }
             }
         }
         .onAppear {
-            if session.source != nil { selection = .player }
+            if session.source != nil { utility = .player }
         }
-        .onChange(of: library.playerPresentation) { _ in selection = .player }
+        .onChange(of: library.playerPresentation) { _ in utility = .player }
         .onChange(of: selection) { section in
-            let destination = section ?? .home
-            guard destination != .player, destination != .queue, destination != .musicQueue,
-                  destination != lastLibraryDestination else { return }
-            lastLibraryDestination = destination
-            selectedTitleID = nil
-            selectedEpisodeID = nil
-            preferredSeason = nil
-            musicDetails.removeAll()
-            library.showDetails(nil)
+            utility = nil
+            resetDetails()
             switch section {
             case .movies: library.select(.movie)
             case .shows: library.select(.show)
             case .music: library.select(musicSection)
             default: break
             }
-        }
-        .fileImporter(isPresented: $showsFolderPicker, allowedContentTypes: [.folder]) { result in
-            switch result {
-            case .success(let folder):
-                library.addFolder(folder, content: folderContent, replacingRoot: replacingRoot)
-            case .failure(let error):
-                library.errorMessage = error.localizedDescription
-            }
-            replacingRoot = nil
         }
         .sheet(isPresented: Binding(
             get: { library.matching != nil },
@@ -141,21 +123,23 @@ struct LibraryWindow: View {
 
     @ViewBuilder
     private var libraryPage: some View {
-        if selection == .home || selection == nil {
-            home
-        } else if selection == .sources {
-            sources
-        } else if selection == .network {
-            NetworkBrowser(library: library) { entry in
-                library.playNetwork(entry, session: session)
-            }
-        } else if selection == .queue {
+        if utility == .queue {
             PlaybackQueueView(library: library, session: session)
-        } else if selection == .musicQueue {
+        } else if utility == .musicQueue {
             MusicQueueView(library: library, session: session)
-        } else if selection == .downloads {
+        } else if utility == nil && (selection == .home || selection == nil) &&
+                    selectedTitleID == nil && musicDetails.isEmpty {
+            home
+        } else if utility == nil && selection == .downloads {
             OfflineDownloadsView(library: library, session: session)
-        } else if selection == .music, let page = musicDetails.last {
+        } else if utility == nil && selection == .audiobooks {
+            VStack(spacing: 12) {
+                Image(systemName: "headphones").font(.largeTitle).foregroundStyle(.secondary)
+                Text("Audiobooks").font(.title2.bold())
+                Text("Your audiobook library will appear here.").foregroundStyle(.secondary)
+            }
+            .navigationTitle("Audiobooks")
+        } else if let page = musicDetails.last {
             musicDetail(page)
                 .id(page.id)
                 .toolbar { backButton }
@@ -167,14 +151,82 @@ struct LibraryWindow: View {
                 .id(itemID)
                 .toolbar { backButton }
         } else {
-            LibraryCatalogView(library: library, session: session, searchAll: selection == .search,
-                               showItem: showCatalogItem, showSources: { selection = .sources },
-                               addMusicFolder: { chooseFolder(content: .music) },
+            LibraryCatalogView(library: library, session: session, searchAll: utility == .search,
+                               showItem: showCatalogItem, showSources: openSettings,
+                               addMusicFolder: openSettings,
                                selectMusicSection: { section in
                                    musicSection = section
                                    library.select(section)
                                }, showAlbum: { showMusicPage($0, kind: .album) })
         }
+    }
+
+    @ToolbarContentBuilder
+    private var libraryTools: some ToolbarContent {
+        ToolbarItemGroup {
+            if utility == .queue || utility == .musicQueue ||
+                (utility == .search && selectedTitleID == nil && musicDetails.isEmpty) {
+                Button {
+                    utility = queueFromPlayer && (utility == .queue || utility == .musicQueue) ? .player : nil
+                    queueFromPlayer = false
+                } label: { Label("Back to Library", systemImage: "chevron.left") }
+            }
+            if utility != .search {
+                Button {
+                    resetDetails()
+                    utility = .search
+                } label: { Label("Search Library", systemImage: "magnifyingglass") }
+                .keyboardShortcut("f")
+            }
+            Menu {
+                Button("Playback Queue") { openQueue(.queue) }
+                Button("Music Queue") { openQueue(.musicQueue) }
+            } label: { Label("Queues", systemImage: "list.bullet") }
+            Button(action: openSettings) { Label("Settings", systemImage: "gearshape") }
+        }
+    }
+
+    private func openQueue(_ queue: Utility) {
+        queueFromPlayer = false
+        utility = queue
+    }
+
+    private func miniPlayer(title: String) -> some View {
+        HStack(spacing: 13) {
+            Button { utility = .player } label: {
+                Label(title, systemImage: library.nowPlayingMusic == nil ? "play.rectangle" : "music.note")
+                    .lineLimit(1)
+            }
+            .buttonStyle(.borderless)
+            .help("Now Playing")
+            Spacer()
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                ProgressView(value: session.playbackFraction)
+                    .frame(maxWidth: 240)
+                    .accessibilityLabel("Playback progress")
+                Button { session.togglePlayback() } label: {
+                    Label(session.isPlaying ? "Pause" : "Play", systemImage: session.isPlaying ? "pause.fill" : "play.fill")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.borderless)
+            }
+            Button { openQueue(library.nowPlayingMusic == nil ? .queue : .musicQueue) } label: {
+                Label("Show Queue", systemImage: "list.bullet").labelStyle(.iconOnly)
+            }
+            .buttonStyle(.borderless)
+        }
+        .padding(.horizontal, 15)
+        .padding(.vertical, 8)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
+    }
+
+    private func resetDetails() {
+        selectedTitleID = nil
+        selectedEpisodeID = nil
+        preferredSeason = nil
+        musicDetails.removeAll()
+        library.showDetails(nil)
     }
 
     @ViewBuilder
@@ -194,157 +246,97 @@ struct LibraryWindow: View {
     }
 
     private var home: some View {
-        List {
-            Section("Continue Watching") {
-                ForEach(library.recent) { item in
-                    Button {
-                        library.play(item, session: session)
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "play.circle")
-                                .font(.title2)
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(item.title)
-                                    .font(.headline)
-                                if item.durationMs > 0 {
-                                    ProgressView(value: Double(item.positionMs), total: Double(item.durationMs))
-                                        .frame(maxWidth: 240)
-                                        .accessibilityLabel("Watched progress")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                Text("Home").font(.largeTitle.bold())
+                if let featured = library.recent.first {
+                    featuredPlayback(featured)
+                    if library.recent.count > 1 {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Continue Watching").font(.headline)
+                            ForEach(library.recent.dropFirst()) { recent in
+                                Button { library.play(recent, session: session) } label: {
+                                    Label(recent.title, systemImage: "play.circle")
+                                        .frame(maxWidth: .infinity, alignment: .leading)
                                 }
+                                .buttonStyle(.borderless)
+                                .contextMenu { recentActions(recent) }
                             }
-                            Spacer()
-                            Text(Duration.milliseconds(item.positionMs).formatted(.time(pattern: .hourMinuteSecond)))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
                         }
-                        .contentShape(Rectangle())
-                        .padding(.vertical, 4)
                     }
-                    .buttonStyle(.plain)
-                    .contextMenu {
-                        Button("Resume") { library.play(item, session: session) }
-                        Button("Start Over") { library.play(item, session: session, startOver: true) }
-                        Button("Play Next") { library.enqueue(PlaybackQueueEntry(item), next: true) }
-                        Button("Add to Queue") { library.enqueue(PlaybackQueueEntry(item), next: false) }
-                        Button("Mark as Watched") { library.setWatched(true, itemID: item.id) }
+                }
+                let added = [MediaLibrary.Collection.movie, .show, .album].compactMap { library.homeItems[$0] }
+                if !added.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Recently Added").font(.headline)
+                        HStack(alignment: .top, spacing: 12) {
+                            ForEach(added) { item in
+                                Button { showCatalogItem(item) } label: {
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        LibraryArtwork(path: item.poster, symbol: item.kind == .album ? "music.note" : "film",
+                                                       width: 120, height: 110)
+                                        Text(item.title).font(.headline).lineLimit(1)
+                                        Text(item.kind == .album ? "Album" : item.kind == .show ? "Show" : "Movie")
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                } else if library.recent.isEmpty {
+                    VStack(alignment: .leading, spacing: 9) {
+                        Text("Add your first source").font(.headline)
+                        Text("Choose a folder on this Mac or connect to a network share.").foregroundStyle(.secondary)
+                        Button("Open Sources Settings…", action: openSettings).buttonStyle(.borderedProminent)
                     }
                 }
             }
+            .padding(23)
+            .frame(maxWidth: 850, alignment: .leading)
         }
         .navigationTitle("Home")
+        .task { library.refreshHome() }
+        .onChange(of: library.sources.map(\.files)) { _ in library.refreshHome() }
         .toolbar {
             Button(action: openFile) { Label("Open File…", systemImage: "folder") }
             Button(action: openURL) { Label("Open URL…", systemImage: "link") }
         }
     }
 
-    private var sources: some View {
-        Group {
-            if library.sources.isEmpty {
-                VStack(spacing: 12) {
-                    Label("No folders added", systemImage: "folder")
-                        .font(.title2)
-                    Text("Add a folder with movies, shows, or music.")
-                        .foregroundStyle(.secondary)
-                    Button("Add Folder…") { chooseFolder() }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(library.isChangingSource)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                List(library.sources) { source in
-                    sourceRow(source)
-                }
+    private func featuredPlayback(_ item: RecentVideo) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Continue Watching").font(.callout.weight(.medium))
+            Text(item.title).font(.system(.largeTitle, design: .serif).weight(.semibold))
+            if item.durationMs > item.positionMs {
+                let minutes = (item.durationMs - item.positionMs) / 60_000
+                Text(minutes < 1 ? "Less than a minute left" : "\(minutes) min left").font(.callout)
             }
+            Button { library.play(item, session: session) } label: { Label("Resume", systemImage: "play.fill") }
+                .buttonStyle(.borderedProminent)
+                .tint(.white.opacity(0.94))
+                .foregroundStyle(Color(red: 0.1, green: 0.23, blue: 0.19))
         }
-        .navigationTitle("Sources")
-        .toolbar {
-            if !library.sources.isEmpty {
-                Button {
-                    chooseFolder()
-                } label: {
-                    Label("Add Folder…", systemImage: "folder.badge.plus")
-                }
-                .disabled(library.isChangingSource)
-            }
-            Button {
-                chooseFolder(content: .music)
-            } label: {
-                Label("Add Music Folder…", systemImage: "music.note")
-            }
-            .disabled(library.isChangingSource)
-        }
-        .confirmationDialog("Remove folder from the library?", isPresented: Binding(
-            get: { pendingRemoval != nil },
-            set: { if !$0 { pendingRemoval = nil } }
-        ), presenting: pendingRemoval) { source in
-            Button("Remove Folder", role: .destructive) { library.remove(source) }
-        } message: { _ in
-            Text("The folder and its files will stay on disk.")
-        }
+        .foregroundStyle(.white)
+        .padding(22)
+        .frame(maxWidth: .infinity, minHeight: 150, alignment: .bottomLeading)
+        .background(
+            LinearGradient(colors: [Color(red: 0.06, green: 0.17, blue: 0.17),
+                                    Color(red: 0.19, green: 0.34, blue: 0.29)],
+                           startPoint: .bottomLeading, endPoint: .topTrailing),
+            in: RoundedRectangle(cornerRadius: 12)
+        )
+        .contextMenu { recentActions(item) }
     }
 
-    private func sourceRow(_ source: LibrarySource) -> some View {
-        let scan = library.scanStatus[source.id]
-        let granted = library.hasAccess(to: source)
-        return HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(source.name)
-                    .font(.headline)
-                Text(source.root)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                if source.content == .music {
-                    Label("Music", systemImage: "music.note")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                if !granted {
-                    Text("Folder access is needed")
-                        .foregroundStyle(.secondary)
-                } else if scan?.running ?? source.scanning {
-                    ProgressView("Scanning…")
-                        .controlSize(.small)
-                } else if let message = scan?.message, !message.isEmpty {
-                    Text(message)
-                        .foregroundStyle(.secondary)
-                } else if source.connecting {
-                    ProgressView("Connecting…")
-                        .controlSize(.small)
-                } else if !source.online {
-                    Text("Network folder unavailable")
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("\(source.files) files")
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Spacer()
-            if !source.isLocal {
-                Button("Browse") {
-                    selection = .network
-                    library.connectNetwork(source)
-                }
-            }
-            if granted {
-                Button("Rescan") { library.rescan(source) }
-                    .disabled((scan?.running ?? source.scanning) || library.isChangingSource)
-            } else {
-                Button("Grant Access…") { chooseFolder(replacing: source.root, content: source.content) }
-                    .disabled(library.isChangingSource)
-            }
-            Button("Remove…") { pendingRemoval = source }
-                .disabled(library.isChangingSource)
-        }
-        .buttonStyle(.borderless)
-        .padding(.vertical, 6)
-    }
-
-    private func chooseFolder(replacing root: String? = nil, content: LibrarySource.Content = .video) {
-        replacingRoot = root
-        folderContent = content
-        showsFolderPicker = true
+    @ViewBuilder
+    private func recentActions(_ item: RecentVideo) -> some View {
+        Button("Resume") { library.play(item, session: session) }
+        Button("Start Over") { library.play(item, session: session, startOver: true) }
+        Button("Play Next") { library.enqueue(PlaybackQueueEntry(item), next: true) }
+        Button("Add to Queue") { library.enqueue(PlaybackQueueEntry(item), next: false) }
+        Button("Mark as Watched") { library.setWatched(true, itemID: item.id) }
     }
 
     private func showTitle(_ itemID: Int64) {
@@ -360,7 +352,9 @@ struct LibraryWindow: View {
         switch item.kind {
         case .album: showMusicPage(item.id, kind: .album)
         case .artist: showMusicPage(item.id, kind: .artist)
-        case .track: library.playTracks(startingAt: item.id, session: session)
+        case .track:
+            if utility == .search { library.playMusic(itemID: item.id, session: session) }
+            else { library.playTracks(startingAt: item.id, session: session) }
         default: showTitle(item.id)
         }
     }
@@ -381,7 +375,7 @@ struct LibraryWindow: View {
     }
 
     private func backFromDetails() {
-        if selection == .music {
+        if !musicDetails.isEmpty {
             _ = musicDetails.popLast()
             library.showDetails(musicDetails.last?.id, kind: musicDetails.last?.kind ?? .video)
         } else if selectedEpisodeID != nil {

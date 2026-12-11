@@ -86,6 +86,10 @@ final class MediaLibrary: ObservableObject {
     }
 
     @Published private(set) var sources: [LibrarySource] = []
+    @Published private(set) var savedShares: [SavedNetworkShare] = []
+    @Published private(set) var sourceOverviewLoaded = false
+    @Published private(set) var sourceOverviewError: String?
+    @Published private(set) var shareActionError: String?
     @Published private(set) var downloads: [LibraryDownload] = []
     @Published private(set) var exports: [LibraryDownload] = []
     @Published private(set) var exportConflicts: [String] = []
@@ -98,6 +102,7 @@ final class MediaLibrary: ObservableObject {
     @Published private var offlineActions: [UInt64: Int64] = [:]
     @Published private(set) var items: [LibraryItem] = []
     @Published private(set) var recent: [RecentVideo] = []
+    @Published private(set) var homeItems: [Collection: LibraryItem] = [:]
     @Published private(set) var detail: VideoDetail?
     @Published private(set) var album: MusicAlbum?
     @Published private(set) var artist: MusicArtist?
@@ -175,7 +180,7 @@ final class MediaLibrary: ObservableObject {
 
     private struct SourceChange {
         let requestID: UInt64
-        let root: String
+        let root: String?
         let previousBookmark: Data?
         let adding: Bool
     }
@@ -207,6 +212,7 @@ final class MediaLibrary: ObservableObject {
     private enum NetworkTarget {
         case temporary(NetworkSpec, password: String)
         case saved(Int64)
+        case share(Int64)
     }
 
     private var bridge: RustLibrary?
@@ -219,10 +225,14 @@ final class MediaLibrary: ObservableObject {
     private var offlineGroupRequests: [Int64: UInt64] = [:]
     private var pendingOfflineGroupRefresh: Set<Int64> = []
     private var lastSourceResponse: UInt64 = 0
+    private var shareOverviewRequest: UInt64?
+    private var lastShareResponse: UInt64 = 0
+    private var shareChangeRequest: UInt64?
     private var pageRequest: UInt64?
     private var browseDebounce: Task<Void, Never>?
     private var searchDebounce: Task<Void, Never>?
     private var searchRequests: [UInt64: Collection] = [:]
+    private var homeRequests: [UInt64: Collection] = [:]
     private var needsSearchRefresh = false
     @Published private var playbackRequest: PlaybackRequest?
     @Published private var musicRequest: MusicRequest?
@@ -327,6 +337,7 @@ final class MediaLibrary: ObservableObject {
         requestPage(at: 0)
         if !searchText.isEmpty { refreshSearch() }
         refreshRecent()
+        refreshHome()
         bridge.submit(LibraryRequest(type: .keyStatus, id: nextID()))
         bridge.submit(LibraryRequest(type: .musicQueueState, id: nextID()))
 
@@ -348,6 +359,16 @@ final class MediaLibrary: ObservableObject {
 
     func flush() async {
         await bridge?.flush()
+    }
+
+    func refreshHome() {
+        guard let bridge else { return }
+        homeRequests.removeAll()
+        for collection in [Collection.movie, .show, .album] {
+            let id = nextID()
+            homeRequests[id] = collection
+            bridge.submit(.init(type: .browse, id: id, kind: collection.rawValue, offset: 0, sort: .added))
+        }
     }
 
     func offlineDownload(for itemID: Int64) -> LibraryDownload? {
@@ -658,7 +679,7 @@ final class MediaLibrary: ObservableObject {
         }
         isSearching = true
         searchRequests.removeAll()
-        for collection in [Collection.movie, .show] {
+        for collection in [Collection.movie, .show, .album, .artist, .track] {
             let id = nextID()
             searchRequests[id] = collection
             bridge.submit(.init(type: .search, id: id, kind: collection.rawValue, text: terms))
@@ -773,18 +794,19 @@ final class MediaLibrary: ObservableObject {
     }
 
     func addFolder(_ url: URL, content: LibrarySource.Content = .video, replacingRoot: String? = nil) {
-        guard let bridge, sourceChange == nil else { return }
+        guard let bridge, !isChangingSource else { return }
+        shareActionError = nil
         let root = url.standardizedFileURL.path
         guard root != "/", !root.contains("\\") else {
-            errorMessage = String(localized: "Choose a media folder with a supported path.")
+            shareActionError = String(localized: "Choose a media folder with a supported path.")
             return
         }
         guard replacingRoot == nil || replacingRoot == root else {
-            errorMessage = String(localized: "Select the original folder to restore access.")
+            shareActionError = String(localized: "Select the original folder to restore access.")
             return
         }
         if let source = sources.first(where: { $0.isLocal && $0.root == root }), source.content != content {
-            errorMessage = String(localized: "This folder is already in the library with a different media type.")
+            shareActionError = String(localized: "This folder is already in the library with a different media type.")
             return
         }
         do {
@@ -798,7 +820,7 @@ final class MediaLibrary: ObservableObject {
             saveBookmarks()
             bridge.submit(LibraryRequest(type: .addFolder, id: id, path: root, content: content))
         } catch {
-            errorMessage = error.localizedDescription
+            shareActionError = error.localizedDescription
         }
     }
 
@@ -813,21 +835,55 @@ final class MediaLibrary: ObservableObject {
     }
 
     func remove(_ source: LibrarySource) {
-        guard let bridge, sourceChange == nil else { return }
+        guard let bridge, !isChangingSource else { return }
+        shareActionError = nil
         let id = nextID()
-        sourceChange = SourceChange(requestID: id, root: source.root, previousBookmark: nil, adding: false)
+        sourceChange = SourceChange(requestID: id, root: source.isLocal ? source.root : nil,
+                                    previousBookmark: nil, adding: false)
         isChangingSource = true
         bridge.submit(LibraryRequest(type: .removeFolder, id: id, sourceId: source.id))
     }
 
     var canSaveNetworkFolder: Bool {
-        if case .temporary = networkTarget { return networkFolder != nil }
-        return false
+        guard let folder = networkFolder else { return false }
+        switch networkTarget {
+        case .temporary: return true
+        case .share(let id):
+            return savedShares.first(where: { $0.id == id })?.folders.contains {
+                $0.root.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ==
+                folder.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            } == false
+        default: return false
+        }
     }
 
     var isBrowsingSavedSource: Bool {
-        if case .saved = networkTarget { return true }
+        switch networkTarget {
+        case .saved, .share: true
+        default: false
+        }
+    }
+
+    var isBrowsingScanFolders: Bool {
+        if case .share = networkTarget { return true }
         return false
+    }
+
+    func removeShare(_ share: SavedNetworkShare) {
+        changeShare(.shareRemove, share: share)
+    }
+
+    func updateSharePassword(_ share: SavedNetworkShare, password: String) {
+        changeShare(.shareUpdatePassword, share: share, password: password)
+    }
+
+    private func changeShare(_ type: LibraryRequest.Kind, share: SavedNetworkShare, password: String? = nil) {
+        guard let bridge, !isChangingSource, !isSavingNetworkFolder else { return }
+        let id = nextID()
+        shareActionError = nil
+        shareChangeRequest = id
+        isChangingSource = true
+        bridge.submit(.init(type: type, id: id, shareId: share.id, password: password))
     }
 
     func listSMBShares(_ spec: NetworkSpec, password: String) {
@@ -858,6 +914,13 @@ final class MediaLibrary: ObservableObject {
         networkTarget = .saved(source.id)
         networkTitle = source.name
         browseNetwork(path: "")
+    }
+
+    func connectNetwork(_ share: SavedNetworkShare) {
+        disconnectNetwork()
+        networkTarget = .share(share.id)
+        networkTitle = share.name
+        browseNetwork(path: "/")
     }
 
     func disconnectNetwork() {
@@ -900,16 +963,25 @@ final class MediaLibrary: ObservableObject {
         bridge.submit(request)
     }
 
-    func saveNetworkFolder() {
-        guard let bridge, case .temporary(var spec, let password) = networkTarget,
-              let folder = networkFolder, !isSavingNetworkFolder else { return }
-        spec.path = folder.path
+    func saveNetworkFolder(content: LibrarySource.Content = .video) {
+        guard let bridge, canSaveNetworkFolder, let folder = networkFolder,
+              !isSavingNetworkFolder, !isChangingSource else { return }
         let id = nextID()
+        let name = folder.path.split(separator: "/").last.map(String.init) ?? ""
+        let selection = NewShareFolder(path: folder.path, content: content, name: name)
+        let request: LibraryRequest
+        switch networkTarget {
+        case .temporary(let spec, let password):
+            request = .init(type: .shareCreate, id: id, shareFolder: selection, spec: spec, password: password)
+        case .share(let shareID):
+            request = .init(type: .shareAddFolder, id: id, shareId: shareID, shareFolder: selection)
+        default: return
+        }
         networkSaveRequest = id
         networkError = nil
         networkNotice = nil
         isSavingNetworkFolder = true
-        bridge.submit(LibraryRequest(type: .addNetworkFolder, id: id, spec: spec, password: password))
+        bridge.submit(request)
     }
 
     private func networkCommand(_ type: LibraryRequest.Kind, path: String) -> LibraryRequest? {
@@ -920,6 +992,9 @@ final class MediaLibrary: ObservableObject {
             return LibraryRequest(type: type, id: id, path: path, spec: spec, password: password)
         case .saved(let sourceID):
             return LibraryRequest(type: type, id: id, path: path, sourceId: sourceID)
+        case .share(let shareID):
+            guard type == .browseNetwork else { return nil }
+            return LibraryRequest(type: .shareBrowse, id: id, path: path, shareId: shareID)
         }
     }
 
@@ -1223,12 +1298,30 @@ final class MediaLibrary: ObservableObject {
             if let change = sourceChange, change.requestID == id {
                 finishSourceChange(change, succeeded: true)
             }
+        case .shareOverview:
+            guard let id = event.requestId, let overview = event.shareOverview else { return }
+            if id >= lastShareResponse {
+                lastShareResponse = id
+                savedShares = overview.shares
+                sourceOverviewLoaded = true
+                sourceOverviewError = nil
+            }
             if networkSaveRequest == id {
                 networkSaveRequest = nil
                 isSavingNetworkFolder = false
-                networkNotice = String(localized: "Folder added to Sources.")
+                networkNotice = String(localized: "Folder added to the scan list.")
+                refreshSources()
+            }
+            if shareChangeRequest == id {
+                shareChangeRequest = nil
+                isChangingSource = false
+                refreshSources()
             }
         case .page:
+            if let id = event.requestId, let collection = homeRequests.removeValue(forKey: id) {
+                homeItems[collection] = event.items?.first
+                return
+            }
             if let id = event.requestId, id == followingEpisodeRequest {
                 followingEpisodeRequest = nil
                 followingEpisode = event.items?.first.map(PlaybackQueueEntry.init)
@@ -1311,6 +1404,14 @@ final class MediaLibrary: ObservableObject {
             networkRequest = nil
             isBrowsingNetwork = false
             networkFolder = NetworkFolder(path: path, parent: event.parent ?? "", entries: entries)
+        case .shareFolders:
+            guard let id = event.requestId, id == networkRequest, let page = event.shareFolders else { return }
+            networkRequest = nil
+            isBrowsingNetwork = false
+            networkFolder = NetworkFolder(path: page.path, parent: page.parent, entries: page.folders.map {
+                NetworkEntry(name: $0.name, path: $0.path, isDir: true, isVideo: false, size: 0,
+                             guess: $0.guess, alreadyScanned: !$0.inLibrary.isEmpty)
+            })
         case .networkShares:
             guard let id = event.requestId, id == smbLookupRequest else { return }
             smbLookupRequest = nil
@@ -1404,6 +1505,18 @@ final class MediaLibrary: ObservableObject {
             guard let id = event.requestId else { return }
             if let change = sourceChange, change.requestID == id {
                 finishSourceChange(change, succeeded: false)
+                shareActionError = event.message
+                return
+            } else if shareChangeRequest == id {
+                shareChangeRequest = nil
+                isChangingSource = false
+                shareActionError = event.message
+                refreshSources()
+                return
+            } else if shareOverviewRequest == id {
+                sourceOverviewLoaded = true
+                sourceOverviewError = event.message
+                return
             } else if networkRequest == id {
                 networkRequest = nil
                 isBrowsingNetwork = false
@@ -1452,6 +1565,8 @@ final class MediaLibrary: ObservableObject {
                 isLoadingPage = false
             } else if searchRequests.removeValue(forKey: id) != nil {
                 finishSearchRequest()
+            } else if homeRequests.removeValue(forKey: id) != nil {
+                return
             } else if downloadsRequest == id {
                 downloadsRequest = nil
                 isLoadingDownloads = false
@@ -1481,11 +1596,14 @@ final class MediaLibrary: ObservableObject {
         }
     }
 
-    private func refreshSources() {
+    func refreshSources() {
         guard let bridge else { return }
         let id = nextID()
         sourceRequest = id
         bridge.submit(LibraryRequest(type: .sources, id: id))
+        let overviewID = nextID()
+        shareOverviewRequest = overviewID
+        bridge.submit(.init(type: .shareOverview, id: overviewID))
     }
 
     private func submitMatch(_ request: LibraryRequest) {
@@ -1573,12 +1691,14 @@ final class MediaLibrary: ObservableObject {
     }
 
     private func finishSourceChange(_ change: SourceChange, succeeded: Bool) {
-        if change.adding && !succeeded {
-            bookmarks[change.root] = change.previousBookmark
-            grants[change.root] = change.previousBookmark.flatMap { try? SecurityScopedGrant.resolve($0).grant }
+        if change.adding && !succeeded, let root = change.root {
+            bookmarks[root] = change.previousBookmark
+            grants[root] = change.previousBookmark.flatMap { try? SecurityScopedGrant.resolve($0).grant }
         } else if !change.adding && succeeded {
-            bookmarks.removeValue(forKey: change.root)
-            grants.removeValue(forKey: change.root)
+            if let root = change.root {
+                bookmarks.removeValue(forKey: root)
+                grants.removeValue(forKey: root)
+            }
             if case .saved(let id) = networkTarget, !sources.contains(where: { $0.id == id }) {
                 disconnectNetwork()
             }

@@ -3,11 +3,15 @@ import SwiftUI
 struct NetworkBrowser: View {
     @ObservedObject var library: MediaLibrary
     let play: (NetworkEntry) -> Void
+    var chooseLocalFolder: (() -> Void)?
+    var didSave: (() -> Void)?
 
     @StateObject private var discovery = NetworkDiscovery()
     @State private var spec = NetworkSpec()
     @State private var port = ""
     @State private var password = ""
+    @State private var showsAddress = false
+    @State private var content: LibrarySource.Content = .video
 
     var body: some View {
         Group {
@@ -24,7 +28,9 @@ struct NetworkBrowser: View {
                         Label(error, systemImage: "exclamationmark.triangle")
                     }
                     HStack {
-                        Button("Back to Network Shares") { library.disconnectNetwork() }
+                        if chooseLocalFolder != nil {
+                            Button("Back to Sources") { library.disconnectNetwork() }
+                        }
                         Button("Try Again") { library.retrySavedNetworkFolder() }
                             .buttonStyle(.borderedProminent)
                     }
@@ -34,32 +40,41 @@ struct NetworkBrowser: View {
             }
         }
         .frame(minWidth: 480, maxWidth: .infinity, minHeight: 320, maxHeight: .infinity)
-        .navigationTitle(library.networkTitle ?? String(localized: "Network Shares"))
+        .navigationTitle(library.networkTitle ?? String(localized: "Add Source"))
+        .onChange(of: library.networkNotice) { notice in
+            if notice != nil { didSave?() }
+        }
     }
 
     private var connectionForm: some View {
         Form {
-            let saved = library.sources.filter { !$0.isLocal }
-            if !saved.isEmpty {
-                Section("Saved Folders") {
-                    ForEach(saved) { source in
+            if let chooseLocalFolder {
+                Section("On This Mac") {
+                    Button(action: chooseLocalFolder) {
+                        Label("Choose Folder…", systemImage: "folder")
+                    }
+                    Text("Choose a folder on this Mac, an external drive, or a volume in Finder.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if !library.savedShares.isEmpty {
+                Section("Saved Shares") {
+                    ForEach(library.savedShares) { source in
                         Button {
                             library.connectNetwork(source)
                         } label: {
                             HStack {
                                 Label(source.name, systemImage: "folder")
                                 Spacer()
-                                if source.scanning {
-                                    Text("Scanning…").foregroundStyle(.secondary)
-                                } else if source.connecting {
-                                    Text("Connecting…").foregroundStyle(.secondary)
-                                } else if !source.online {
+                                if !source.online {
                                     Text("Unavailable").foregroundStyle(.secondary)
+                                } else if source.connected {
+                                    Text("Connected").foregroundStyle(.secondary)
                                 }
                             }
                         }
                         .buttonStyle(.borderless)
-                        .help(source.root)
+                        .help(source.url)
                     }
                 }
             }
@@ -90,7 +105,7 @@ struct NetworkBrowser: View {
                     Button("Search Again") { discovery.search() }
                 }
             }
-            Section("Connect to a Server") {
+            DisclosureGroup("Connect by Address…", isExpanded: $showsAddress) {
                 Picker("Protocol", selection: Binding(
                     get: { spec.protocol },
                     set: { transport in
@@ -204,18 +219,22 @@ struct NetworkBrowser: View {
                 if library.isBrowsingNetwork {
                     ProgressView().controlSize(.small)
                 }
-                Button("Disconnect") { library.disconnectNetwork() }
-                    .disabled(library.isSavingNetworkFolder)
+                if chooseLocalFolder != nil {
+                    Button("Change Source") { library.disconnectNetwork() }
+                        .disabled(library.isSavingNetworkFolder)
+                }
             }
             .padding(12)
             Divider()
             if folder.entries.isEmpty {
-                Text("No media or subfolders").foregroundStyle(.secondary)
+                Text(library.isBrowsingScanFolders ? "No subfolders" : "No media or subfolders")
+                    .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(folder.entries) { entry in
                     Button {
                         if entry.isDir {
+                            if let guess = entry.guess, guess != .audiobooks { content = guess }
                             library.browseNetwork(path: entry.path)
                         } else {
                             play(entry)
@@ -224,6 +243,9 @@ struct NetworkBrowser: View {
                         HStack(spacing: 10) {
                             Label(entry.name, systemImage: entry.isDir ? "folder" : (entry.isVideo ? "film" : "music.note"))
                             Spacer()
+                            if entry.alreadyScanned == true {
+                                Text("Already in Scan List").foregroundStyle(.secondary)
+                            }
                             if entry.isDir {
                                 Image(systemName: "chevron.right").accessibilityHidden(true)
                             } else {
@@ -241,7 +263,8 @@ struct NetworkBrowser: View {
                 }
                 .disabled(library.isBrowsingNetwork)
             }
-            if library.canSaveNetworkFolder || library.networkError != nil || library.networkNotice != nil {
+            if library.canSaveNetworkFolder || library.isBrowsingScanFolders ||
+                library.networkError != nil || library.networkNotice != nil {
                 Divider()
                 HStack {
                     if let error = library.networkError {
@@ -251,11 +274,20 @@ struct NetworkBrowser: View {
                     }
                     Spacer()
                     if library.canSaveNetworkFolder {
+                        Picker("Media Type", selection: $content) {
+                            Text(LibrarySource.Content.video.title).tag(LibrarySource.Content.video)
+                            Text(LibrarySource.Content.music.title).tag(LibrarySource.Content.music)
+                        }
+                        .fixedSize()
                         if library.isSavingNetworkFolder {
                             ProgressView().controlSize(.small)
                         }
-                        Button("Add Folder to Library") { library.saveNetworkFolder() }
-                            .disabled(library.isBrowsingNetwork || library.isSavingNetworkFolder)
+                        Button("Add to Scan List") { library.saveNetworkFolder(content: content) }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(library.isBrowsingNetwork || library.isSavingNetworkFolder || library.isChangingSource)
+                    } else if library.isBrowsingScanFolders, library.networkError == nil {
+                        Text("This folder is already in the scan list.")
+                            .foregroundStyle(.secondary)
                     }
                 }
                 .padding(12)
@@ -282,6 +314,7 @@ struct NetworkBrowser: View {
     }
 
     private func use(_ server: NearbyServer) {
+        showsAddress = true
         spec = NetworkSpec(protocol: server.transport, host: server.host, tls: server.tls)
         port = server.port == server.transport.defaultPort(tls: server.tls) ? "" : String(server.port)
         password = ""

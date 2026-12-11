@@ -7,9 +7,11 @@ import UniformTypeIdentifiers
 @MainActor
 struct HuehuecoyotlApp: App {
     @NSApplicationDelegateAdaptor(PlayerAppDelegate.self) private var appDelegate
+    @Environment(\.openWindow) private var openWindow
     @State private var showsFilePicker = false
     @State private var showsURLEntry = false
     @State private var fileError: String?
+    @State private var settingsSection: LibrarySettingsSection = .sources
 
     var body: some Scene {
         let session = appDelegate.session
@@ -18,7 +20,11 @@ struct HuehuecoyotlApp: App {
                 library: appDelegate.library,
                 session: session,
                 openFile: { showsFilePicker = true },
-                openURL: { showsURLEntry = true }
+                openURL: { showsURLEntry = true },
+                openSettings: {
+                    settingsSection = .sources
+                    openWindow(id: "settings")
+                }
             )
             .fileImporter(isPresented: $showsFilePicker, allowedContentTypes: [
                 .audiovisualContent, UTType(importedAs: "org.matroska.mkv", conformingTo: .movie)
@@ -55,12 +61,16 @@ struct HuehuecoyotlApp: App {
                     .keyboardShortcut("l")
             }
             PlaybackSpeedCommands(session: session)
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { openWindow(id: "settings") }.keyboardShortcut(",")
+            }
         }
 
-        Settings {
-            LibrarySettings(library: appDelegate.library)
+        Window("Settings", id: "settings") {
+            LibrarySettings(library: appDelegate.library, session: session, section: $settingsSection)
                 .task { appDelegate.library.start(session: session) }
         }
+        .defaultSize(width: 780, height: 525)
     }
 
     private func openFile(_ url: URL) {

@@ -67,6 +67,27 @@ final class MacPlaybackSession: ObservableObject {
 
     var source: MediaSource? { mkv?.source ?? native.state.source }
 
+    var isPlaying: Bool {
+        if let mkv { return mkv.status.ready && !mkv.status.paused && !mkv.status.ended }
+        return native.player.timeControlStatus == .playing
+    }
+
+    var playbackFraction: Double {
+        guard let progress = currentProgress(), progress.duration.isFinite, progress.duration > 0,
+              progress.position.isFinite else { return 0 }
+        return min(max(progress.position / progress.duration, 0), 1)
+    }
+
+    func togglePlayback() {
+        if let mkv {
+            mkv.view?.togglePlayback()
+        } else if isPlaying {
+            native.player.pause()
+        } else {
+            native.player.play()
+        }
+    }
+
     var playbackSpeed: Double { mkv?.speed ?? Double(native.player.defaultRate) }
 
     var playbackSpeedRange: ClosedRange<Double> {

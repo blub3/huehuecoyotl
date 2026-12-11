@@ -16,7 +16,7 @@ struct LibraryCatalogView: View {
                 searchResults
                     .navigationTitle("Search")
                     .searchable(text: Binding(get: { library.searchText }, set: { library.search($0) }),
-                                placement: .toolbar, prompt: "Search movies and shows")
+                                placement: .toolbar, prompt: "Search movies, shows, and music")
             } else {
                 VStack(spacing: 0) {
                     if library.collection.isMusic { musicSections }
@@ -29,7 +29,7 @@ struct LibraryCatalogView: View {
                     .toolbar {
                         if library.collection.isMusic {
                             Button(action: addMusicFolder) {
-                                Label("Add Music Folder…", systemImage: "folder.badge.plus")
+                                Label("Sources Settings", systemImage: "folder.badge.plus")
                             }
                             .disabled(library.isChangingSource)
                         }
@@ -178,10 +178,10 @@ struct LibraryCatalogView: View {
             Text(title).font(.title2)
             if options.terms.isEmpty, options.queryFilter.isEmpty {
                 if library.collection.isMusic {
-                    Button("Add Music Folder…", action: addMusicFolder)
+                    Button("Open Sources Settings…", action: addMusicFolder)
                         .disabled(library.isChangingSource)
                 } else {
-                    Button("Show Sources", action: showSources)
+                    Button("Open Sources Settings…", action: showSources)
                 }
             } else {
                 Button("Show All") { library.setOptions(CatalogOptions(sort: options.sort)) }
@@ -192,12 +192,11 @@ struct LibraryCatalogView: View {
     @ViewBuilder
     private var searchResults: some View {
         let terms = library.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let movies = library.searchResults[.movie] ?? []
-        let shows = library.searchResults[.show] ?? []
+        let sections: [MediaLibrary.Collection] = [.movie, .show, .album, .artist, .track]
         if terms.isEmpty {
-            Label("Search movies and shows", systemImage: "magnifyingglass")
+            Label("Search movies, shows, and music", systemImage: "magnifyingglass")
                 .foregroundStyle(.secondary)
-        } else if movies.isEmpty, shows.isEmpty {
+        } else if sections.allSatisfy({ library.searchResults[$0]?.isEmpty != false }) {
             if library.isSearching {
                 ProgressView("Searching…")
             } else {
@@ -205,11 +204,15 @@ struct LibraryCatalogView: View {
             }
         } else {
             List {
-                if !movies.isEmpty {
-                    Section("Movies") { ForEach(movies) { item in catalogRow(item) } }
-                }
-                if !shows.isEmpty {
-                    Section("Shows") { ForEach(shows) { item in catalogRow(item) } }
+                ForEach(sections, id: \.self) { section in
+                    if let matches = library.searchResults[section], !matches.isEmpty {
+                        Section(section.title) {
+                            ForEach(matches) { item in
+                                if section == .track { trackRow(item) }
+                                else { catalogRow(item) }
+                            }
+                        }
+                    }
                 }
             }
         }

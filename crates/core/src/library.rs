@@ -119,6 +119,7 @@ impl Core {
                 .lib
                 .read(move |c| catalog::source(c, source_id))
                 .await?;
+            let connection = inner.remotes.lock().unwrap().get(&source_id).cloned();
             // Saved copies of its files go with it (issue #3).
             crate::download::delete_saved(&inner, Some(source_id)).await?;
             inner
@@ -126,6 +127,20 @@ impl Core {
                 .write(move |c| catalog::remove_library(c, source_id))
                 .await?;
             inner.forget_source(source_id);
+            if let (Some(share), Some(connection)) =
+                (row.as_ref().and_then(|row| row.share_id), connection)
+                && inner
+                    .lib
+                    .read(move |c| huehuecoyotl_library::shares::folder_ids(c, share))
+                    .await?
+                    .is_empty()
+            {
+                inner
+                    .empty_share_remotes
+                    .lock()
+                    .unwrap()
+                    .insert(share, connection);
+            }
             // Issue #118: a folder of a share leaves the share's password for its other folders.
             if let Some(r) = row
                 .filter(|r| r.share_id.is_none())

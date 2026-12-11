@@ -2,7 +2,15 @@ import Foundation
 
 struct LibrarySource: Decodable, Identifiable {
     enum Content: String, Codable {
-        case video, music
+        case video, music, audiobooks
+
+        var title: String {
+            switch self {
+            case .video: String(localized: "Movies & Shows")
+            case .music: String(localized: "Music")
+            case .audiobooks: String(localized: "Audiobooks")
+            }
+        }
     }
 
     let id: Int64
@@ -200,6 +208,8 @@ struct LibraryEvent: Decodable {
         case keyStatus = "key_status"
         case networkFolder = "network_folder"
         case networkShares = "network_shares"
+        case shareOverview = "share_overview"
+        case shareFolders = "share_folders"
     }
 
     let type: Kind
@@ -224,6 +234,8 @@ struct LibraryEvent: Decodable {
     let parent: String?
     let entries: [NetworkEntry]?
     let shares: [String]?
+    let shareOverview: ShareOverview?
+    let shareFolders: ShareFolderPage?
     let streamUrl: String?
     let title: String?
     let itemId: Int64?
@@ -287,6 +299,12 @@ struct LibraryRequest: Encodable {
         case browseNetwork = "browse_network"
         case listSmbShares = "list_smb_shares"
         case openNetwork = "open_network"
+        case shareOverview = "share_overview"
+        case shareBrowse = "share_browse"
+        case shareCreate = "share_create"
+        case shareAddFolder = "share_add_folder"
+        case shareRemove = "share_remove"
+        case shareUpdatePassword = "share_update_password"
         case addNetworkFolder = "add_network_folder"
         case disconnectNetwork = "disconnect_network"
     }
@@ -300,6 +318,8 @@ struct LibraryRequest: Encodable {
     var path: String?
     var content: LibrarySource.Content?
     var sourceId: Int64?
+    var shareId: Int64?
+    var shareFolder: NewShareFolder?
     var itemId: Int64?
     var startTrackId: Int64?
     var versionId: Int64?

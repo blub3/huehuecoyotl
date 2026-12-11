@@ -251,6 +251,22 @@ impl EventReceiver {
                 kind,
                 json,
             } => {
+                if matches!(kind.as_str(), "shares" | "shareFolders") {
+                    return self.send(match serde_json::from_str(&json) {
+                        Ok(data) if kind == "shares" => Message::ShareOverview {
+                            request_id,
+                            share_overview: data,
+                        },
+                        Ok(data) => Message::ShareFolders {
+                            request_id,
+                            share_folders: data,
+                        },
+                        Err(_) => Message::Error {
+                            request_id,
+                            message: "The library returned an invalid source response.".into(),
+                        },
+                    });
+                }
                 if kind == "shareSignIn" {
                     let reply: Result<SmbShareList, _> = serde_json::from_str(&json);
                     return self.send(match reply {
@@ -357,6 +373,14 @@ enum Message {
     NetworkShares {
         request_id: u64,
         shares: Vec<String>,
+    },
+    ShareOverview {
+        request_id: u64,
+        share_overview: serde_json::Value,
+    },
+    ShareFolders {
+        request_id: u64,
+        share_folders: serde_json::Value,
     },
     ContinueWatching {
         request_id: u64,
@@ -897,6 +921,35 @@ enum Request {
         #[serde(default)]
         password: String,
     },
+    ShareOverview {
+        id: u64,
+    },
+    ShareBrowse {
+        id: u64,
+        share_id: i64,
+        path: String,
+    },
+    ShareCreate {
+        id: u64,
+        spec: serde_json::Value,
+        #[serde(default)]
+        password: String,
+        share_folder: serde_json::Value,
+    },
+    ShareAddFolder {
+        id: u64,
+        share_id: i64,
+        share_folder: serde_json::Value,
+    },
+    ShareRemove {
+        id: u64,
+        share_id: i64,
+    },
+    ShareUpdatePassword {
+        id: u64,
+        share_id: i64,
+        password: String,
+    },
     ListSmbShares {
         id: u64,
         spec: serde_json::Value,
@@ -1182,6 +1235,45 @@ impl Request {
             }
             Self::AddNetworkFolder { id, spec, password } => {
                 core.add_network_library(id, &spec.to_string(), &password);
+            }
+            Self::ShareOverview { id } => core.shares(id),
+            Self::ShareBrowse { id, share_id, path } => {
+                core.share_browse(
+                    id,
+                    &serde_json::json!({ "share": share_id }).to_string(),
+                    "",
+                    &path,
+                );
+            }
+            Self::ShareCreate {
+                id,
+                spec,
+                password,
+                share_folder,
+            } => core.share_create(
+                id,
+                &spec.to_string(),
+                &password,
+                &serde_json::json!([share_folder]).to_string(),
+            ),
+            Self::ShareAddFolder {
+                id,
+                share_id,
+                share_folder,
+            } => {
+                core.share_add_folders(
+                    id,
+                    share_id,
+                    &serde_json::json!([share_folder]).to_string(),
+                );
+            }
+            Self::ShareRemove { id, share_id } => core.share_remove(id, share_id),
+            Self::ShareUpdatePassword {
+                id,
+                share_id,
+                password,
+            } => {
+                core.share_update_password(id, share_id, &password);
             }
             Self::ListSmbShares { id, spec, password } => {
                 let server = serde_json::json!({

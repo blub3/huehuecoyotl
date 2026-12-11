@@ -392,6 +392,7 @@ struct Inner {
     scanning: Mutex<HashSet<i64>>,
     /// Live connections of network sources, by source id.
     remotes: Mutex<HashMap<i64, Arc<dyn RemoteSource>>>,
+    empty_share_remotes: Mutex<HashMap<i64, Arc<dyn RemoteSource>>>,
     /// Issue #205: each folder's source with its archives readable (`archives.rs`).
     archive_layers: Mutex<HashMap<i64, Arc<huehuecoyotl_vfs::ArchiveLayer>>>,
     offline: Mutex<HashSet<i64>>,
@@ -637,6 +638,7 @@ impl Core {
             changed: AtomicBool::new(false),
             scanning: Mutex::default(),
             remotes: Mutex::default(),
+            empty_share_remotes: Mutex::default(),
             archive_layers: Mutex::default(),
             offline: Mutex::default(),
             library_move_error: Mutex::default(),

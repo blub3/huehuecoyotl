@@ -25,28 +25,28 @@ within the player's supported range. Changing speed while paused keeps playback
 paused and sets the speed for when it resumes.
 
 Use **Play Next** or **Add to Queue** on a library video to add it to the
-**Playback Queue**. Open the queue from the sidebar to play, reorder, or remove
-upcoming entries. You can browse the library while a video is playing and
-return through **Now Playing**. The app remembers upcoming entries across launches.
+**Playback Queue**. Open it from the toolbar or mini player to play, reorder, or
+remove upcoming entries. Select the title in the mini player to return to Now
+Playing. The app remembers upcoming entries across launches.
 After a video finishes, queued entries play first. With **Automatically Play Next
 Episode** enabled, the next available episode in the show plays when the queue
 is empty.
 
 Linux is the reference for macOS feature and playback behavior. The Mac app uses
-the same Rust core and SQLite catalog to scan movie and show folders. Under
-**Sources**, add a folder, rescan, or remove it from the catalog. Open a movie or
+the same Rust core and SQLite catalog to scan movie and show folders. In
+**Settings → Sources**, add a folder, rescan, or remove it from the catalog. Open a movie or
 show from the corresponding library view to play a local file supported by AVKit or libmpv.
 The app remembers read-only access to the folders you choose.
 
-Open **Search** to find catalog titles across both movies and shows, or use the
+Use **Search Library** in the toolbar to find movies, shows, and music, or use the
 toolbar search field in **Movies** or **Shows** to search within that collection.
 Each word can be a prefix. In a collection, combine search with **All**,
 **Unwatched**, or **Saved Offline**, and sort by **A–Z**, **Recently Added**, or
 **Year**. A show is unwatched while it has a regular episode in the catalog
 that you have yet to watch.
 
-Open **Music** and choose **Add Music Folder…** to scan a folder on this Mac or
-a Finder-mounted share. Browse, search, or sort albums, then open an album to
+In **Settings → Sources**, choose **Add Source…** and select **Music** as the
+folder’s media type. Browse, search, or sort albums, then open an album to
 see its artwork and tracks by disc. **Play Album** starts at the beginning.
 Select a track to start there, and playback continues in album order. Use
 **Next Track** in Now Playing to skip ahead. Common local audio formats use
@@ -59,13 +59,13 @@ duration, audio format, and play count. Search, sort, or filter the track list,
 then select a track or use **Play Tracks** to play the current results in order.
 
 Control-click a track, album, or artist to **Play Next** or **Add to Queue**.
-Open **Music Queue** in the sidebar or from Now Playing to drag tracks into a
+Open **Music Queue** from the toolbar or Now Playing to drag tracks into a
 new order, move them from the context menu, play from a specific track, or
 remove entries. The queue is saved across launches. Use **Resume Queue** to
 pick up playback.
 
 Choose **Save Offline** on a network movie or episode to keep it on this Mac.
-This works with folders from **Network Shares** and network volumes mounted in
+This works with shares in **Sources** and network volumes mounted in
 Finder. **Downloads** shows progress and offers pause, resume, retry, and removal
 of the local copy. Completed downloads appear under **Saved Offline** and keep
 the same watched status and resume position as the original.
@@ -89,16 +89,18 @@ replacing existing files. **Downloads → Exports** shows progress for each file
 lets you pause or cancel an export, and can reveal the finished file in Finder.
 Removing a completed export entry keeps the exported file.
 
-Open **Network Shares** to connect to SMB, NFS, WebDAV, SFTP, FTP/FTPS, or S3
-with the Linux network backends. **Nearby Servers** searches automatically using
-Bonjour. Choose a server to fill in its address and protocol. For SMB, enter
-your credentials and choose **List Shares**, or type a known share name directly.
-Browse folders and select a video or audio file to stream it through libmpv.
-SFTP requires the server's SHA-256 fingerprint.
-Choose **Add Folder to Library** to scan a folder into Movies and Shows and
-return to it from **Network Shares** or **Sources**. The app keeps saved share
-passwords in Keychain, reconnects when it starts, and retries unavailable
-sources in the background. Saved video entries use the catalog's resume and
+In **Settings → Sources**, select **Add Source…** to choose a local folder or
+connect to SMB, NFS, WebDAV, SFTP, FTP/FTPS, or S3. **Nearby Servers** discovers
+servers with Bonjour. Choose a server to fill in its address and protocol or
+use **Connect by Address…**. For SMB, enter your credentials and choose **List
+Shares**, or enter the share name. SFTP requires the server's SHA-256 fingerprint.
+
+Expand a saved share to see its **Folders to Scan**. Use **Add Folder…** or
+**Remove…** to change the scan list. These actions reuse the saved share
+connection, and the share stays saved when the scan list is empty. The app
+stores share passwords in Keychain. Use **Update Sign-In…** in the share’s
+management menu when the password changes. A scan folder’s **Browse Files…**
+action opens audio or video through libmpv. Catalog videos retain resume and
 watched state.
 
 Select a movie or show to open its details. Shows open on the season containing

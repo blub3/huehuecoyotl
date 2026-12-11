@@ -2,18 +2,54 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum LibrarySettingsSection: String, CaseIterable {
+    case sources, metadata, storage
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .sources: "Sources"
+        case .metadata: "Metadata"
+        case .storage: "Storage"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .sources: "folder"
+        case .metadata: "tag"
+        case .storage: "internaldrive"
+        }
+    }
+}
+
 struct LibrarySettings: View {
     @ObservedObject var library: MediaLibrary
+    @ObservedObject var session: MacPlaybackSession
+    @Binding var section: LibrarySettingsSection
     @State private var key = ""
 
     var body: some View {
-        TabView {
-            metadata
-                .tabItem { Label("Metadata", systemImage: "film") }
-            OfflineStorageSettings(library: library)
-                .tabItem { Label("Storage", systemImage: "internaldrive") }
+        NavigationSplitView {
+            List(LibrarySettingsSection.allCases, id: \.self, selection: Binding<LibrarySettingsSection?>(
+                get: { section },
+                set: { if let selected = $0 { section = selected } }
+            )) { page in
+                Label(page.title, systemImage: page.icon).tag(page)
+            }
+            .listStyle(.sidebar)
+            .navigationTitle("Settings")
+            .navigationSplitViewColumnWidth(min: 140, ideal: 161, max: 190)
+        } detail: {
+            Group {
+                switch section {
+                case .sources: SourcesSettings(library: library, session: session)
+                case .metadata: metadata
+                case .storage: OfflineStorageSettings(library: library)
+                }
+            }
+            .navigationTitle(section.title)
         }
-        .frame(width: 485)
+        .frame(minWidth: 700, minHeight: 450)
     }
 
     private var metadata: some View {
