@@ -51,7 +51,7 @@ struct ArtistDetailView: View {
                             Button("Edit Tags…") { library.editMusicTags(artist.id) }
                         }
                     }
-                    MusicMatchButton(library: library, itemID: artist.id, kind: .artist, title: artist.title)
+                    MusicMatchActions(library: library, itemID: artist.id, kind: .artist, title: artist.title)
                     Button("Merge with…") { library.beginArtistMerge(itemID: artist.id, name: artist.title) }
                 }
             }

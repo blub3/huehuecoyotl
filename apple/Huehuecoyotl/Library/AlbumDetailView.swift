@@ -57,7 +57,7 @@ struct AlbumDetailView: View {
                             .disabled(!album.playable || library.isChangingPlaylist)
                         Button("Edit Tags…") { library.editMusicTags(album.id) }
                     }
-                    MusicMatchButton(library: library, itemID: album.id, kind: .album,
+                    MusicMatchActions(library: library, itemID: album.id, kind: .album,
                                      title: album.title, artist: album.artist)
                 }
             }
@@ -82,7 +82,7 @@ struct AlbumDetailView: View {
                                 MusicEnqueueActions(library: library, session: session, itemID: track.id,
                                                     versionID: album.versionId)
                             }
-                            MusicMatchButton(library: library, itemID: track.id, kind: .track,
+                            MusicMatchActions(library: library, itemID: track.id, kind: .track,
                                              title: track.title, artist: track.artists)
                         }
                     }

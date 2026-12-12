@@ -937,9 +937,10 @@ final class MediaLibrary: ObservableObject {
         submitMatch(LibraryRequest(type: .matchAgain, id: nextID(), itemId: itemID))
     }
 
-    func beginMusicMatching(itemID: Int64, kind: MusicMatchKind, title: String, artist: String = "") {
+    func beginMusicMatching(itemID: Int64, kind: MusicMatchKind, title: String, artist: String = "",
+                            mode: MusicMatchFlow.Mode = .manual) {
         guard bridge != nil, itemID > 0, musicMatching == nil, matching == nil else { return }
-        musicMatching = MusicMatchFlow(itemID: itemID, kind: kind, title: title, artist: artist)
+        musicMatching = MusicMatchFlow(itemID: itemID, kind: kind, title: title, artist: artist, mode: mode)
     }
 
     func closeMusicMatching() {
@@ -948,13 +949,28 @@ final class MediaLibrary: ObservableObject {
     }
 
     func searchMusicMatches(title: String, artist: String) {
-        guard let flow = musicMatching, flow.pending == nil,
+        guard let flow = musicMatching, flow.mode == .manual, flow.pending == nil,
               audioMetadataOnline == true else { return }
         musicMatching?.search = nil
         musicMatching?.candidate = nil
         musicMatching?.preview = nil
         submitMusicMatch(.init(type: .matchSearch, id: nextID(), itemId: flow.itemID,
                               artist: flow.kind == .artist ? nil : artist, text: title))
+    }
+
+    func rematchMusic(replaceManualMatch: Bool = false) {
+        guard let flow = musicMatching, flow.mode == .automatic, flow.pending == nil,
+              audioMetadataOnline == true else { return }
+        let expectedResult: LibraryMatchOutcome.Result? = replaceManualMatch ? .locked : nil
+        guard flow.rematchResult == expectedResult else { return }
+        submitMusicMatch(.init(type: .matchAgain, id: nextID(), itemId: flow.itemID, unlock: replaceManualMatch))
+    }
+
+    func openMusicMatchSearch() {
+        guard let flow = musicMatching, flow.mode == .automatic, flow.pending == nil,
+              flow.rematchResult == .review || flow.rematchResult == .notFound else { return }
+        musicMatching?.mode = .manual
+        searchMusicMatches(title: flow.title, artist: flow.artist)
     }
 
     func previewMusicMatch(_ candidate: MusicMatchCandidate) {
@@ -2137,10 +2153,21 @@ final class MediaLibrary: ObservableObject {
             case .choose(let outcome):
                 musicFlow.completedID = outcome.newItemId
                 refreshItems()
-            case .search, .preview, .again:
+            case .again(let outcome):
+                if let result = outcome.result {
+                    musicFlow.rematchResult = result
+                    if result == .newly || result == .changed {
+                        musicFlow.completedID = outcome.newItemId
+                        refreshItems()
+                    }
+                } else {
+                    musicFlow.error = String(localized: "The library returned an incomplete MusicBrainz response.")
+                }
+            case .search, .preview:
                 musicFlow.error = String(localized: "The library returned an unexpected MusicBrainz response.")
             }
             musicMatching = musicFlow
+            if musicFlow.mode == .automatic && musicFlow.rematchResult == .review { openMusicMatchSearch() }
             return
         }
         guard var flow = matching, flow.pending?.id == id else { return }

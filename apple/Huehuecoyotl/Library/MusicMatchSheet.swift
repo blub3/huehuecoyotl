@@ -117,22 +117,26 @@ struct AlbumMatchPreview: Decodable {
 }
 
 struct MusicMatchFlow {
+    enum Mode { case manual, automatic }
+
     let itemID: Int64
     let kind: MusicMatchKind
     let title: String
     let artist: String
+    var mode: Mode
     var pending: LibraryMatchPending?
     var search: MusicMatchSearch?
     var candidate: MusicMatchCandidate?
     var preview: AlbumMatchPreview?
     var completedID: Int64?
+    var rematchResult: LibraryMatchOutcome.Result?
     var error: String?
 
-    var isUpdating: Bool { pending?.action == .matchChoose }
+    var isUpdating: Bool { pending?.action == .matchChoose || pending?.action == .matchAgain }
     var canChoose: Bool { candidate != nil && pending == nil && (kind != .album || preview != nil) }
 }
 
-struct MusicMatchButton: View {
+struct MusicMatchActions: View {
     let library: MediaLibrary
     let itemID: Int64
     let kind: MusicMatchKind
@@ -140,8 +144,13 @@ struct MusicMatchButton: View {
     var artist = ""
 
     var body: some View {
-        Button("Fix MusicBrainz Match…") {
-            library.beginMusicMatching(itemID: itemID, kind: kind, title: title, artist: artist)
+        Group {
+            Button("Fix MusicBrainz Match…") {
+                library.beginMusicMatching(itemID: itemID, kind: kind, title: title, artist: artist)
+            }
+            Button("Match Again Automatically…") {
+                library.beginMusicMatching(itemID: itemID, kind: kind, title: title, artist: artist, mode: .automatic)
+            }
         }
     }
 }
@@ -152,7 +161,6 @@ struct MusicMatchSheet: View {
     let kind: MusicMatchKind
     let close: @MainActor () -> Void
     let openMetadataSettings: @MainActor () -> Void
-    let onApplied: @MainActor (Int64) -> Void
 
     @State private var title: String
     @State private var artist: String
@@ -160,18 +168,17 @@ struct MusicMatchSheet: View {
 
     init(library: MediaLibrary, flow: MusicMatchFlow,
          close: @escaping @MainActor () -> Void,
-         openMetadataSettings: @escaping @MainActor () -> Void,
-         onApplied: @escaping @MainActor (Int64) -> Void) {
+         openMetadataSettings: @escaping @MainActor () -> Void) {
         self.library = library
         kind = flow.kind
         self.close = close
         self.openMetadataSettings = openMetadataSettings
-        self.onApplied = onApplied
         _title = State(initialValue: flow.title)
         _artist = State(initialValue: flow.artist)
     }
 
     private var flow: MusicMatchFlow? { library.musicMatching }
+    private var isAutomatic: Bool { flow?.mode == .automatic }
     private var searchPlaceholder: LocalizedStringKey {
         switch kind {
         case .album: return "Album title or MusicBrainz link"
@@ -189,23 +196,29 @@ struct MusicMatchSheet: View {
     }
 
     private var canSearch: Bool {
-        library.audioMetadataOnline == true && flow?.pending == nil &&
+        !isAutomatic && library.audioMetadataOnline == true && flow?.pending == nil &&
             !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Fix MusicBrainz Match").font(.title2.bold())
+            Text(isAutomatic ? "Match Again Automatically" : "Fix MusicBrainz Match").font(.title2.bold())
                 .accessibilityAddTraits(.isHeader)
             if library.audioMetadataOnline == true || flow?.isUpdating == true {
-                if let candidate = flow?.candidate {
+                if isAutomatic {
+                    automaticStatus
+                } else if let candidate = flow?.candidate {
                     review(candidate)
                 } else {
+                    if flow?.rematchResult == .review {
+                        Text("Several matches fit. Review the results before choosing.")
+                            .foregroundStyle(.secondary)
+                    }
                     searchControls
                     searchResults
                 }
             } else if library.audioMetadataOnline == false {
-                Text("Turn on Look Up Metadata Online in Metadata settings to search MusicBrainz.")
+                Text("Turn on Look Up Metadata Online in Metadata settings to use MusicBrainz.")
                     .foregroundStyle(.secondary)
                 Button("Open Metadata Settings…") { openMetadataSettings() }
                 Spacer()
@@ -224,16 +237,48 @@ struct MusicMatchSheet: View {
         .padding(22)
         .frame(minWidth: 615, idealWidth: 690, minHeight: 450, idealHeight: 550)
         .interactiveDismissDisabled(flow?.isUpdating == true)
-        .task {
+        .task { start() }
+        .onChange(of: library.audioMetadataOnline) { enabled in
+            if enabled == true { start() }
+        }
+        .onChange(of: isAutomatic) { automatic in titleFocused = !automatic }
+        .onChange(of: flow?.completedID) { id in
+            if id != nil && !isAutomatic { close() }
+        }
+    }
+
+    private func start() {
+        if isAutomatic {
+            if flow?.error == nil { library.rematchMusic() }
+        } else {
             titleFocused = true
             if flow?.search == nil { search() }
         }
-        .onChange(of: library.audioMetadataOnline) { enabled in
-            if enabled == true && flow?.search == nil { search() }
+    }
+
+    @ViewBuilder
+    private var automaticStatus: some View {
+        if let flow {
+            Text(flow.title).font(.headline)
+            if flow.pending?.action == .matchAgain {
+                ProgressView("Looking up the match in MusicBrainz…")
+            } else {
+                switch flow.rematchResult {
+                case .locked:
+                    Label("This match was chosen manually.", systemImage: "lock")
+                    Text("A confident MusicBrainz match can replace your choice.").foregroundStyle(.secondary)
+                case .newly, .changed:
+                    Label("MusicBrainz match updated.", systemImage: "checkmark.circle")
+                case .unchanged:
+                    Label("The current match is up to date.", systemImage: "checkmark.circle")
+                case .notFound:
+                    Text("No confident MusicBrainz match found.").foregroundStyle(.secondary)
+                case .review, nil:
+                    EmptyView()
+                }
+            }
         }
-        .onChange(of: flow?.completedID) { id in
-            if let id { onApplied(id) }
-        }
+        Spacer()
     }
 
     private var searchControls: some View {
@@ -449,21 +494,36 @@ struct MusicMatchSheet: View {
 
     private var footer: some View {
         HStack {
-            Button("Cancel") { close() }
+            Button(closeTitle) { close() }
                 .keyboardShortcut(.cancelAction)
                 .disabled(flow?.isUpdating == true)
             Spacer()
-            if library.audioMetadataOnline == true && flow?.candidate != nil {
+            if isAutomatic && library.audioMetadataOnline == true && flow?.pending == nil {
+                if flow?.rematchResult == .locked {
+                    Button("Match Again") { library.rematchMusic(replaceManualMatch: true) }
+                } else if flow?.rematchResult == .notFound {
+                    Button("Choose a Match…") { library.openMusicMatchSearch() }
+                } else if flow?.error != nil {
+                    Button("Try Again") { library.rematchMusic() }
+                }
+            } else if !isAutomatic && library.audioMetadataOnline == true && flow?.candidate != nil {
                 Button("Back to Results") { library.leaveMusicMatchPreview() }
                     .disabled(flow?.isUpdating == true)
                 Button(chooseTitle) { library.chooseMusicMatch() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(flow?.canChoose != true)
             }
-            if flow?.isUpdating == true {
+            if flow?.pending?.action == .matchChoose {
                 ProgressView("Saving match…").controlSize(.small)
             }
         }
+    }
+
+    private var closeTitle: LocalizedStringKey {
+        if isAutomatic && flow?.pending == nil {
+            return flow?.rematchResult == .locked ? "Keep My Choice" : "Done"
+        }
+        return "Cancel"
     }
 
     private func search() {

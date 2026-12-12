@@ -443,6 +443,7 @@ struct LibraryRequest: Encodable {
     var text: String?
     var year: Int?
     var choice: LibraryMatchChoice?
+    var unlock: Bool?
     var spec: NetworkSpec?
     var password: String?
     var trackPreferences: TrackPreferences?

@@ -1105,6 +1105,7 @@ enum Request {
     MatchAgain {
         id: u64,
         item_id: i64,
+        unlock: Option<bool>,
     },
     Play {
         id: u64,
@@ -1595,7 +1596,12 @@ impl Request {
             } => {
                 core.match_choose(id, item_id, &serde_json::json!(choice).to_string());
             }
-            Self::MatchAgain { id, item_id } => core.match_again(id, item_id, true),
+            // Existing video clients omit unlock after the user has confirmed the rematch.
+            Self::MatchAgain {
+                id,
+                item_id,
+                unlock,
+            } => core.match_again(id, item_id, unlock.unwrap_or(true)),
             Self::Play {
                 id,
                 item_id,

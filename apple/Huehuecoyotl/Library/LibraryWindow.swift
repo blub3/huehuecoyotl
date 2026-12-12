@@ -132,23 +132,14 @@ struct LibraryWindow: View {
         }
         .sheet(isPresented: Binding(
             get: { library.musicMatching != nil },
-            set: { if !$0 { library.closeMusicMatching() } }
+            set: { if !$0 { finishMusicMatching() } }
         )) {
             if let flow = library.musicMatching {
-                MusicMatchSheet(library: library, flow: flow, close: { library.closeMusicMatching() },
+                MusicMatchSheet(library: library, flow: flow, close: { finishMusicMatching() },
                                 openMetadataSettings: {
-                                    library.closeMusicMatching()
+                                    finishMusicMatching()
                                     openMetadataSettings()
-                                }) { itemID in
-                    library.closeMusicMatching()
-                    guard flow.kind != .track else { return }
-                    let kind: MediaLibrary.DetailKind = flow.kind == .artist ? .artist : .album
-                    if itemID != flow.itemID, catalogDetails.last?.kind == kind,
-                       catalogDetails.last?.id == flow.itemID {
-                        catalogDetails.removeLast()
-                    }
-                    showCatalogDetailPage(itemID, kind: kind)
-                }
+                                })
             }
         }
         .sheet(isPresented: Binding(
@@ -432,6 +423,17 @@ struct LibraryWindow: View {
             else { library.playTracks(startingAt: item.id, session: session) }
         default: showTitle(item.id)
         }
+    }
+
+    private func finishMusicMatching() {
+        guard let flow = library.musicMatching, !flow.isUpdating else { return }
+        library.closeMusicMatching()
+        guard let itemID = flow.completedID, flow.kind != .track else { return }
+        let kind: MediaLibrary.DetailKind = flow.kind == .artist ? .artist : .album
+        if itemID != flow.itemID, catalogDetails.last?.kind == kind, catalogDetails.last?.id == flow.itemID {
+            catalogDetails.removeLast()
+        }
+        showCatalogDetailPage(itemID, kind: kind)
     }
 
     private func showCatalogDetailPage(_ id: Int64, kind: MediaLibrary.DetailKind) {

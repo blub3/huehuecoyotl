@@ -96,6 +96,11 @@ albums match. Recording results compare title, credits, and duration. Search
 by name or title, or paste a MusicBrainz artist or recording link. Choosing a
 match locks it in the catalog and preserves the original audio files and tags.
 
+Choose **Match Again Automatically…** on an album or artist page, or by
+Control-clicking an album, artist, or track. MusicBrainz updates confident
+matches and opens the manual picker when several candidates fit. A manually
+chosen match requires confirmation before the retry.
+
 Choose **Edit Artist Name…** on an artist page to display the MusicBrainz name,
 the spelling from your files, or a custom name. The choice applies to artist
 lists, search, and credits in the library.

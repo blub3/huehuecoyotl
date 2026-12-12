@@ -214,17 +214,18 @@ fn set_external(c: &Connection, item: i64, kind: &str, value: &str) -> Result<()
     Ok(())
 }
 
-/// Issue #102: another release replaces the album's match: its old release, release group and
-/// recording ids go first, then the new release applies as usual.
+/// Issue #102: replace the release and refresh track metadata for tracks without a manual lock.
 pub fn replace_release(c: &mut Connection, album: i64, r: &ReleaseFacts) -> Result<Vec<i64>> {
-    c.execute(
+    let tx = c.transaction()?;
+    tx.execute(
         "DELETE FROM external_id WHERE provider = 'musicbrainz' AND (
            (item_id = ?1 AND kind IN ('release', 'release_group', 'barcode'))
-           OR (kind IN ('recording', 'track', 'isrc') AND item_id IN (SELECT id FROM item WHERE parent_id = ?1 AND kind = 'track')))",
+           OR (kind IN ('recording', 'track', 'isrc') AND item_id IN (
+              SELECT id FROM item WHERE parent_id = ?1 AND kind = 'track' AND locked = 0)))",
         [album],
     )?;
     // Issue #147: a chosen release speaks for every copy of the album, whatever the tags say.
-    c.execute(
+    tx.execute(
         "UPDATE album_version SET release_id = ?2, release_group = ?3 WHERE album_id = ?1",
         params![
             album,
@@ -232,7 +233,9 @@ pub fn replace_release(c: &mut Connection, album: i64, r: &ReleaseFacts) -> Resu
             r.group_id.as_ref().map(|g| g.to_lowercase())
         ],
     )?;
-    apply_release(c, album, r)
+    let followed = apply_release_facts(&tx, album, r)?;
+    tx.commit()?;
+    Ok(followed)
 }
 
 /// A matched release: ids, release type and date where the tags had none; the album artists'
@@ -240,12 +243,18 @@ pub fn replace_release(c: &mut Connection, album: i64, r: &ReleaseFacts) -> Resu
 /// Returns the artists that had no match and took one from the release (issue #106).
 pub fn apply_release(c: &mut Connection, album: i64, r: &ReleaseFacts) -> Result<Vec<i64>> {
     let tx = c.transaction()?;
-    set_external(&tx, album, "release", &r.id)?;
+    let followed = apply_release_facts(&tx, album, r)?;
+    tx.commit()?;
+    Ok(followed)
+}
+
+fn apply_release_facts(tx: &Connection, album: i64, r: &ReleaseFacts) -> Result<Vec<i64>> {
+    set_external(tx, album, "release", &r.id)?;
     if let Some(g) = &r.group_id {
-        set_external(&tx, album, "release_group", g)?;
+        set_external(tx, album, "release_group", g)?;
     }
     if let Some(b) = &r.barcode {
-        set_external(&tx, album, "barcode", b)?;
+        set_external(tx, album, "barcode", b)?;
     }
     tx.execute(
         "INSERT INTO music(item_id, release_type, compilation, release_date) VALUES (?1, ?2, ?3, ?4)
@@ -265,19 +274,29 @@ pub fn apply_release(c: &mut Connection, album: i64, r: &ReleaseFacts) -> Result
         params![album, year],
     )?;
     // Issue #106: album artists without a match take the release's ids, by name.
-    let followed = follow_artists(&tx, album, &r.artists, &format!("album:{album}"))?;
+    let followed = follow_artists(tx, album, &r.artists, &format!("album:{album}"))?;
     // Tracks.
-    let local: Vec<(i64, u32, u32, String)> = {
+    let local = {
         let mut st = tx.prepare(
-            "SELECT id, coalesce(season_no, 1), coalesce(episode_no, 0), coalesce(title, '') FROM item WHERE parent_id = ?1 AND kind = 'track'",
+            "SELECT id, coalesce(season_no, 1), coalesce(episode_no, 0), coalesce(title, ''), locked
+             FROM item WHERE parent_id = ?1 AND kind = 'track'",
         )?;
         st.query_map([album], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, u32>(1)?,
+                row.get::<_, u32>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, bool>(4)?,
+            ))
         })?
-        .collect::<rusqlite::Result<_>>()?
+        .collect::<rusqlite::Result<Vec<_>>>()?
     };
     let by_position = local.len() == r.tracks.len();
-    for (id, disc, pos, title) in &local {
+    for (id, disc, pos, title, locked) in &local {
+        if *locked {
+            continue;
+        }
         let hit = r.tracks.iter().find(|(d, p, t, _)| {
             if by_position {
                 d == disc && p == pos
@@ -286,11 +305,11 @@ pub fn apply_release(c: &mut Connection, album: i64, r: &ReleaseFacts) -> Result
             }
         });
         if let Some((d, p, _, rec)) = hit {
-            set_external(&tx, *id, "recording", rec)?;
+            set_external(tx, *id, "recording", rec)?;
             // Issue #153: the track's own ID and ISRCs (which keep their upper case).
             if let Some((_, _, tid, isrcs)) = r.track_ids.iter().find(|(x, y, ..)| x == d && y == p)
             {
-                set_external(&tx, *id, "track", tid)?;
+                set_external(tx, *id, "track", tid)?;
                 for i in isrcs {
                     tx.execute(
                         "INSERT OR IGNORE INTO external_id(item_id, provider, kind, value) VALUES (?1, 'musicbrainz', 'isrc', ?2)",
@@ -304,7 +323,6 @@ pub fn apply_release(c: &mut Connection, album: i64, r: &ReleaseFacts) -> Result
         "UPDATE item SET match_state = 'matched', meta_fetched_at = ?2 WHERE id = ?1",
         params![album, now_ms()],
     )?;
-    tx.commit()?;
     Ok(followed)
 }
 

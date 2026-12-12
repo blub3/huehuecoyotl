@@ -275,6 +275,10 @@ async fn rematch_album(
             if was_matched && hits.iter().take(3).any(current) {
                 return Ok((Outcome::Unchanged, album));
             }
+            // Permission to retry a chosen match only permits a confident replacement.
+            if locked {
+                return Ok((Outcome::Review, album));
+            }
             let cands: Vec<music::Candidate> = hits
                 .iter()
                 .map(|h| music::Candidate {
@@ -288,12 +292,7 @@ async fn rematch_album(
                 .collect();
             inner
                 .lib
-                .write(move |c| {
-                    if locked {
-                        m::set_locked(c, album, false)?;
-                    }
-                    music::set_review(c, album, &cands)
-                })
+                .write(move |c| music::set_review(c, album, &cands))
                 .await
                 .map_err(db)?;
             inner.sink.post(Event::ItemChanged { item_id: album });

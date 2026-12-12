@@ -291,7 +291,7 @@ struct LibraryCatalogView: View {
                 Button("Play Album") { library.playMusic(itemID: item.id, session: session) }
                     .disabled(library.isPreparingMusicPlayback)
                 MusicEnqueueActions(library: library, session: session, itemID: item.id)
-                MusicMatchButton(library: library, itemID: item.id, kind: .album, title: item.title,
+                MusicMatchActions(library: library, itemID: item.id, kind: .album, title: item.title,
                                  artist: item.artist.isEmpty ? item.subtitle : item.artist)
             } else if item.kind == .artist {
                 Button("Play Artist") { library.playMusic(itemID: item.id, session: session) }
@@ -299,7 +299,7 @@ struct LibraryCatalogView: View {
                 if item.albums > 0 {
                     MusicEnqueueActions(library: library, session: session, itemID: item.id)
                 }
-                MusicMatchButton(library: library, itemID: item.id, kind: .artist, title: item.title)
+                MusicMatchActions(library: library, itemID: item.id, kind: .artist, title: item.title)
                 Button("Merge with…") { library.beginArtistMerge(itemID: item.id, name: item.title) }
             } else if item.kind == .audiobook {
                 Button("Play Audiobook") { library.playBook(item.id, session: session) }
@@ -351,7 +351,7 @@ struct LibraryCatalogView: View {
             if let albumID = item.parentId {
                 Button("Show Album") { showAlbum(albumID) }
             }
-            MusicMatchButton(library: library, itemID: item.id, kind: .track, title: item.title, artist: item.artist)
+            MusicMatchActions(library: library, itemID: item.id, kind: .track, title: item.title, artist: item.artist)
         }
     }
 }

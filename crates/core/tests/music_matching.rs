@@ -5,6 +5,7 @@
 //! compared with a release track by track.
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,6 +23,7 @@ use serde_json::Value;
 #[derive(Default)]
 struct Mb {
     calls: Mutex<Vec<String>>,
+    ambiguous_album: AtomicBool,
 }
 
 fn credit(name: &str, id: &str) -> ArtistCredit {
@@ -88,7 +90,7 @@ impl MusicProvider for Mb {
             "Locked Songs" => "locked",
             _ => return Ok(vec![]),
         };
-        Ok(vec![ReleaseHit {
+        let hit = ReleaseHit {
             id: id.into(),
             title: title.into(),
             artist: artist.into(),
@@ -96,7 +98,16 @@ impl MusicProvider for Mb {
             group_id: Some(format!("g-{id}")),
             score: 100,
             ..Default::default()
-        }])
+        };
+        if id == "winter" && self.ambiguous_album.load(Ordering::Relaxed) {
+            let other = ReleaseHit {
+                id: "winter-other".into(),
+                group_id: Some("g-winter-other".into()),
+                ..hit.clone()
+            };
+            return Ok(vec![hit, other]);
+        }
+        Ok(vec![hit])
     }
     async fn search_recordings(&self, title: &str, artist: &str) -> Result<Vec<Recording>> {
         self.calls
@@ -479,4 +490,60 @@ fn songs_artists_and_following() {
     assert_eq!(search["candidates"][1]["current"], true);
     assert_eq!(search["candidates"][2]["id"], "a3");
     assert!(search["candidates"][2]["albums"].is_null());
+
+    // Permission to retry a locked album still requires a confident replacement.
+    core.match_again(23, winter, false);
+    assert_eq!(answer(&rx, 23)["result"], "locked");
+    mb.ambiguous_album.store(true, Ordering::Relaxed);
+    core.match_again(24, winter, true);
+    assert_eq!(answer(&rx, 24)["result"], "review");
+    core.match_search(25, winter, r#"{"text":"Winter Rooms"}"#);
+    let search = answer(&rx, 25);
+    assert_eq!(search["current"]["releaseId"], "winter-corrected");
+    assert_eq!(search["current"]["locked"], true);
+    assert_eq!(search["candidates"].as_array().unwrap().len(), 2);
+
+    let locked_track: i64 = q(
+        &db,
+        &format!("SELECT id FROM item WHERE parent_id = {winter} AND title = 'Northern Lights'"),
+    )
+    .unwrap();
+    core.match_choose(
+        26,
+        locked_track,
+        r#"{"id":"manual-recording","kind":"recording"}"#,
+    );
+    assert_eq!(answer(&rx, 26)["newItemId"], locked_track);
+    mb.ambiguous_album.store(false, Ordering::Relaxed);
+    core.match_again(27, winter, true);
+    assert_eq!(answer(&rx, 27)["result"], "changed");
+    core.match_search(28, winter, r#"{"text":"Winter Rooms"}"#);
+    let search = answer(&rx, 28);
+    assert_eq!(search["current"]["releaseId"], "winter");
+    assert_eq!(search["current"]["locked"], false);
+    for (kind, id) in [("recording", "manual-recording"), ("isrc", "XX0000000001")] {
+        assert_eq!(
+            q::<String>(&db, &format!("SELECT value FROM external_id WHERE item_id = {locked_track} AND kind = '{kind}'")).as_deref(),
+            Some(id)
+        );
+    }
+    core.match_again(29, locked_track, false);
+    assert_eq!(answer(&rx, 29)["result"], "locked");
+    core.match_again(30, winter, false);
+    assert_eq!(answer(&rx, 30)["result"], "unchanged");
+
+    core.match_again(31, halden, false);
+    assert_eq!(answer(&rx, 31)["result"], "locked");
+    core.match_again(32, halden, true);
+    assert_eq!(answer(&rx, 32)["result"], "changed");
+    assert_eq!(mbid(&db, "Halden Quartet").as_deref(), Some("a1"));
+
+    core.match_again(33, song, false);
+    assert_eq!(answer(&rx, 33)["result"], "locked");
+    core.match_again(34, song, true);
+    assert_eq!(answer(&rx, 34)["result"], "changed");
+    core.match_search(35, song, r#"{"text":"Odd Song"}"#);
+    let search = answer(&rx, 35);
+    assert_eq!(search["current"]["musicBrainzId"], "odd-rec");
+    assert_eq!(search["current"]["locked"], false);
 }
