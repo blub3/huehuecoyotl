@@ -204,6 +204,9 @@ final class MediaLibrary: ObservableObject {
     @Published private(set) var metadataMessage: String?
     @Published private(set) var matching: VideoMatchFlow?
     @Published private(set) var musicMatching: MusicMatchFlow?
+    @Published private(set) var artistMerge: ArtistMergeFlow?
+    @Published private(set) var artistMergeNotice: ArtistMergeReceipt?
+    @Published private(set) var isUndoingArtistMerge = false
     @Published private(set) var musicTagEditor: MusicTagEditor?
     @Published private(set) var networkFolder: NetworkFolder?
     @Published private(set) var networkTitle: String?
@@ -980,6 +983,108 @@ final class MediaLibrary: ObservableObject {
                               choice: LibraryMatchChoice(id: candidate.id, kind: flow.kind.entity)))
     }
 
+    private var artistMergeUndoRequest: UInt64?
+    private var artistMergeExpiry: Task<Void, Never>?
+
+    func beginArtistMerge(itemID: Int64, name: String) {
+        guard bridge != nil, artistMerge == nil, !isUndoingArtistMerge else { return }
+        artistMerge = ArtistMergeFlow(artistID: itemID, name: name)
+    }
+
+    func closeArtistMerge() {
+        guard artistMerge?.isMerging != true else { return }
+        artistMerge = nil
+    }
+
+    func searchArtistMergeCandidates(_ query: String) {
+        guard let flow = artistMerge, flow.other == nil else { return }
+        submitArtistMerge(.init(type: .artistMergeCandidates, id: nextID(), itemId: flow.artistID,
+                                text: query.trimmingCharacters(in: .whitespacesAndNewlines)))
+    }
+
+    func previewArtistMerge(with candidate: ArtistMergeCandidate) {
+        guard let flow = artistMerge, flow.pending == nil, flow.other == nil else { return }
+        artistMerge?.other = candidate
+        submitArtistMerge(.init(type: .artistMergePreview, id: nextID(), keep: flow.artistID, drop: candidate.id))
+    }
+
+    func leaveArtistMergePreview() {
+        guard artistMerge?.isMerging == false else { return }
+        artistMerge?.pending = nil
+        artistMerge?.other = nil
+        artistMerge?.preview = nil
+        artistMerge?.keepID = nil
+        artistMerge?.error = nil
+    }
+
+    func chooseArtistToKeep(_ id: Int64) {
+        guard let flow = artistMerge, !flow.isMerging, let preview = flow.preview,
+              id == preview.keep.id || id == preview.drop.id else { return }
+        artistMerge?.keepID = id
+    }
+
+    func confirmArtistMerge() {
+        guard let flow = artistMerge, flow.pending == nil, let preview = flow.preview,
+              let keep = flow.keepID, preview.refusal == nil else { return }
+        let drop = keep == preview.keep.id ? preview.drop.id : preview.keep.id
+        artistMerge?.isMerging = true
+        submitArtistMerge(.init(type: .artistMerge, id: nextID(), keep: keep, drop: drop))
+    }
+
+    func undoArtistMerge() {
+        guard let bridge, artistMergeNotice != nil, artistMerge == nil, !isUndoingArtistMerge else { return }
+        let id = nextID()
+        isUndoingArtistMerge = true
+        artistMergeUndoRequest = id
+        bridge.submit(.init(type: .artistMergeUndo, id: id))
+    }
+
+    private func submitArtistMerge(_ request: LibraryRequest) {
+        guard let bridge else { return }
+        artistMerge?.pending = request.id
+        artistMerge?.error = nil
+        bridge.submit(request)
+    }
+
+    private func receiveArtistMerge(_ event: LibraryEvent) {
+        guard let id = event.requestId, let reply = event.mergeReply else { return }
+        if id == artistMergeUndoRequest, case .undone = reply {
+            artistMergeUndoRequest = nil
+            isUndoingArtistMerge = false
+            artistMergeExpiry?.cancel()
+            artistMergeNotice = nil
+            refreshItems()
+            schedulePlaylistRefresh()
+            return
+        }
+        guard var flow = artistMerge, flow.pending == id else { return }
+        flow.pending = nil
+        switch reply {
+        case .candidates(let results):
+            flow.candidates = results
+        case .preview(let preview):
+            flow.preview = preview
+            let useOther = preview.drop.matched != preview.keep.matched
+                ? preview.drop.matched : preview.drop.albums > preview.keep.albums
+            flow.keepID = useOther ? preview.drop.id : preview.keep.id
+        case .merged(let receipt):
+            artistMerge = nil
+            artistMergeNotice = receipt
+            artistMergeExpiry?.cancel()
+            artistMergeExpiry = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: receipt.undoMs * 1_000_000)
+                guard !Task.isCancelled else { return }
+                self?.artistMergeNotice = nil
+            }
+            refreshItems()
+            schedulePlaylistRefresh()
+            return
+        case .undone:
+            return
+        }
+        artistMerge = flow
+    }
+
     func addFolder(_ url: URL, content: LibrarySource.Content = .video, replacingRoot: String? = nil) {
         guard let bridge, !isChangingSource else { return }
         shareActionError = nil
@@ -1599,6 +1704,8 @@ final class MediaLibrary: ObservableObject {
             detailRequest = nil
             self.artist = artist
             if needsDetailRefresh { refreshDetail() }
+        case .artistMerge:
+            receiveArtistMerge(event)
         case .audioMetadata:
             guard event.requestId == audioMetadataRequest else { return }
             audioMetadataRequest = nil
@@ -1831,6 +1938,18 @@ final class MediaLibrary: ObservableObject {
         case .error:
             guard let id = event.requestId else { return }
             if musicTagEditor?.fail(id: id, message: event.message) == true { return }
+            if artistMerge?.pending == id {
+                artistMerge?.pending = nil
+                artistMerge?.isMerging = false
+                artistMerge?.error = event.message
+                return
+            }
+            if artistMergeUndoRequest == id {
+                artistMergeUndoRequest = nil
+                isUndoingArtistMerge = false
+                errorMessage = event.message
+                return
+            }
             if musicMatching?.pending?.id == id {
                 musicMatching?.pending = nil
                 musicMatching?.error = event.message

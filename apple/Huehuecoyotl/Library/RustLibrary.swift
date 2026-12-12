@@ -231,6 +231,7 @@ struct LibraryEvent: Decodable {
         case exportConflict = "export_conflict"
         case albumDetail = "album_detail"
         case artistDetail = "artist_detail"
+        case artistMerge = "artist_merge"
         case bookDetail = "book_detail"
         case continueSeries = "continue_series"
         case audioMetadata = "audio_metadata"
@@ -260,6 +261,7 @@ struct LibraryEvent: Decodable {
     let detail: VideoDetail?
     let album: MusicAlbum?
     let artist: MusicArtist?
+    let mergeReply: ArtistMergeReply?
     let online: Bool?
     let book: AudiobookDetail?
     let bookGroup: AudiobookGroup?
@@ -311,6 +313,10 @@ struct LibraryRequest: Encodable {
         case exportItem = "export_item"
         case albumDetail = "album_detail"
         case artistDetail = "artist_detail"
+        case artistMergeCandidates = "artist_merge_candidates"
+        case artistMergePreview = "artist_merge_preview"
+        case artistMerge = "artist_merge"
+        case artistMergeUndo = "artist_merge_undo"
         case bookDetail = "book_detail"
         case continueSeries = "continue_series"
         case playlistList = "playlist_list"
@@ -396,6 +402,8 @@ struct LibraryRequest: Encodable {
     var shareId: Int64?
     var shareFolder: NewShareFolder?
     var itemId: Int64?
+    var keep: Int64?
+    var drop: Int64?
     var playlistId: Int64?
     var name: String?
     var items: [Int64]?

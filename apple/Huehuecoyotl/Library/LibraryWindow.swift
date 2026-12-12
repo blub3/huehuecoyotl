@@ -71,11 +71,30 @@ struct LibraryWindow: View {
                     .toolbar { libraryTools }
                 }
             }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let receipt = library.artistMergeNotice {
+                    HStack {
+                        Text("“\(receipt.dropName)” merged into “\(receipt.keepName)”.")
+                        Spacer()
+                        Button("Undo Merge") { library.undoArtistMerge() }
+                            .disabled(library.isUndoingArtistMerge || library.artistMerge != nil)
+                            .help("Undo is available for 30 seconds after merging")
+                    }
+                    .padding(10)
+                    .background(.bar)
+                    .overlay(alignment: .bottom) { Divider() }
+                }
+            }
         }
         .onAppear {
             if session.source != nil { utility = .player }
         }
         .onChange(of: library.playerPresentation) { _ in utility = .player }
+        .onChange(of: library.artistMergeNotice) { receipt in
+            guard let receipt else { return }
+            catalogDetails.removeAll { $0.kind == .artist && $0.id == receipt.drop }
+            showCatalogDetailPage(receipt.keep, kind: .artist)
+        }
         .onChange(of: selection) { section in
             utility = nil
             resetDetails()
@@ -130,6 +149,14 @@ struct LibraryWindow: View {
                     }
                     showCatalogDetailPage(itemID, kind: kind)
                 }
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { library.artistMerge != nil },
+            set: { if !$0 { library.closeArtistMerge() } }
+        )) {
+            if let flow = library.artistMerge {
+                ArtistMergeSheet(library: library, artistName: flow.name)
             }
         }
         .alert("Media Library", isPresented: Binding(

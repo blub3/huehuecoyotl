@@ -296,6 +296,22 @@ impl EventReceiver {
             } => {
                 if matches!(
                     kind.as_str(),
+                    "mergeCandidates" | "mergePreview" | "artistMerged" | "artistMergeUndone"
+                ) {
+                    return self.send(match serde_json::from_str::<serde_json::Value>(&json) {
+                        Ok(data) => Message::ArtistMerge {
+                            request_id,
+                            merge_reply: serde_json::json!({ "kind": kind, "data": data }),
+                        },
+                        Err(_) => Message::Error {
+                            request_id,
+                            message: "The library returned an invalid artist merge response."
+                                .into(),
+                        },
+                    });
+                }
+                if matches!(
+                    kind.as_str(),
                     "tagPlan" | "tagValues" | "tagPreview" | "tagResult"
                 ) {
                     return self.send(match serde_json::from_str::<serde_json::Value>(&json) {
@@ -414,6 +430,10 @@ enum Message {
     ArtistDetail {
         request_id: u64,
         artist: serde_json::Value,
+    },
+    ArtistMerge {
+        request_id: u64,
+        merge_reply: serde_json::Value,
     },
     AudioMetadata {
         request_id: u64,
@@ -855,6 +875,24 @@ enum Request {
     ArtistDetail {
         id: u64,
         item_id: i64,
+    },
+    ArtistMergeCandidates {
+        id: u64,
+        item_id: i64,
+        text: String,
+    },
+    ArtistMergePreview {
+        id: u64,
+        keep: i64,
+        drop: i64,
+    },
+    ArtistMerge {
+        id: u64,
+        keep: i64,
+        drop: i64,
+    },
+    ArtistMergeUndo {
+        id: u64,
     },
     PrepareAudioMetadata {
         id: u64,
@@ -1383,6 +1421,14 @@ impl Request {
             Self::Detail { id, item_id } => core.item_detail(id, item_id),
             Self::AlbumDetail { id, item_id } => core.album_detail(id, item_id, 0, "quality"),
             Self::ArtistDetail { id, item_id } => core.artist_detail(id, item_id),
+            Self::ArtistMergeCandidates { id, item_id, text } => {
+                core.artist_merge_candidates(id, item_id, &text);
+            }
+            Self::ArtistMergePreview { id, keep, drop } => {
+                core.artist_merge_preview(id, keep, drop);
+            }
+            Self::ArtistMerge { id, keep, drop } => core.artist_merge(id, keep, drop),
+            Self::ArtistMergeUndo { id } => core.artist_merge_undo(id),
             Self::PrepareAudioMetadata { id } => core.prepare_online_choice(id),
             Self::SetAudioMetadata { id, online } => core.set_music_online(id, online),
             Self::BookDetail { id, item_id } => core.book_detail(id, item_id),

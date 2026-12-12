@@ -46,6 +46,7 @@ struct ArtistDetailView: View {
                         }
                     }
                     MusicMatchButton(library: library, itemID: artist.id, kind: .artist, title: artist.title)
+                    Button("Merge with…") { library.beginArtistMerge(itemID: artist.id, name: artist.title) }
                 }
             }
             .padding(.vertical, 12)

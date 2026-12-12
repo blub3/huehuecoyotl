@@ -96,6 +96,11 @@ albums match. Recording results compare title, credits, and duration. Search
 by name or title, or paste a MusicBrainz artist or recording link. Choosing a
 match locks it in the catalog and preserves the original audio files and tags.
 
+Choose **Merge with…** on an artist page to find a duplicate in your library.
+Choose the entry to keep and review the combined albums, tracks, playlist
+entries, and play counts before merging. Artists with different MusicBrainz
+matches are blocked. **Undo Merge** is available for 30 seconds after merging.
+
 Control-click a track, album, or artist to **Play Next** or **Add to Queue**.
 Open **Music Queue** from the toolbar or Now Playing to drag tracks into a
 new order, move them from the context menu, play from a specific track, or

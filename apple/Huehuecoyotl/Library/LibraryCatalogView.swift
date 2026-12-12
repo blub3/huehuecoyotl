@@ -300,6 +300,7 @@ struct LibraryCatalogView: View {
                     MusicEnqueueActions(library: library, session: session, itemID: item.id)
                 }
                 MusicMatchButton(library: library, itemID: item.id, kind: .artist, title: item.title)
+                Button("Merge with…") { library.beginArtistMerge(itemID: item.id, name: item.title) }
             } else if item.kind == .audiobook {
                 Button("Play Audiobook") { library.playBook(item.id, session: session) }
                     .disabled(library.isPreparingPlayback)

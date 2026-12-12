@@ -45,6 +45,7 @@
 		A0010000000000000000002D /* CatalogMusicPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000002D /* CatalogMusicPlayback.swift */; };
 		A0010000000000000000002E /* MusicTagEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000002E /* MusicTagEditor.swift */; };
 		A0010000000000000000002F /* MusicMatchSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000002F /* MusicMatchSheet.swift */; };
+		A00100000000000000000030 /* ArtistMergeSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000030 /* ArtistMergeSheet.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -107,6 +108,7 @@
 		A0020000000000000000002D /* CatalogMusicPlayback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogMusicPlayback.swift; sourceTree = "<group>"; };
 		A0020000000000000000002E /* MusicTagEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicTagEditor.swift; sourceTree = "<group>"; };
 		A0020000000000000000002F /* MusicMatchSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicMatchSheet.swift; sourceTree = "<group>"; };
+		A00200000000000000000030 /* ArtistMergeSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtistMergeSheet.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -177,6 +179,7 @@
 				A0020000000000000000002A /* MusicPlaylistsView.swift */,
 				A0020000000000000000002E /* MusicTagEditor.swift */,
 				A0020000000000000000002F /* MusicMatchSheet.swift */,
+				A00200000000000000000030 /* ArtistMergeSheet.swift */,
 				A0020000000000000000000F /* AppleCore.h */,
 				A00200000000000000000016 /* LibraryArtwork.swift */,
 				A00200000000000000000017 /* LibraryDetailView.swift */,
@@ -319,6 +322,7 @@
 				A0010000000000000000002A /* MusicPlaylistsView.swift in Sources */,
 				A0010000000000000000002E /* MusicTagEditor.swift in Sources */,
 				A0010000000000000000002F /* MusicMatchSheet.swift in Sources */,
+				A00100000000000000000030 /* ArtistMergeSheet.swift in Sources */,
 				A0010000000000000000000C /* MKVView.m in Sources */,
 				A0010000000000000000002C /* MusicOutput.m in Sources */,
 				A0010000000000000000002D /* CatalogMusicPlayback.swift in Sources */,

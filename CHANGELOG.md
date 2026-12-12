@@ -36,6 +36,7 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 - Edit track, album, and artist music tags on macOS with a preview and per-file results.
 - Fix album matches on macOS by comparing MusicBrainz releases and locking the chosen edition.
 - Fix artist and recording matches on macOS with album overlap and track comparisons from MusicBrainz.
+- Find and merge duplicate music artists on macOS, with a preview and a 30-second undo.
 - Browse books, authors, series and narrators on macOS, with audiobook chapters, resume, speed, and sleep timers.
 - Set default audiobook speed and skip intervals in macOS Playback settings.
 - Keep macOS Keychain checks silent at launch and let users authorize saved sign-in from Settings.
