@@ -377,7 +377,10 @@ impl MusicProvider for MusicBrainz {
         title: &str,
         tracks: Option<u32>,
     ) -> Result<Vec<ReleaseHit>> {
-        let mut q = format!("release:{} AND artist:{}", phrase(title), phrase(artist));
+        let mut q = format!("release:{}", phrase(title));
+        if !artist.trim().is_empty() {
+            q.push_str(&format!(" AND artist:{}", phrase(artist)));
+        }
         if let Some(n) = tracks {
             q.push_str(&format!(" AND tracks:{n}"));
         }
@@ -437,7 +440,7 @@ impl MusicProvider for MusicBrainz {
 
     async fn artist_groups(&self, id: &str) -> Result<Vec<String>> {
         let v = self
-            .get("/release-group", &[("artist", id), ("limit", "100")])
+            .get("/release-group/", &[("artist", id), ("limit", "100")])
             .await?;
         Ok(v.get("release-groups")
             .and_then(Value::as_array)

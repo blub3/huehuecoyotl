@@ -67,8 +67,10 @@ pub struct LibraryInfo {
     pub name: String,
     /// Local folder, or a display URL without credentials (`smb://nas/media/Movies`).
     pub root: String,
-    /// Network sources: false while the server cannot be reached.
+    /// Network sources: false after the server cannot be reached or rejects sign-in.
     pub online: bool,
+    /// A saved network source has not yet been reached in this session.
+    pub connecting: bool,
     pub files: i64,
     pub last_scan_ms: i64,
     pub scanning: bool,
@@ -367,6 +369,9 @@ struct Inner {
     /// The library file a ticket plays (issue #33: what mpv reports during playback fills in
     /// the file's technical details when the probe could not).
     ticket_files: Mutex<HashMap<u64, i64>>,
+    // Direct playback before a folder is added to the catalog. Negative stream IDs
+    // are reserved for these tickets.
+    transient_streams: Mutex<HashMap<u64, Arc<dyn Source>>>,
     data_dir: PathBuf,
     /// BCP-47 UI language for metadata ("de-DE").
     language: String,
@@ -387,6 +392,7 @@ struct Inner {
     scanning: Mutex<HashSet<i64>>,
     /// Live connections of network sources, by source id.
     remotes: Mutex<HashMap<i64, Arc<dyn RemoteSource>>>,
+    empty_share_remotes: Mutex<HashMap<i64, Arc<dyn RemoteSource>>>,
     /// Issue #205: each folder's source with its archives readable (`archives.rs`).
     archive_layers: Mutex<HashMap<i64, Arc<huehuecoyotl_vfs::ArchiveLayer>>>,
     offline: Mutex<HashSet<i64>>,
@@ -394,6 +400,7 @@ struct Inner {
     library_move_error: Mutex<Option<String>>,
     /// Issue #157: sources that refused a tag write, shown as read-only until the app restarts.
     read_only_sources: Mutex<HashSet<i64>>,
+    tag_writes: tokio::sync::Mutex<()>,
     /// The "add network share" dialog's connection: (settings key, source).
     probe: Mutex<Option<(String, Arc<dyn RemoteSource>)>>,
     /// Issue #149: the last merge by hand, undoable for a short while.
@@ -402,10 +409,16 @@ struct Inner {
     gates: Mutex<HashMap<i64, Arc<download::Gate>>>,
     /// Pause and cancel of the copies that are running, by `local_copy` id.
     downloads: Mutex<HashMap<i64, Arc<download::Ctl>>>,
+    /// Serialize copy commands because a show, season, and episode can address the same copies.
+    download_commands: tokio::sync::Mutex<()>,
+    /// macOS exports may replace only the destination the user confirmed.
+    #[cfg(target_os = "macos")]
+    export_replacements: Mutex<HashMap<i64, std::fs::Metadata>>,
     /// Issue #8: the play queue's task, its ticket numbers, and the tickets whose track was
     /// counted as played.
     queue_tx: Mutex<Option<tokio::sync::mpsc::UnboundedSender<(u64, playqueue::Op)>>>,
     music_ticket: AtomicU64,
+    music_preload: bool,
     counted: Mutex<HashSet<u64>>,
     /// Issue #12: TheAudioDB and Fanart.tv, when the user entered keys.
     extras: RwLock<extras::Extras>,
@@ -576,6 +589,16 @@ impl Core {
     /// Open the core. `language` is the UI language as a BCP-47 tag ("de-DE"); metadata is
     /// requested in it with an English fallback.
     pub fn open(data_dir: &Path, language: &str, sink: impl EventSink) -> CResult<Self> {
+        Self::open_with_music_preload(data_dir, language, sink, true)
+    }
+
+    /// Players that load each track individually can disable the gapless follower ticket.
+    pub fn open_with_music_preload(
+        data_dir: &Path,
+        language: &str,
+        sink: impl EventSink,
+        music_preload: bool,
+    ) -> CResult<Self> {
         init_logging(data_dir);
         let lib = Library::open(&data_dir.join("library.db"))?;
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -592,6 +615,7 @@ impl Core {
             tasks: Mutex::default(),
             tickets: Mutex::default(),
             ticket_files: Mutex::default(),
+            transient_streams: Mutex::default(),
             data_dir: data_dir.to_path_buf(),
             language: if language.is_empty() {
                 "en-US".into()
@@ -615,16 +639,22 @@ impl Core {
             changed: AtomicBool::new(false),
             scanning: Mutex::default(),
             remotes: Mutex::default(),
+            empty_share_remotes: Mutex::default(),
             archive_layers: Mutex::default(),
             offline: Mutex::default(),
             library_move_error: Mutex::default(),
             read_only_sources: Mutex::default(),
+            tag_writes: tokio::sync::Mutex::default(),
             probe: Mutex::default(),
             merge_undo: Mutex::default(),
             gates: Mutex::default(),
             downloads: Mutex::default(),
+            download_commands: tokio::sync::Mutex::default(),
+            #[cfg(target_os = "macos")]
+            export_replacements: Mutex::default(),
             queue_tx: Mutex::default(),
             music_ticket: AtomicU64::new(playqueue::FIRST_MUSIC_TICKET),
+            music_preload,
             counted: Mutex::default(),
             extras: RwLock::default(),
         });
@@ -634,6 +664,15 @@ impl Core {
             let inner = weak
                 .upgrade()
                 .ok_or_else(|| VfsError::Internal("core closed".into()))?;
+            if id < 0 {
+                return inner
+                    .transient_streams
+                    .lock()
+                    .unwrap()
+                    .get(&id.unsigned_abs())
+                    .cloned()
+                    .ok_or_else(|| VfsError::NotFound("the playback connection closed".into()));
+            }
             // Issue #205: through the folder's archive layer, so files inside archives play,
             // also from folders on this computer.
             huehuecoyotl_stream::block_on(inner.archive_source(id))
@@ -879,6 +918,21 @@ impl Core {
         }
     }
 
+    /// Releases the bookkeeping for a player that has closed or skipped a ticket.
+    pub fn release_playback_ticket(&self, ticket: u64) {
+        self.inner.tickets.lock().unwrap().remove(&ticket);
+        self.inner.ticket_files.lock().unwrap().remove(&ticket);
+        let _rt = self.rt.enter();
+        self.inner.transient_streams.lock().unwrap().remove(&ticket);
+    }
+
+    /// Wait for writes already submitted to the catalog, including the last
+    /// playback checkpoint. Call from outside the core's runtime.
+    pub fn flush_catalog(&self) -> CResult<()> {
+        self.rt.block_on(self.inner.lib.write(|_| Ok(())))?;
+        Ok(())
+    }
+
     /// What mpv reports about the playing file (issue #33 fallback): stored as the file's
     /// technical details when it has none, or only an error or older mpv data.
     pub fn report_media_info(&self, ticket: u64, mpv_json: &str) {
@@ -960,8 +1014,9 @@ impl Core {
     /// Mark an item watched or unwatched; shows and seasons apply to all their episodes.
     pub fn set_watched(&self, item_id: i64, watched: bool) {
         let inner = self.inner.clone();
+        let update = worker::set_watched_tree(&inner, item_id, watched);
         self.rt.spawn(async move {
-            match worker::set_watched_tree(&inner, item_id, watched).await {
+            match update.await {
                 Ok(()) => {
                     inner.sink.post(Event::ItemChanged { item_id });
                     inner.mark_changed();
@@ -979,6 +1034,7 @@ impl Drop for Core {
         let _rt = self.rt.enter();
         self.inner.archive_layers.lock().unwrap().clear();
         self.inner.remotes.lock().unwrap().clear();
+        self.inner.transient_streams.lock().unwrap().clear();
         self.inner.probe.lock().unwrap().take();
     }
 }
@@ -1092,7 +1148,7 @@ pub(crate) async fn prepare_item(
             // Issue #4: a complete, current saved copy plays instead of the network file.
             let mut out = Vec::new();
             for f in files {
-                let saved = if f.kind == "local" {
+                let saved = if !f.is_network {
                     None
                 } else {
                     huehuecoyotl_library::copies::usable_path(c, f.file_id)?
@@ -1100,7 +1156,7 @@ pub(crate) async fn prepare_item(
                 out.push((f, saved, id));
             }
             // Files on this computer first, then saved copies, then network files.
-            out.sort_by_key(|(f, saved, _)| (f.kind != "local", saved.is_none()));
+            out.sort_by_key(|(f, saved, _)| (f.is_network, saved.is_none()));
             Ok(out)
         })
         .await?;
@@ -1108,13 +1164,12 @@ pub(crate) async fn prepare_item(
     let mut ticket = None;
     for (f, saved, played) in files {
         // A source marked offline is tried anyway: the user asked, and it may be back.
-        let r = if let Some(path) = saved {
-            match prepare_copy(inner, &path, played, f.file_id, ticket_id).await {
-                Ok(t) => Ok(t),
-                // The copy went missing: fall back to the network file.
-                Err(_) => network::prepare_remote(inner, f.source_id, &f.path, ticket_id).await,
-            }
-        } else if f.kind == "local"
+        if let Some(path) = saved
+            && let Ok(ticket) = prepare_copy(inner, &path, played, f.file_id, ticket_id).await
+        {
+            return Ok(ticket);
+        }
+        let r = if f.kind == "local"
             && huehuecoyotl_vfs::archive::split_archive_path(&VPath::new(&f.path)).is_none()
         {
             prepare_local(inner, &f.path, ticket_id).await
@@ -1230,6 +1285,130 @@ mod tests {
                 e => return e,
             }
         }
+    }
+
+    #[test]
+    fn saves_network_mount_movie_and_plays_after_mount_disappears() {
+        let (dir, core, rx) = core();
+        let mount = dir.path().join("mount");
+        std::fs::create_dir(&mount).unwrap();
+        let original = mount.join("Offline Movie.mkv");
+        std::fs::write(&original, b"offline movie fixture").unwrap();
+        core.add_library(100, mount.to_str().unwrap(), "video");
+        let source_id = loop {
+            if let Event::ScanState {
+                source_id,
+                running: false,
+                ..
+            } = next(&rx)
+            {
+                break source_id;
+            }
+        };
+        let path = original.to_string_lossy().into_owned();
+        let item_id = core
+            .rt
+            .block_on(core.inner.lib.write(move |c| {
+                huehuecoyotl_library::catalog::record_network_mount(c, source_id)?;
+                huehuecoyotl_library::catalog::library_item_for_path(c, &path)
+            }))
+            .unwrap()
+            .unwrap();
+
+        core.save_item(101, item_id, 0);
+        loop {
+            match next(&rx) {
+                Event::DownloadProgress {
+                    id, main_id, state, ..
+                } if id == main_id && state == "done" => break,
+                Event::Error {
+                    request_id: 101,
+                    message,
+                    ..
+                } => panic!("{message}"),
+                _ => {}
+            }
+        }
+        std::fs::rename(&mount, dir.path().join("disconnected")).unwrap();
+        core.open_item(102, item_id);
+        let ticket = loop {
+            match next(&rx) {
+                Event::Playback {
+                    request_id: 102,
+                    ticket,
+                } => break ticket,
+                Event::Error {
+                    request_id: 102,
+                    message,
+                    ..
+                } => panic!("{message}"),
+                _ => {}
+            }
+        };
+        assert_eq!(ticket.item_id, item_id);
+        assert!(!ticket.is_network);
+        assert!(Path::new(&ticket.url).starts_with(dir.path().join("data/Saved")));
+        assert_eq!(std::fs::read(ticket.url).unwrap(), b"offline movie fixture");
+    }
+
+    #[test]
+    fn overlapping_show_and_season_saves_copy_each_episode_once() {
+        use huehuecoyotl_library::{catalog, copies};
+
+        let (dir, core, rx) = core();
+        let mount = dir.path().join("mount");
+        for (season, count) in [(1, 2), (2, 1)] {
+            let folder = mount.join(format!("Offline Series/Season {season}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            for episode in 1..=count {
+                std::fs::write(
+                    folder.join(format!("Offline Series S{season:02}E{episode:02}.mkv")),
+                    b"episode fixture",
+                )
+                .unwrap();
+            }
+        }
+        core.add_library(100, mount.to_str().unwrap(), "video");
+        let source_id = loop {
+            if let Event::ScanState {
+                source_id,
+                running: false,
+                ..
+            } = next(&rx)
+            {
+                break source_id;
+            }
+        };
+        let (show, season) = core
+            .rt
+            .block_on(core.inner.lib.write(move |c| {
+                catalog::record_network_mount(c, source_id)?;
+                let show =
+                    c.query_row("SELECT id FROM item WHERE kind = 'show'", [], |r| r.get(0))?;
+                let season = c.query_row(
+                    "SELECT id FROM item WHERE kind = 'season' AND season_no = 1",
+                    [],
+                    |r| r.get(0),
+                )?;
+                Ok((show, season))
+            }))
+            .unwrap();
+
+        core.rt.block_on(async {
+            let (season_result, show_result) = tokio::join!(
+                download::save(&core.inner, season, 0),
+                download::save(&core.inner, show, 0)
+            );
+            assert_eq!(season_result.unwrap().len() + show_result.unwrap().len(), 3);
+        });
+        let saved = core.rt.block_on(core.inner.lib.read(copies::all)).unwrap();
+        assert_eq!(
+            saved
+                .into_iter()
+                .filter(|copy| copy.main_id.is_none())
+                .count(),
+            3
+        );
     }
 
     #[test]

@@ -157,6 +157,19 @@ pub fn set_source_config(c: &Connection, id: i64, config_json: &str) -> Result<(
     Ok(())
 }
 
+/// Remember that an OS-mounted folder may become unavailable with its network volume.
+pub fn record_network_mount(c: &Connection, id: i64) -> Result<()> {
+    c.execute(
+        "UPDATE source SET config_json = json_set(config_json, '$.network_mount', 1)
+         WHERE id = ?1 AND kind = 'local' AND json_extract(config_json, '$.network_mount') IS NOT 1",
+        [id],
+    )?;
+    Ok(())
+}
+
+pub(crate) const NETWORK_SOURCE_SQL: &str =
+    "(s.kind != 'local' OR coalesce(json_extract(s.config_json, '$.network_mount'), 0) = 1)";
+
 /// The item of a file given by its path inside a source.
 pub fn item_for_source_path(c: &Connection, source_id: i64, abs_path: &str) -> Result<Option<i64>> {
     let root: Option<String> = c
@@ -466,13 +479,19 @@ macro_rules! saved_sql {
     };
 }
 
+macro_rules! unwatched_show_episodes_sql {
+    () => {
+        "FROM item s JOIN item e ON e.parent_id = s.id
+         LEFT JOIN playstate pe ON pe.item_id = e.id AND pe.profile_id = 1
+         WHERE s.parent_id = i.id AND s.season_no > 0 AND coalesce(pe.watched, 0) = 0
+           AND EXISTS (SELECT 1 FROM file f WHERE f.item_id = e.id)"
+    };
+}
+
 const SUMMARY_COLS: &str = concat!("i.id, i.kind, i.title, i.year, i.season_no, i.episode_no,
     (SELECT local_path FROM artwork a WHERE a.item_id = i.id AND a.role IN ('poster_grid','still') AND local_path IS NOT NULL ORDER BY a.role LIMIT 1),
     p.position_ms, p.duration_ms, p.watched,
-    CASE WHEN i.kind = 'show' THEN (SELECT count(*) FROM item s JOIN item e ON e.parent_id = s.id
-           LEFT JOIN playstate pe ON pe.item_id = e.id AND pe.profile_id = 1
-           WHERE s.parent_id = i.id AND s.season_no > 0 AND coalesce(pe.watched, 0) = 0
-             AND EXISTS (SELECT 1 FROM file f WHERE f.item_id = e.id))
+    CASE WHEN i.kind = 'show' THEN (SELECT count(*) ", unwatched_show_episodes_sql!(), ")
          WHEN i.kind = 'season' THEN (SELECT count(*) FROM item e
            LEFT JOIN playstate pe ON pe.item_id = e.id AND pe.profile_id = 1
            WHERE e.parent_id = i.id AND coalesce(pe.watched, 0) = 0
@@ -594,7 +613,13 @@ fn browse_sql(q: &Query) -> (String, String) {
         }
         None => "i.kind = ?1 AND i.parent_id IS NULL".to_string(),
     };
-    let unwatched = if q.unwatched_only {
+    let unwatched = if q.unwatched_only && q.kind == "show" && q.parent.is_none() {
+        concat!(
+            " AND EXISTS (SELECT 1 ",
+            unwatched_show_episodes_sql!(),
+            ")"
+        )
+    } else if q.unwatched_only {
         " AND coalesce(p.watched, 0) = 0"
     } else {
         ""
@@ -640,34 +665,79 @@ fn browse_sql(q: &Query) -> (String, String) {
         "FROM item i LEFT JOIN playstate p ON p.item_id = i.id AND p.profile_id = {DEFAULT_PROFILE}
          WHERE {filter} AND {VISIBLE}{unwatched}{saved}{book}{music}{played}"
     );
-    (from, order)
+    (from, format!("{order}, i.id"))
 }
 
 /// Issue #80: the ids a browse query lists, in its order (at most `cap`), for playing them.
 pub fn browse_ids(c: &Connection, q: &Query, cap: u32) -> Result<Vec<i64>> {
-    let (from, order) = browse_sql(q);
-    let key: rusqlite::types::Value = match q.parent {
-        Some(p) => p.into(),
-        None => q.kind.clone().into(),
+    matching_ids(c, q, cap, None)
+}
+
+/// The play order for a searched collection, using the same prefixes as the visible list.
+pub fn browse_matching_ids(c: &Connection, q: &Query, cap: u32, text: &str) -> Result<Vec<i64>> {
+    if text.trim().is_empty() {
+        return browse_ids(c, q, cap);
+    }
+    let Some(terms) = search_terms(text) else {
+        return Ok(Vec::new());
     };
-    let mut st = c.prepare(&format!("SELECT i.id {from} ORDER BY {order} LIMIT ?2"))?;
-    let rows = st.query_map(params![key, cap], |r| r.get(0))?;
+    matching_ids(c, q, cap, Some(terms))
+}
+
+fn matching_ids(c: &Connection, q: &Query, cap: u32, terms: Option<String>) -> Result<Vec<i64>> {
+    let (from, order, mut args) = browse_source(q, terms);
+    args.push(cap.into());
+    let mut st = c.prepare(&format!("SELECT i.id {from} ORDER BY {order} LIMIT ?"))?;
+    let rows = st.query_map(rusqlite::params_from_iter(args), |r| r.get(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// One page of items plus the total count.
 pub fn browse(c: &Connection, q: &Query) -> Result<(u32, Vec<Summary>)> {
-    let (from, order) = browse_sql(q);
-    let key: rusqlite::types::Value = match q.parent {
+    browse_page(c, q, None)
+}
+
+/// Browse page and total for titles matching the same full-text prefixes as library search.
+pub fn browse_matching(c: &Connection, q: &Query, text: &str) -> Result<(u32, Vec<Summary>)> {
+    if text.trim().is_empty() {
+        return browse(c, q);
+    }
+    let Some(terms) = search_terms(text) else {
+        return Ok((0, Vec::new()));
+    };
+    browse_page(c, q, Some(terms))
+}
+
+fn browse_page(c: &Connection, q: &Query, terms: Option<String>) -> Result<(u32, Vec<Summary>)> {
+    let (from, order, mut args) = browse_source(q, terms);
+    let total: u32 = c.query_row(
+        &format!("SELECT count(*) {from}"),
+        rusqlite::params_from_iter(&args),
+        |r| r.get(0),
+    )?;
+    args.extend([q.limit.into(), q.offset.into()]);
+    let mut st = c.prepare(&format!(
+        "SELECT {SUMMARY_COLS} {from} ORDER BY {order} LIMIT ? OFFSET ?"
+    ))?;
+    let rows = st.query_map(rusqlite::params_from_iter(&args), summary)?;
+    Ok((total, rows.collect::<rusqlite::Result<_>>()?))
+}
+
+fn browse_source(
+    q: &Query,
+    terms: Option<String>,
+) -> (String, String, Vec<rusqlite::types::Value>) {
+    let (mut from, order) = browse_sql(q);
+    let key = match q.parent {
         Some(p) => p.into(),
         None => q.kind.clone().into(),
     };
-    let total: u32 = c.query_row(&format!("SELECT count(*) {from}"), [&key], |r| r.get(0))?;
-    let mut st = c.prepare(&format!(
-        "SELECT {SUMMARY_COLS} {from} ORDER BY {order} LIMIT ?2 OFFSET ?3"
-    ))?;
-    let rows = st.query_map(params![key, q.limit, q.offset], summary)?;
-    Ok((total, rows.collect::<rusqlite::Result<_>>()?))
+    let mut args: Vec<rusqlite::types::Value> = vec![key];
+    if let Some(terms) = terms {
+        from.push_str(" AND i.id IN (SELECT rowid FROM item_fts WHERE item_fts MATCH ?2)");
+        args.push(terms.into());
+    }
+    (from, order, args)
 }
 
 /// Issue #78: what the Quality lens and the music filters offer for a kind ("album" or
@@ -832,18 +902,21 @@ fn letters(c: &Connection, from: &str, filter: &str) -> Result<Vec<(String, u32)
     Ok(out)
 }
 
-/// Full-text search over movies, shows and music (artists, albums, tracks); every word is a
-/// prefix. `kind` limits it to one kind ("" for all; issue #10 groups results by kind).
-pub fn search(c: &Connection, text: &str, kind: &str, limit: u32) -> Result<Vec<Summary>> {
+fn search_terms(text: &str) -> Option<String> {
     let words: Vec<String> = text
         .split(|ch: char| !ch.is_alphanumeric())
         .filter(|w| !w.is_empty())
-        .map(|w| format!("\"{}\"*", w.replace('"', "")))
+        .map(|w| format!("\"{w}\"*"))
         .collect();
-    if words.is_empty() {
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+/// Full-text search over movies, shows and music (artists, albums, tracks); every word is a
+/// prefix. `kind` limits it to one kind ("" for all; issue #10 groups results by kind).
+pub fn search(c: &Connection, text: &str, kind: &str, limit: u32) -> Result<Vec<Summary>> {
+    let Some(fts) = search_terms(text) else {
         return Ok(vec![]);
-    }
-    let fts = words.join(" ");
+    };
     let mut st = c.prepare(&format!(
         "SELECT {SUMMARY_COLS} FROM item_fts JOIN item i ON i.id = item_fts.rowid
          LEFT JOIN playstate p ON p.item_id = i.id AND p.profile_id = {DEFAULT_PROFILE}
@@ -1151,6 +1224,25 @@ fn next_up(c: &Connection, id: i64, kind: &str) -> Result<Option<Summary>> {
     Ok(c.query_row(&again, [id], summary).optional()?)
 }
 
+/// The first available episode after this one, in show order with specials last.
+pub fn following_episode(c: &Connection, id: i64) -> Result<Option<Summary>> {
+    let sql = format!(
+        "SELECT {SUMMARY_COLS} FROM item i
+         JOIN item season ON season.id = i.parent_id AND season.kind = 'season'
+         JOIN item current ON current.id = ?1 AND current.kind = 'episode'
+         JOIN item current_season ON current_season.id = current.parent_id
+           AND current_season.kind = 'season' AND current_season.parent_id = season.parent_id
+         LEFT JOIN playstate p ON p.item_id = i.id AND p.profile_id = {DEFAULT_PROFILE}
+         WHERE i.kind = 'episode' AND EXISTS (SELECT 1 FROM file f WHERE f.item_id = i.id)
+           AND (coalesce(season.season_no, 0) = 0, coalesce(season.season_no, 0), coalesce(i.episode_no, 0), i.id)
+             > (coalesce(current_season.season_no, 0) = 0, coalesce(current_season.season_no, 0),
+                coalesce(current.episode_no, 0), current.id)
+         ORDER BY coalesce(season.season_no, 0) = 0, coalesce(season.season_no, 0),
+                  coalesce(i.episode_no, 0), i.id LIMIT 1"
+    );
+    Ok(c.query_row(&sql, [id], summary).optional()?)
+}
+
 /// Absolute path of the best file of a playable item (the largest version).
 pub fn playable_path(c: &Connection, item_id: i64) -> Result<Option<String>> {
     Ok(playable_files(c, item_id)?
@@ -1164,6 +1256,7 @@ pub struct PlayableFile {
     pub file_id: i64,
     pub source_id: i64,
     pub kind: String,
+    pub is_network: bool,
     /// Absolute: an OS path for local files, the path inside the share for network ones.
     pub path: String,
 }
@@ -1172,8 +1265,9 @@ pub struct PlayableFile {
 /// The caller skips sources that are offline.
 pub fn playable_files(c: &Connection, item_id: i64) -> Result<Vec<PlayableFile>> {
     let mut st = c.prepare(&format!(
-        "SELECT f.source_id, s.kind, {ABS_PATH_SQL}, f.id FROM file f JOIN source s ON s.id = f.source_id
-         WHERE f.item_id = ?1 ORDER BY s.kind = 'local' DESC, f.size DESC"
+        "SELECT f.source_id, s.kind, {ABS_PATH_SQL}, f.id, {NETWORK_SOURCE_SQL}
+         FROM file f JOIN source s ON s.id = f.source_id
+         WHERE f.item_id = ?1 ORDER BY {NETWORK_SOURCE_SQL}, f.size DESC"
     ))?;
     let rows = st.query_map([item_id], |r| {
         Ok(PlayableFile {
@@ -1181,6 +1275,7 @@ pub fn playable_files(c: &Connection, item_id: i64) -> Result<Vec<PlayableFile>>
             kind: r.get(1)?,
             path: r.get(2)?,
             file_id: r.get(3)?,
+            is_network: r.get(4)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1861,6 +1956,27 @@ mod tests {
             browse_ids(&c, &q(Sort::Quality, MusicFilter::default()), 3).unwrap(),
             [11, 31, 21]
         );
+        c.execute_batch(
+            "INSERT INTO item_fts(rowid, title) VALUES
+                (11, 'Selected Track A'), (31, 'Selected Track B'), (41, 'Selected Track C');",
+        )
+        .unwrap();
+        let query = q(
+            Sort::Quality,
+            MusicFilter {
+                lossless: true,
+                ..Default::default()
+            },
+        );
+        let (_, visible) = browse_matching(&c, &query, "sel").unwrap();
+        let visible_ids: Vec<_> = visible.iter().map(|item| item.id).collect();
+        assert_eq!(visible_ids, [11, 31]);
+        assert_eq!(
+            browse_matching_ids(&c, &query, 6, "sel").unwrap(),
+            visible_ids
+        );
+        assert_eq!(browse_matching_ids(&c, &query, 1, "sel").unwrap(), [11]);
+        assert!(browse_matching_ids(&c, &query, 6, "?!").unwrap().is_empty());
     }
 
     #[test]
@@ -1991,10 +2107,11 @@ mod tests {
              INSERT INTO item(id, kind, title, parent_id, season_no) VALUES (4,'season','Season 1',3,1);
              INSERT INTO item(id, kind, title, parent_id, season_no, episode_no) VALUES (5,'episode','Serenity',4,1,1), (6,'episode','Train Job',4,1,2);
              INSERT INTO file(source_id, path, size, item_id) VALUES ({lib},'Matrix.mkv',5,1), ({lib},'Alien.mkv',5,2), ({lib},'F/S01E01.mkv',1,5), ({lib},'F/S01E02.mkv',1,6);
-             INSERT INTO item_fts(rowid, title) VALUES (1,'The Matrix'), (2,'Alien'), (3,'Firefly');"
+             INSERT INTO item_fts(rowid, title, overview) VALUES
+                (1,'The Matrix','Science fiction'), (2,'Alien','Science fiction'), (3,'Firefly','Science fiction');"
         ))
         .unwrap();
-        crate::queries::set_watched(&mut c, 5, true).unwrap();
+        crate::queries::set_watched(&c, 5, true).unwrap();
 
         let q = |sort| Query {
             kind: "movie".into(),
@@ -2037,6 +2154,27 @@ mod tests {
             "stray quotes do not break FTS"
         );
         assert!(search(&c, "  ", "", 10).unwrap().is_empty());
+
+        let query = Query {
+            offset: 1,
+            limit: 1,
+            ..q(Sort::Year)
+        };
+        let (total, page) = browse_matching(&c, &query, " SCI fic! ").unwrap();
+        assert_eq!(total, 2);
+        assert_eq!(page[0].id, 2, "search keeps year order across pages");
+        assert_eq!(browse_matching(&c, &query, "?!").unwrap().0, 0);
+        assert_eq!(browse_matching(&c, &query, " ").unwrap().0, 2);
+
+        let unwatched_shows = Query {
+            kind: "show".into(),
+            unwatched_only: true,
+            ..q(Sort::Title)
+        };
+        assert_eq!(browse_matching(&c, &unwatched_shows, "firef").unwrap().0, 1);
+        crate::queries::set_watched(&c, 6, true).unwrap();
+        assert_eq!(browse_matching(&c, &unwatched_shows, "firef").unwrap().0, 0);
+        crate::queries::set_watched(&c, 6, false).unwrap();
 
         let d = detail(&c, 3).unwrap().unwrap();
         assert_eq!(d.children.len(), 1);
@@ -2159,12 +2297,12 @@ mod tests {
         crate::queries::save_progress(&mut c, 112, 600_000, 2_700_000, false).unwrap();
         assert_eq!(next(&c), (112, false));
         // Season 1 finished: the next season.
-        crate::queries::set_watched(&mut c, 111, true).unwrap();
-        crate::queries::set_watched(&mut c, 112, true).unwrap();
+        crate::queries::set_watched(&c, 111, true).unwrap();
+        crate::queries::set_watched(&c, 112, true).unwrap();
         assert_eq!(next(&c), (121, false));
         // Everything on disk watched: start again at S01E01 (the page says "Play again").
-        crate::queries::set_watched(&mut c, 121, true).unwrap();
-        crate::queries::set_watched(&mut c, 100, true).unwrap();
+        crate::queries::set_watched(&c, 121, true).unwrap();
+        crate::queries::set_watched(&c, 100, true).unwrap();
         assert_eq!(next(&c), (111, true));
     }
 

@@ -22,12 +22,16 @@ fn internal(e: impl std::fmt::Display) -> CoreError {
 pub(crate) async fn library_list(inner: &Arc<Inner>) -> Result<Vec<LibraryInfo>, CoreError> {
     let rows = inner.lib.read(catalog::libraries).await?;
     let scanning = inner.scanning.lock().unwrap().clone();
-    let offline = inner.offline.lock().unwrap().clone();
+    let online = inner.remotes.lock().unwrap();
+    let offline = inner.offline.lock().unwrap();
     Ok(rows
         .into_iter()
         .map(|l| LibraryInfo {
             scanning: scanning.contains(&l.id),
             online: !offline.contains(&l.id),
+            connecting: l.kind != "local"
+                && !offline.contains(&l.id)
+                && !online.contains_key(&l.id),
             id: l.id,
             root: crate::network::display_url(&l.kind, &l.config_json, &l.root),
             kind: l.kind,
@@ -115,6 +119,7 @@ impl Core {
                 .lib
                 .read(move |c| catalog::source(c, source_id))
                 .await?;
+            let connection = inner.remotes.lock().unwrap().get(&source_id).cloned();
             // Saved copies of its files go with it (issue #3).
             crate::download::delete_saved(&inner, Some(source_id)).await?;
             inner
@@ -122,6 +127,20 @@ impl Core {
                 .write(move |c| catalog::remove_library(c, source_id))
                 .await?;
             inner.forget_source(source_id);
+            if let (Some(share), Some(connection)) =
+                (row.as_ref().and_then(|row| row.share_id), connection)
+                && inner
+                    .lib
+                    .read(move |c| huehuecoyotl_library::shares::folder_ids(c, share))
+                    .await?
+                    .is_empty()
+            {
+                inner
+                    .empty_share_remotes
+                    .lock()
+                    .unwrap()
+                    .insert(share, connection);
+            }
             // Issue #118: a folder of a share leaves the share's password for its other folders.
             if let Some(r) = row
                 .filter(|r| r.share_id.is_none())
@@ -169,8 +188,30 @@ impl Core {
         limit: u32,
     ) {
         let q = browse_query(kind, parent, sort, filter, offset, limit);
+        self.browse_page(request_id, q, String::new());
+    }
+
+    /// One page of a movie or show collection with an optional full-text search.
+    pub fn browse_videos(
+        &self,
+        request_id: u64,
+        kind: &str,
+        sort: &str,
+        filter: &str,
+        offset: u32,
+        text: String,
+    ) {
+        let q = browse_query(kind, 0, sort, filter, offset, 100);
+        self.browse_page(request_id, q, text);
+    }
+
+    fn browse_page(&self, request_id: u64, q: Query, text: String) {
+        let offset = q.offset;
         self.spawn(request_id, move |inner| async move {
-            let (total, items) = inner.lib.read(move |c| catalog::browse(c, &q)).await?;
+            let (total, items) = inner
+                .lib
+                .read(move |c| catalog::browse_matching(c, &q, &text))
+                .await?;
             let ids: Vec<i64> = items.iter().map(|s| s.id).collect();
             // Items on screen are processed first (SPEC 7).
             // Queued, not awaited: the writer may be busy with the job queue, and the answer must
@@ -281,6 +322,21 @@ impl Core {
             Ok(Event::Detail {
                 request_id,
                 detail: Box::new(d),
+            })
+        });
+    }
+
+    pub fn following_episode(&self, request_id: u64, item_id: i64) {
+        self.spawn(request_id, move |inner| async move {
+            let next = inner
+                .lib
+                .read(move |c| catalog::following_episode(c, item_id))
+                .await?;
+            Ok(Event::Page {
+                request_id,
+                total: u32::from(next.is_some()),
+                offset: 0,
+                items: next.into_iter().collect(),
             })
         });
     }
@@ -424,6 +480,37 @@ impl Core {
             let mut loaded = inner.key_loaded.subscribe();
             let _ = loaded.wait_for(|done| *done).await;
             Ok(inner.key_status_event(request_id, String::new()))
+        });
+    }
+
+    /// Ask for Keychain approval only when the user explicitly chooses their saved key.
+    pub fn authorize_tmdb_key(&self, request_id: u64) {
+        self.spawn(request_id, move |inner| async move {
+            let mut loaded = inner.key_loaded.subscribe();
+            let _ = loaded.wait_for(|done| *done).await;
+            let load = tokio::task::spawn_blocking(|| {
+                secrets::load_tmdb_key_with_access(secrets::KeychainAccess::UserRequested)
+            })
+            .await
+            .map_err(internal)?;
+            let message = match load {
+                secrets::KeyLoad::Found(key, source) => {
+                    let tmdb = Tmdb::new(key, inner.language.clone()).map_err(internal)?;
+                    *inner.keystore.lock().unwrap() = Ok(());
+                    inner.set_provider(Some(Arc::new(tmdb)), Some(source));
+                    inner.mark_changed();
+                    String::new()
+                }
+                secrets::KeyLoad::Unavailable(error) => {
+                    *inner.keystore.lock().unwrap() = Err(error);
+                    "Keychain access to the saved TMDB key is unavailable.".into()
+                }
+                secrets::KeyLoad::Absent => {
+                    *inner.keystore.lock().unwrap() = Ok(());
+                    "There is no saved TMDB key.".into()
+                }
+            };
+            Ok(inner.key_status_event(request_id, message))
         });
     }
 

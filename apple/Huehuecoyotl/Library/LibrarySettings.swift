@@ -1,0 +1,251 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum LibrarySettingsSection: String, CaseIterable {
+    case sources, metadata, storage, playback
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .sources: "Sources"
+        case .metadata: "Metadata"
+        case .storage: "Storage"
+        case .playback: "Playback"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .sources: "folder"
+        case .metadata: "tag"
+        case .storage: "internaldrive"
+        case .playback: "play.circle"
+        }
+    }
+}
+
+struct LibrarySettings: View {
+    @ObservedObject var library: MediaLibrary
+    @ObservedObject var session: MacPlaybackSession
+    @Binding var section: LibrarySettingsSection
+    @State private var key = ""
+
+    var body: some View {
+        NavigationSplitView {
+            List(LibrarySettingsSection.allCases, id: \.self, selection: Binding<LibrarySettingsSection?>(
+                get: { section },
+                set: { if let selected = $0 { section = selected } }
+            )) { page in
+                Label(page.title, systemImage: page.icon).tag(page)
+            }
+            .listStyle(.sidebar)
+            .navigationTitle("Settings")
+            .navigationSplitViewColumnWidth(min: 140, ideal: 161, max: 190)
+        } detail: {
+            Group {
+                switch section {
+                case .sources: SourcesSettings(library: library, session: session)
+                case .metadata: metadata
+                case .storage: OfflineStorageSettings(library: library)
+                case .playback: playback
+                }
+            }
+            .navigationTitle(section.title)
+        }
+        .frame(minWidth: 700, minHeight: 450)
+    }
+
+    private var playback: some View {
+        Form {
+            Section("Music") {
+                Picker("Music Output", selection: $session.musicAudioPreferences.deviceUID) {
+                    Text("System Default").tag("")
+                    if !session.musicAudioPreferences.deviceUID.isEmpty,
+                       session.musicOutputDevices[session.musicAudioPreferences.deviceUID] == nil {
+                        Text("Unavailable Device").tag(session.musicAudioPreferences.deviceUID)
+                    }
+                    ForEach(session.musicOutputDevices.keys.sorted(by: compareMusicDevices), id: \.self) { uid in
+                        Text(session.musicOutputDevices[uid] ?? "").tag(uid)
+                    }
+                }
+                if let music = session.music, let path = music.signalPath, !music.status.ended {
+                    MusicSignalDetails(path: path, preferences: music.audioPreferences)
+                }
+                Toggle("Bit-perfect Music", isOn: $session.musicAudioPreferences.bitPerfect)
+                Text("Requests exclusive access to the system audio output. App volume is fixed at 100%, speed at 1×, and ReplayGain is bypassed.")
+                    .foregroundStyle(.secondary)
+                Picker("ReplayGain", selection: $session.musicAudioPreferences.replayGain) {
+                    ForEach(ReplayGainMode.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .disabled(session.musicAudioPreferences.bitPerfect)
+                Text("Track adjusts each song’s loudness. Album applies the same gain across the album when the files include ReplayGain tags.")
+                    .foregroundStyle(.secondary)
+            }
+            Section("Audiobooks") {
+                Picker("Default Speed", selection: $library.audiobookPreferences.defaultSpeed) {
+                    ForEach(AudiobookPreferences.speeds, id: \.self) { speed in
+                        Text(PlaybackSpeed.title(speed)).tag(speed)
+                    }
+                }
+                Picker("Skip Back", selection: $library.audiobookPreferences.skipBack) {
+                    ForEach(AudiobookPreferences.backIntervals, id: \.self) { seconds in
+                        Text("\(seconds) s").tag(seconds)
+                    }
+                }
+                Picker("Skip Forward", selection: $library.audiobookPreferences.skipForward) {
+                    ForEach(AudiobookPreferences.forwardIntervals, id: \.self) { seconds in
+                        Text("\(seconds) s").tag(seconds)
+                    }
+                }
+                Text("Books with a saved speed keep their own setting. Choose Use Default Speed in the audiobook player to reset a book.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func compareMusicDevices(_ first: String, _ second: String) -> Bool {
+        let comparison = (session.musicOutputDevices[first] ?? "").localizedStandardCompare(
+            session.musicOutputDevices[second] ?? "")
+        return comparison == .orderedSame ? first < second : comparison == .orderedAscending
+    }
+
+    private var metadata: some View {
+        Form {
+            Section("Movie and Show Metadata") {
+                if library.metadataKeyFromEnvironment {
+                    Text("TMDB API key supplied by the environment")
+                } else {
+                    if library.metadataNeedsKeychainAccess {
+                        Button("Use Saved Key…") { library.authorizeMetadataKey() }
+                            .disabled(library.isSavingMetadataKey)
+                    }
+                    SecureField(library.hasMetadataKey == true ? "Replace TMDB API key" : "TMDB API key", text: $key)
+                        .onSubmit { save() }
+                    Button("Save Key") { save() }
+                        .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || library.isSavingMetadataKey)
+                    if library.hasMetadataKey == true {
+                        Button("Remove Key", role: .destructive) { library.updateMetadataKey(nil) }
+                            .disabled(library.isSavingMetadataKey)
+                    }
+                }
+                if library.isSavingMetadataKey {
+                    ProgressView("Checking key…")
+                } else if let message = library.metadataMessage {
+                    Text(message)
+                } else if library.hasMetadataKey == true {
+                    Label("TMDB connected", systemImage: "checkmark.circle")
+                }
+                Link("Get a TMDB API key", destination: URL(string: "https://www.themoviedb.org/settings/api")!)
+            }
+            Section("Music and Audiobook Metadata") {
+                Toggle("Look Up Metadata Online", isOn: Binding(
+                    get: { library.audioMetadataOnline == true },
+                    set: { library.setAudioMetadataOnline($0) }
+                ))
+                .disabled(library.audioMetadataRequest != nil)
+                Text("Uses MusicBrainz for music and Open Library for audiobook titles, authors, descriptions, and covers.")
+                    .foregroundStyle(.secondary)
+            }
+            Section("Credits") {
+                if let url = Bundle.main.url(forResource: "tmdb-blue-short", withExtension: "png"),
+                   let logo = NSImage(contentsOf: url) {
+                    Image(nsImage: logo)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 115)
+                        .accessibilityLabel("TMDB logo")
+                }
+                if let noticeURL = Bundle.main.url(forResource: "NOTICE", withExtension: nil),
+                   let notices = try? String(contentsOf: noticeURL, encoding: .utf8),
+                   let credit = notices.components(separatedBy: "\n\n")
+                    .first(where: { $0.hasPrefix("This product uses the TMDB API") }) {
+                    Text(credit.replacingOccurrences(of: "\n", with: " "))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func save() {
+        guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        library.updateMetadataKey(key)
+        key = ""
+    }
+}
+
+private struct OfflineStorageSettings: View {
+    @ObservedObject var library: MediaLibrary
+    @State private var showsFolderPicker = false
+    @State private var confirmsClearing = false
+    @State private var pickerError: String?
+
+    var body: some View {
+        Form {
+            Section("Download Location") {
+                if let storage = library.offlineStorage {
+                    if storage.isDefault {
+                        Text("Default Folder")
+                    }
+                    Text(storage.path)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                    if library.offlineStorageNeedsAccess {
+                        Text("Select this folder again to restore access.")
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    ProgressView("Loading storage…")
+                }
+                HStack {
+                    Button("Choose Folder…") { showsFolderPicker = true }
+                    Button("Use Default") {
+                        pickerError = nil
+                        library.setOfflineStorageFolder(nil)
+                    }
+                    .disabled(library.offlineStorage?.isDefault != false)
+                }
+                .disabled(library.isChangingOfflineStorage || library.offlineStorage == nil)
+                Text("Changing the folder applies to new downloads. Existing copies stay where they are.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Saved Copies") {
+                if let storage = library.offlineStorage {
+                    LabeledContent("Space Used", value: size(storage.usedBytes))
+                }
+                Button("Clear Offline Copies…", role: .destructive) { confirmsClearing = true }
+                    .disabled(!library.canClearOfflineStorage)
+            }
+            if library.isChangingOfflineStorage {
+                ProgressView("Updating storage…")
+            } else if let error = pickerError ?? library.offlineStorageError {
+                Label(error, systemImage: "exclamationmark.triangle")
+            }
+        }
+        .formStyle(.grouped)
+        .fileImporter(isPresented: $showsFolderPicker, allowedContentTypes: [.folder]) { result in
+            pickerError = nil
+            switch result {
+            case .success(let folder): library.setOfflineStorageFolder(folder)
+            case .failure(let error): pickerError = error.localizedDescription
+            }
+        }
+        .confirmationDialog("Clear All Offline Copies?", isPresented: $confirmsClearing, titleVisibility: .visible) {
+            Button("Clear Offline Copies", role: .destructive) {
+                pickerError = nil
+                library.clearOfflineStorage()
+            }
+        } message: {
+            Text("This removes saved copies from all download locations (\(size(library.offlineStorage?.usedBytes ?? 0))). Your original media stays in place.")
+        }
+    }
+
+    private func size(_ bytes: UInt64) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+    }
+}

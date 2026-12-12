@@ -237,6 +237,14 @@ async fn scan(inner: &Arc<Inner>, source_id: i64) -> Result<(), String> {
     let Some((kind, Some(root), content)) = row.map(|r| (r.kind, r.root, r.content)) else {
         return Ok(());
     };
+    #[cfg(target_os = "macos")]
+    if kind == "local" && is_network_mount(&root) {
+        inner
+            .lib
+            .write(move |c| catalog::record_network_mount(c, source_id))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     let remote = if kind == "local" {
         None
     } else {
@@ -341,6 +349,19 @@ async fn scan(inner: &Arc<Inner>, source_id: i64) -> Result<(), String> {
         message,
     });
     out
+}
+
+#[cfg(target_os = "macos")]
+fn is_network_mount(root: &str) -> bool {
+    let Ok(path) = std::ffi::CString::new(root) else {
+        return false;
+    };
+    let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: path is NUL-terminated and statfs initializes info on success.
+    unsafe {
+        libc::statfs(path.as_ptr(), info.as_mut_ptr()) == 0
+            && info.assume_init().f_flags & libc::MNT_LOCAL as u32 == 0
+    }
 }
 
 /// A music folder (issue #7): tags, albums and artists, then the albums' covers.
@@ -732,7 +753,7 @@ pub(crate) async fn enqueue_details(inner: &Arc<Inner>, item: i64, tmdb_id: i64,
                 "details",
                 &payload,
                 prio,
-                Some(&format!("details:{item}")),
+                Some(&format!("details:{item}:{tmdb_id}")),
             )
         })
         .await;
@@ -754,17 +775,13 @@ async fn details(
     else {
         return Ok(());
     };
+    if t.locked && t.tmdb_id != Some(tmdb_id) {
+        return Ok(());
+    }
     let Some(ty) = media_type(&t.kind) else {
         return Ok(());
     };
     let d = p.details(ty, tmdb_id).await?;
-    // The TMDB id is the identity (issue #32): if another movie or show already has it, the
-    // two become one item, and the details go to the survivor.
-    let item = inner
-        .lib
-        .write(move |c| merge::claim_tmdb(c, item, tmdb_id))
-        .await
-        .map_err(db)?;
     let meta = json!({ "genres": d.genres, "cast": d.cast }).to_string();
     let update = catalog::MetaUpdate {
         tmdb_id: Some(tmdb_id),
@@ -779,17 +796,30 @@ async fn details(
         match_state: Some("matched"),
     };
     let (poster, backdrop) = (d.poster_path.clone(), d.backdrop_path.clone());
-    inner
+    let Some(item) = inner
         .lib
         .write(move |c| {
-            catalog::apply_meta(c, item, &update)?;
-            catalog::set_artwork(c, item, "poster", poster.as_deref())?;
-            catalog::set_artwork(c, item, "poster_grid", poster.as_deref())?;
-            catalog::set_artwork(c, item, "backdrop", backdrop.as_deref())?;
-            Ok(())
+            let tx = c.transaction()?;
+            // A manual match can change while the provider request is in flight.
+            if !catalog::match_target(&tx, item)?.is_some_and(|current| {
+                current.kind == t.kind && (!current.locked || current.tmdb_id == Some(tmdb_id))
+            }) {
+                return Ok(None);
+            }
+            // The TMDB id is the identity. Apply metadata to the surviving item after a merge.
+            let item = merge::claim_tmdb(&tx, item, tmdb_id)?;
+            catalog::apply_meta(&tx, item, &update)?;
+            catalog::set_artwork(&tx, item, "poster", poster.as_deref())?;
+            catalog::set_artwork(&tx, item, "poster_grid", poster.as_deref())?;
+            catalog::set_artwork(&tx, item, "backdrop", backdrop.as_deref())?;
+            tx.commit()?;
+            Ok(Some(item))
         })
         .await
-        .map_err(db)?;
+        .map_err(db)?
+    else {
+        return Ok(());
+    };
 
     if ty == MediaType::Show {
         // Every season TMDB lists, also the ones not on disk: the show page shows them dimmed.
@@ -801,6 +831,9 @@ async fn details(
         let structure = inner
             .lib
             .write(move |c| {
+                if !catalog::match_target(c, item)?.is_some_and(|t| t.tmdb_id == Some(tmdb_id)) {
+                    return Ok(vec![]);
+                }
                 for (no, name) in &tmdb_seasons {
                     let title = if name.is_empty() {
                         format!("Season {no}")
@@ -846,9 +879,13 @@ async fn details(
                     )
                 })
                 .collect();
-            inner
+            let applied = inner
                 .lib
                 .write(move |c| {
+                    if !catalog::match_target(c, item)?.is_some_and(|t| t.tmdb_id == Some(tmdb_id))
+                    {
+                        return Ok(false);
+                    }
                     catalog::apply_meta(c, season_item, &season_update)?;
                     catalog::set_artwork(c, season_item, "poster_grid", season_poster.as_deref())?;
                     for (no, title, u, still) in &eps {
@@ -861,10 +898,13 @@ async fn details(
                         catalog::apply_meta(c, eid, u)?;
                         catalog::set_artwork(c, eid, "still", still.as_deref())?;
                     }
-                    Ok(())
+                    Ok(true)
                 })
                 .await
                 .map_err(db)?;
+            if !applied {
+                return Ok(());
+            }
         }
     }
     let payload = json!({ "item_id": item }).to_string();
@@ -1078,12 +1118,15 @@ pub async fn enqueue_tiers(inner: &Arc<Inner>, prio: i64, key: &str) {
 }
 
 /// Mark a whole show or season (or one item) watched or unwatched.
-pub async fn set_watched_tree(inner: &Arc<Inner>, item: i64, watched: bool) -> Result<(), String> {
-    inner
-        .lib
-        .write(move |c| {
+pub fn set_watched_tree(
+    inner: &Arc<Inner>,
+    item: i64,
+    watched: bool,
+) -> impl std::future::Future<Output = Result<(), String>> + Send + 'static {
+    let update = inner.lib.submit(move |c| {
+            let tx = c.transaction()?;
             let ids: Vec<i64> = {
-                let mut st = c.prepare(
+                let mut st = tx.prepare(
                     "SELECT id FROM item WHERE id = ?1 AND kind IN ('movie','episode','video')
                      UNION SELECT id FROM item WHERE parent_id = ?1 AND kind = 'episode'
                      UNION SELECT e.id FROM item e JOIN item s ON e.parent_id = s.id WHERE s.parent_id = ?1",
@@ -1091,10 +1134,10 @@ pub async fn set_watched_tree(inner: &Arc<Inner>, item: i64, watched: bool) -> R
                 st.query_map([item], |r| r.get(0))?.collect::<Result<_, _>>()?
             };
             for id in ids {
-                queries::set_watched(c, id, watched)?;
+                queries::set_watched(&tx, id, watched)?;
             }
+            tx.commit()?;
             Ok(())
-        })
-        .await
-        .map_err(|e| e.to_string())
+        });
+    async move { update.await.map_err(|e| e.to_string()) }
 }

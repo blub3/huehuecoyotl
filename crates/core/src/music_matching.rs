@@ -391,14 +391,14 @@ fn recording_candidate(
     })
 }
 
-/// Issues #104 and #105: candidates for a song (recordings) or an artist.
+/// Issues #104 and #105: the current MusicBrainz ID and candidates for a song or an artist.
 pub(crate) async fn search(
     inner: &Arc<Inner>,
     item: i64,
     kind: &str,
     text: &str,
     q: &Value,
-) -> CResult<Vec<Value>> {
+) -> CResult<(Option<String>, Vec<Value>)> {
     let online = inner.lib.read(music::online).await?;
     if !online {
         return Err(CoreError::new(
@@ -424,22 +424,19 @@ pub(crate) async fn search(
                 } else {
                     text.to_string()
                 };
-                let artist = q["artist"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|a| !a.is_empty())
-                    .map_or_else(|| t.artist.clone(), str::to_string);
-                p.search_recordings(&title, &artist)
+                let artist = q["artist"].as_str().map(str::trim).unwrap_or(&t.artist);
+                p.search_recordings(&title, artist)
                     .await
                     .map_err(crate::books::meta_err)?
             }
         };
-        return Ok(hits
+        let candidates = hits
             .iter()
             .map(|r| {
                 recording_candidate(r, &t.title, &t.artist, t.length_ms, t.recording.as_deref())
             })
-            .collect());
+            .collect();
+        return Ok((t.recording, candidates));
     }
     let t = inner
         .lib
@@ -465,11 +462,16 @@ pub(crate) async fn search(
     for (i, a) in hits.iter().enumerate() {
         // The user's albums are compared for the first few (one request each).
         let n = if i < MAX_FIT_CHECKS {
-            Some(
-                fit(inner, a, &t.albums)
-                    .await
-                    .map_err(crate::books::meta_err)?,
-            )
+            match fit(inner, a, &t.albums).await {
+                Ok(count) => Some(count),
+                Err(error) => {
+                    tracing::info!(
+                        artist = item,
+                        "album comparison for artist candidate failed: {error}"
+                    );
+                    None
+                }
+            }
         } else {
             None
         };
@@ -490,7 +492,7 @@ pub(crate) async fn search(
             "current": t.mbid.as_deref() == Some(a.id.as_str()),
         }));
     }
-    Ok(out)
+    Ok((t.mbid, out))
 }
 
 /// Issues #104 and #105: the user's choice for a song or an artist; it is locked.
@@ -592,6 +594,7 @@ pub(crate) async fn preview_album(inner: &Arc<Inner>, album: i64, release: &str)
         .count();
     Ok(json!({
         "itemId": album,
+        "itemKind": "album",
         "change": "none",
         "tracks": rows,
         "agree": agree,
@@ -677,18 +680,20 @@ impl crate::Core {
                     "Please enter a name.",
                 ));
             }
-            inner
-                .lib
-                .write(move |db| {
-                    huehuecoyotl_library::artists::set_name_choice(db, artist, c, &own)
-                })
-                .await?;
-            inner.mark_changed();
             let d = inner
                 .lib
-                .read(move |db| music::artist_detail(db, artist))
+                .write(move |db| {
+                    let tx = db.transaction()?;
+                    huehuecoyotl_library::artists::set_name_choice(&tx, artist, c, &own)?;
+                    let Some(detail) = music::artist_detail(&tx, artist)? else {
+                        return Ok(None);
+                    };
+                    tx.commit()?;
+                    Ok(Some(detail))
+                })
                 .await?
                 .ok_or_else(|| CoreError::new(ErrorKind::NotFound, format!("artist {artist}")))?;
+            inner.mark_changed();
             Ok(Event::MusicDetail {
                 request_id,
                 kind: "artist".into(),
@@ -740,55 +745,42 @@ impl crate::Core {
     /// `drop`, `keepName`, `dropName`); [`Core::artist_merge_undo`] reverts it for 30 seconds.
     pub fn artist_merge(&self, request_id: u64, keep: i64, drop: i64) {
         self.spawn(request_id, move |inner| async move {
-            let drop_name: String = inner
+            let state = inner.clone();
+            let (keep_name, drop_name) = inner
                 .lib
-                .read(move |c| {
-                    Ok(c.query_row(
-                        "SELECT coalesce(title, '') FROM item WHERE id = ?1",
-                        [drop],
-                        |r| r.get(0),
-                    )?)
+                .write(move |c| {
+                    let tx = c.transaction()?;
+                    if let Some(why) = huehuecoyotl_library::artists::merge_refusal(&tx, keep, drop)? {
+                        let message = if why.contains("MusicBrainz") {
+                            "These are two different artists at MusicBrainz, so they cannot be merged."
+                                .to_string()
+                        } else {
+                            format!("These cannot be merged: {why}.")
+                        };
+                        return Ok(Err(CoreError::new(ErrorKind::Unsupported, message)));
+                    }
+                    let title = |id: i64| {
+                        tx.query_row(
+                            "SELECT coalesce(title, '') FROM item WHERE id = ?1",
+                            [id],
+                            |r| r.get::<_, String>(0),
+                        )
+                    };
+                    let drop_name = title(drop)?;
+                    let undo = huehuecoyotl_library::artists::merge_by_hand(&tx, keep, drop)?;
+                    let keep_name = title(keep)?;
+                    tx.commit()?;
+                    *state.merge_undo.lock().unwrap() = Some((undo, std::time::Instant::now()));
+                    Ok(Ok((keep_name, drop_name)))
                 })
-                .await?;
-            if let Some(why) = inner
-                .lib
-                .read(move |c| huehuecoyotl_library::artists::merge_refusal(c, keep, drop))
-                .await?
-            {
-                return Err(CoreError::new(
-                    ErrorKind::Unsupported,
-                    if why.contains("MusicBrainz") {
-                        "These are two different artists at MusicBrainz, so they cannot be merged."
-                            .to_string()
-                    } else {
-                        format!("These cannot be merged: {why}.")
-                    },
-                ));
-            }
-            let undo = inner
-                .lib
-                .write(move |c| huehuecoyotl_library::artists::merge_by_hand(c, keep, drop))
-                .await?;
-            *inner.merge_undo.lock().unwrap() = Some((undo, std::time::Instant::now()));
-            // The kept artist's name after the merge (#148 may choose another spelling).
-            let keep_name: String = inner
-                .lib
-                .read(move |c| {
-                    Ok(c.query_row(
-                        "SELECT coalesce(title, '') FROM item WHERE id = ?1",
-                        [keep],
-                        |r| r.get(0),
-                    )?)
-                })
-                .await?;
+                .await??;
             inner.sink.post(Event::ItemChanged { item_id: keep });
             inner.mark_changed();
             Ok(Event::MusicDetail {
                 request_id,
                 kind: "artistMerged".into(),
-                json:
-                    json!({ "keep": keep, "drop": drop, "keepName": keep_name, "dropName": drop_name })
-                        .to_string(),
+                json: json!({ "keep": keep, "drop": drop, "keepName": keep_name,
+                              "dropName": drop_name, "undoMs": UNDO_FOR.as_millis() }).to_string(),
             })
         });
     }
@@ -797,18 +789,30 @@ impl crate::Core {
     /// "artistMergeUndone": `keep`, `drop`).
     pub fn artist_merge_undo(&self, request_id: u64) {
         self.spawn(request_id, move |inner| async move {
-            let last = inner.merge_undo.lock().unwrap().take();
-            let Some((undo, _)) = last.filter(|(_, at)| at.elapsed() < UNDO_FOR) else {
+            let state = inner.clone();
+            let pair = inner
+                .lib
+                .write(move |c| {
+                    let mut last = state.merge_undo.lock().unwrap();
+                    let Some((undo, _)) = last.as_ref().filter(|(_, at)| at.elapsed() < UNDO_FOR)
+                    else {
+                        *last = None;
+                        return Ok(None);
+                    };
+                    let pair = (undo.keep, undo.drop);
+                    let tx = c.transaction()?;
+                    huehuecoyotl_library::artists::undo(&tx, undo)?;
+                    tx.commit()?;
+                    *last = None;
+                    Ok(Some(pair))
+                })
+                .await?;
+            let Some((keep, drop)) = pair else {
                 return Err(CoreError::new(
                     ErrorKind::NotFound,
                     "There is no merge to undo.",
                 ));
             };
-            let (keep, drop) = (undo.keep, undo.drop);
-            inner
-                .lib
-                .write(move |c| huehuecoyotl_library::artists::undo(c, &undo))
-                .await?;
             inner.sink.post(Event::ItemChanged { item_id: keep });
             inner.mark_changed();
             Ok(Event::MusicDetail {

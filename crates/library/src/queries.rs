@@ -257,7 +257,7 @@ pub fn save_version_progress(
     Ok(state)
 }
 
-pub fn set_watched(c: &mut Connection, item_id: i64, watched: bool) -> Result<()> {
+pub fn set_watched(c: &Connection, item_id: i64, watched: bool) -> Result<()> {
     c.execute(
         "INSERT INTO playstate(item_id, profile_id, position_ms, duration_ms, watched, updated_at)
          VALUES (?1, ?2, 0, 0, ?3, ?4)
@@ -467,7 +467,7 @@ mod tests {
                 .unwrap()
                 .watched
         );
-        set_watched(&mut c, id, false).unwrap();
+        set_watched(&c, id, false).unwrap();
         assert!(!playstate(&c, id).unwrap().watched);
     }
 

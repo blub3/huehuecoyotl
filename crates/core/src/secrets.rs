@@ -7,6 +7,40 @@
 const SERVICE: &str = "coyotl";
 const TMDB_USER: &str = "tmdb-api-key";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeychainAccess {
+    Silent,
+    UserRequested,
+}
+
+fn keychain<T>(
+    access: KeychainAccess,
+    operation: impl FnOnce() -> Result<T, keyring::Error>,
+) -> Result<T, keyring::Error> {
+    #[cfg(target_os = "macos")]
+    {
+        use security_framework::os::macos::keychain::SecKeychain;
+        // The native store uses the login keychain. Its interaction setting is process-wide,
+        // so an explicit authorization and any background reads or writes must run serially.
+        static INTERACTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _serial = INTERACTION.lock().unwrap();
+        let platform_error = |error| keyring::Error::PlatformFailure(Box::new(error));
+        let _silent = if access == KeychainAccess::Silent
+            && SecKeychain::user_interaction_allowed().map_err(platform_error)?
+        {
+            Some(SecKeychain::disable_user_interaction().map_err(platform_error)?)
+        } else {
+            None
+        };
+        operation()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = access;
+        operation()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeySource {
     Environment,
@@ -41,9 +75,13 @@ pub fn key_state(source: Option<KeySource>, keystore: &Result<(), String>) -> &'
 /// keeps them in memory only (keyring's mock store) counts as unavailable, so a secret is never
 /// silently lost at exit.
 pub fn keystore_status() -> Result<(), String> {
-    if let Err(e) = keyring::Entry::store_status() {
-        return Err(e.to_string());
-    }
+    keychain(
+        KeychainAccess::Silent,
+        || Ok(keyring::Entry::store_status()),
+    )
+    .map_err(|error| error.to_string())?
+    .as_ref()
+    .map_err(|error| error.to_string())?;
     match keyring_core::get_default_store().map(|s| s.persistence()) {
         Some(keyring_core::CredentialPersistence::EntryOnly)
         | Some(keyring_core::CredentialPersistence::ProcessOnly) => {
@@ -56,6 +94,10 @@ pub fn keystore_status() -> Result<(), String> {
 
 /// Blocking: call from `spawn_blocking`.
 pub fn load_tmdb_key() -> KeyLoad {
+    load_tmdb_key_with_access(KeychainAccess::Silent)
+}
+
+pub(crate) fn load_tmdb_key_with_access(access: KeychainAccess) -> KeyLoad {
     // Tests and sandboxed runs must never pick up the user's real key.
     if std::env::var_os("COYOTL_DISABLE_KEYSTORE").is_some() {
         return KeyLoad::Absent;
@@ -68,11 +110,9 @@ pub fn load_tmdb_key() -> KeyLoad {
     if let Err(e) = keystore_status() {
         return KeyLoad::Unavailable(e);
     }
-    let entry = match keyring::Entry::new(SERVICE, TMDB_USER) {
-        Ok(e) => e,
-        Err(e) => return KeyLoad::Unavailable(e.to_string()),
-    };
-    match entry.get_password() {
+    match keychain(access, || {
+        keyring::Entry::new(SERVICE, TMDB_USER)?.get_password()
+    }) {
         Ok(k) if !k.trim().is_empty() => KeyLoad::Found(k, KeySource::Keystore),
         Ok(_) | Err(keyring::Error::NoEntry) => KeyLoad::Absent,
         Err(e @ (keyring::Error::NoStorageAccess(_) | keyring::Error::PlatformFailure(_))) => {
@@ -95,9 +135,10 @@ pub fn store_tmdb_key(key: &str) -> Result<(), String> {
         )
     };
     keystore_status().map_err(unavailable)?;
-    keyring::Entry::new(SERVICE, TMDB_USER)
-        .and_then(|e| e.set_password(key))
-        .map_err(|e| unavailable(e.to_string()))
+    keychain(KeychainAccess::UserRequested, || {
+        keyring::Entry::new(SERVICE, TMDB_USER)?.set_password(key)
+    })
+    .map_err(|e| unavailable(e.to_string()))
 }
 
 /// Blocking. Removes the keystore entry; an entry that is already gone is fine.
@@ -105,7 +146,9 @@ pub fn clear_tmdb_key() -> Result<(), String> {
     if std::env::var_os("COYOTL_DISABLE_KEYSTORE").is_some() {
         return Ok(());
     }
-    match keyring::Entry::new(SERVICE, TMDB_USER).and_then(|e| e.delete_credential()) {
+    match keychain(KeychainAccess::UserRequested, || {
+        keyring::Entry::new(SERVICE, TMDB_USER)?.delete_credential()
+    }) {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(format!(
             "The key could not be removed from the system keystore ({e})."
@@ -129,6 +172,14 @@ fn keystore_disabled() -> bool {
 /// Blocking. `reference` is the source's `credential_ref`. Returns a user-facing warning when
 /// the password can only be kept until the app closes.
 pub fn store_password(reference: &str, password: &str) -> Result<(), String> {
+    store_password_with_access(reference, password, KeychainAccess::Silent)
+}
+
+pub(crate) fn store_password_with_access(
+    reference: &str,
+    password: &str,
+    access: KeychainAccess,
+) -> Result<(), String> {
     memory()
         .lock()
         .unwrap()
@@ -137,34 +188,56 @@ pub fn store_password(reference: &str, password: &str) -> Result<(), String> {
         return Ok(());
     }
     if password.is_empty() {
-        delete_password(reference);
-        return Ok(());
+        if access == KeychainAccess::Silent {
+            delete_password(reference);
+            return Ok(());
+        }
+        return match keychain(access, || {
+            keyring::Entry::new(SERVICE, reference)?.delete_credential()
+        }) {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(format!(
+                "The saved password could not be removed from the credential store ({error})."
+            )),
+        };
     }
-    keyring::Entry::new(SERVICE, reference)
-        .and_then(|e| e.set_password(password))
-        .map_err(|e| {
-            format!(
-                "The system keystore is not available ({e}). The password works until the app closes."
-            )
-        })
+    keychain(access, || {
+        keyring::Entry::new(SERVICE, reference)?.set_password(password)
+    })
+    .map_err(|e| {
+        format!(
+            "The system keystore is not available ({e}). The password works until the app closes."
+        )
+    })
 }
 
 /// Blocking. An empty string when nothing is stored (guest access, NFS).
 pub fn load_password(reference: &str) -> String {
+    load_password_with_access(reference, KeychainAccess::Silent).unwrap_or_default()
+}
+
+pub(crate) fn load_password_with_access(
+    reference: &str,
+    access: KeychainAccess,
+) -> Result<String, keyring::Error> {
     if let Some(p) = memory().lock().unwrap().get(reference) {
-        return p.clone();
+        return Ok(p.clone());
     }
     if keystore_disabled() {
-        return String::new();
+        return Ok(String::new());
     }
-    let p = keyring::Entry::new(SERVICE, reference)
-        .and_then(|e| e.get_password())
-        .unwrap_or_default();
+    let p = match keychain(access, || {
+        keyring::Entry::new(SERVICE, reference)?.get_password()
+    }) {
+        Ok(p) => p,
+        Err(keyring::Error::NoEntry) => return Ok(String::new()),
+        Err(error) => return Err(error),
+    };
     memory()
         .lock()
         .unwrap()
         .insert(reference.to_string(), p.clone());
-    p
+    Ok(p)
 }
 
 /// Issue #198: the keystore entry of the passphrase of a share's client certificate.
@@ -184,9 +257,9 @@ pub fn delete_password(reference: &str) {
     if keystore_disabled() {
         return;
     }
-    if let Ok(e) = keyring::Entry::new(SERVICE, reference) {
-        let _ = e.delete_credential();
-    }
+    let _ = keychain(KeychainAccess::Silent, || {
+        keyring::Entry::new(SERVICE, reference)?.delete_credential()
+    });
 }
 
 #[cfg(test)]

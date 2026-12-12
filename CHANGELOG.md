@@ -2,6 +2,49 @@
 
 All notable changes are listed here. The format follows Keep a Changelog; versions follow SemVer.
 
+## Unreleased
+
+- Start the native macOS client with local audio and video playback, direct HTTPS and HLS playback,
+  and a shared AVFoundation Swift package for future iOS, iPadOS and tvOS clients.
+- Add native macOS Sources, Movies and Shows views using the Linux app's Rust scanner
+  and catalog, with remembered read-only folder access and local playback from the library.
+- Play local MKV files in the native macOS app with libmpv, including files on mounted shares.
+- Resume videos, set watched status, and find unfinished videos on the macOS Continue Watching
+  list using the same playback state rules as Linux.
+- Browse movie, show, and episode details on macOS, with posters, TMDB metadata, and a season picker.
+- Correct movie and show matches on macOS with TMDB search, a preview, and manual match locking.
+- Browse network shares on macOS and play audio and video directly through the shared streaming backend.
+- Discover nearby file servers on macOS with Bonjour, list SMB shares, and reconnect to saved folders on launch.
+- Select audio and subtitle tracks by name on macOS, load external subtitle files, and remember track preferences for cataloged videos.
+- Browse chapter titles and timestamps on macOS and jump directly or use the previous and next chapter controls.
+- Change playback speed on macOS with preset rates, quarter-speed steps, and a return to normal speed.
+- Queue videos on macOS and automatically advance to the next available episode when playback ends.
+- Search movies and shows on macOS, with collection filters and sorting from the Linux catalog.
+- Save network movies and episodes for offline playback on macOS, with a Downloads view to manage copies.
+- Save entire network seasons and shows on macOS, with aggregate progress and controls for their offline copies.
+- Choose an offline storage folder, check space used, and clear saved copies in macOS Settings.
+- Export a movie or episode to a chosen folder with **Save As…** on macOS and track it in Downloads.
+- Export every available episode of a season or show to a chosen folder on macOS.
+- Scan music folders on macOS, browse and search albums, and play tracks in album order.
+- Browse artists, releases, and tracks on macOS, and play the current track search or filter in order.
+- Add music to a persistent macOS queue, reorder or remove tracks, and resume the queue after relaunch.
+- Shuffle the macOS music queue and repeat one track or the full queue using the shared Linux queue behavior.
+- Create, edit, play, and save personal playlists on macOS, with all six Linux smart playlists.
+- Preload the next track in the macOS music queue for gapless playback across compatible tracks.
+- Add ReplayGain and exclusive Core Audio playback for macOS catalog music, with signal status in Now Playing.
+- Select the macOS catalog music output device and see the active route and exclusive status.
+- Edit track, album, and artist music tags on macOS with a preview and per-file results.
+- Fix album matches on macOS by comparing MusicBrainz releases and locking the chosen edition.
+- Fix artist and recording matches on macOS with album overlap and track comparisons from MusicBrainz.
+- Match albums, artists, and tracks again automatically on macOS, with confirmation for manually chosen matches.
+- Find and merge duplicate music artists on macOS, with a preview and a 30-second undo.
+- Choose the MusicBrainz, file, or custom display name for a music artist on macOS.
+- Browse books, authors, series and narrators on macOS, with audiobook chapters, resume, speed, and sleep timers.
+- Set default audiobook speed and skip intervals in macOS Playback settings.
+- Keep macOS Keychain checks silent at launch and let users authorize saved sign-in from Settings.
+- Simplify the macOS library sidebar and move source management to Settings. Expand a saved share
+  to add or remove scan folders while keeping its connection, even when the scan list is empty.
+
 ## 3.1.0 – 2026-12-05 (Linux and Windows)
 
 - Music and audiobooks in archives (#225): albums and audiobooks inside ZIP, tar, RAR and 7z archives are scanned like folders, with their tags, covers and `metadata.opf`, and play without unpacking. A tag-less album or book is named after its archive. Locked archives try your archive passwords. Edit tags leaves files inside archives as they are and says why.

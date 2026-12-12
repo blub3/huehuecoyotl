@@ -1,0 +1,26 @@
+[package]
+name = "huehuecoyotl-apple-api"
+description = "C bridge from the native Apple client to the shared catalog and playback core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+# The locked NFS backend requires this compiler.
+rust-version = "1.95"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+huehuecoyotl-core.workspace = true
+huehuecoyotl-stream.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+huehuecoyotl-metadata.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

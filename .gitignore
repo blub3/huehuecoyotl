@@ -20,3 +20,6 @@
 /third_party/mpv/out-win/
 /third_party/mpv/out-win-src/
 /dist/
+/apple/**/.build/
+/apple/**/.swiftpm/
+/apple/**/xcuserdata/

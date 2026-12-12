@@ -1,0 +1,16 @@
+ALWAYS_SEARCH_USER_PATHS = NO
+CLANG_ENABLE_OBJC_ARC = YES
+CODE_SIGN_ENTITLEMENTS = Huehuecoyotl/Huehuecoyotl.entitlements
+CODE_SIGN_IDENTITY = -
+CODE_SIGN_STYLE = Manual
+CURRENT_PROJECT_VERSION = 1
+GENERATE_INFOPLIST_FILE = YES
+INFOPLIST_FILE = Huehuecoyotl/Info.plist
+MARKETING_VERSION = 0.1.0
+PRODUCT_BUNDLE_IDENTIFIER = io.github.blub3.Huehuecoyotl
+PRODUCT_NAME = $(TARGET_NAME)
+HEADER_SEARCH_PATHS = $(inherited) "$(DERIVED_FILE_DIR)/mpv/include"
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/../Frameworks
+OTHER_LDFLAGS = $(inherited) "$(DERIVED_FILE_DIR)/libhuehuecoyotl_apple_api.a" -L "$(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)" -lmpv -framework CoreAudio -framework OpenGL -framework Security -framework SystemConfiguration -lresolv
+SWIFT_OBJC_BRIDGING_HEADER = Huehuecoyotl/Library/AppleCore.h
+SWIFT_EMIT_LOC_STRINGS = YES

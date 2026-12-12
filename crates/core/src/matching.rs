@@ -275,6 +275,10 @@ async fn rematch_album(
             if was_matched && hits.iter().take(3).any(current) {
                 return Ok((Outcome::Unchanged, album));
             }
+            // Permission to retry a chosen match only permits a confident replacement.
+            if locked {
+                return Ok((Outcome::Review, album));
+            }
             let cands: Vec<music::Candidate> = hits
                 .iter()
                 .map(|h| music::Candidate {
@@ -288,12 +292,7 @@ async fn rematch_album(
                 .collect();
             inner
                 .lib
-                .write(move |c| {
-                    if locked {
-                        m::set_locked(c, album, false)?;
-                    }
-                    music::set_review(c, album, &cands)
-                })
+                .write(move |c| music::set_review(c, album, &cands))
                 .await
                 .map_err(db)?;
             inner.sink.post(Event::ItemChanged { item_id: album });
@@ -340,14 +339,22 @@ pub(crate) async fn apply_release(
         })
         .await
         .map_err(db)?;
-    if !has_cover && let Some(img) = p.front_cover(&r.id, r.group_id.as_deref()).await? {
-        crate::worker::write_cover(
-            inner,
-            &inner.local,
-            new,
-            huehuecoyotl_scanner::music::Cover::Embedded(img.to_vec()),
-        )
-        .await;
+    if !has_cover {
+        match p.front_cover(&r.id, r.group_id.as_deref()).await {
+            Ok(Some(img)) => {
+                crate::worker::write_cover(
+                    inner,
+                    &inner.local,
+                    new,
+                    huehuecoyotl_scanner::music::Cover::Embedded(img.to_vec()),
+                )
+                .await;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::info!(album = new, "cover lookup after matching failed: {error}")
+            }
+        }
     }
     crate::extras::enqueue_artists(inner, &[]).await;
     crate::music_matching::after_artists(inner, &followed).await;
@@ -707,9 +714,9 @@ fn no_key_error() -> CoreError {
 }
 
 /// Search for a match. `q`: `text` (a title, or an id or link), and by kind `year` and `kind`
-/// ("movie" or "show") for video, `artist` for albums, `author` for books.
+/// ("movie" or "show") for video, `artist` for albums and tracks, `author` for books.
 pub(crate) async fn search(inner: &Arc<Inner>, item: i64, q: &Value) -> crate::CResult<Value> {
-    let current = current_of(inner, item).await?;
+    let mut current = current_of(inner, item).await?;
     let kind = current["kind"].as_str().unwrap_or_default().to_string();
     let text = q["text"].as_str().unwrap_or_default().trim().to_string();
     let reference = ids::parse(&text);
@@ -727,6 +734,12 @@ pub(crate) async fn search(inner: &Arc<Inner>, item: i64, q: &Value) -> crate::C
                 MediaType::Movie
             };
             let cur = current["tmdbId"].as_i64();
+            let current_type = if kind == "movie" {
+                MediaType::Movie
+            } else {
+                MediaType::Show
+            };
+            let current_id = |ty| cur.filter(|_| ty == current_type);
             match reference {
                 Some(Ref::Tmdb { show, id }) => {
                     let ty = if show {
@@ -743,14 +756,14 @@ pub(crate) async fn search(inner: &Arc<Inner>, item: i64, q: &Value) -> crate::C
                         poster_path: d.poster_path,
                         ..Default::default()
                     };
-                    vec![tmdb_candidate(ty, &c, 1.0, cur)]
+                    vec![tmdb_candidate(ty, &c, 1.0, current_id(ty))]
                 }
                 Some(Ref::Imdb(imdb)) => p
                     .find_imdb(&imdb)
                     .await
                     .map_err(crate::books::meta_err)?
                     .iter()
-                    .map(|(ty, c)| tmdb_candidate(*ty, c, 1.0, cur))
+                    .map(|(ty, c)| tmdb_candidate(*ty, c, 1.0, current_id(*ty)))
                     .collect(),
                 _ => {
                     let title = if text.is_empty() {
@@ -767,7 +780,7 @@ pub(crate) async fn search(inner: &Arc<Inner>, item: i64, q: &Value) -> crate::C
                     found
                         .iter()
                         .zip(scores)
-                        .map(|(c, s)| tmdb_candidate(ty, c, s, cur))
+                        .map(|(c, s)| tmdb_candidate(ty, c, s, current_id(ty)))
                         .collect()
                 }
             }
@@ -811,17 +824,14 @@ pub(crate) async fn search(inner: &Arc<Inner>, item: i64, q: &Value) -> crate::C
                     } else {
                         text.clone()
                     };
-                    let artist = q["artist"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|a| !a.is_empty())
-                        .map_or_else(|| t.artist.clone(), str::to_string);
-                    p.search_releases(&artist, &title, None)
+                    let artist = q["artist"].as_str().map(str::trim).unwrap_or(&t.artist);
+                    p.search_releases(artist, &title, None)
                         .await
                         .map_err(crate::books::meta_err)?
                 }
             };
             let current_release = t.release_id.clone();
+            current["releaseId"] = json!(current_release);
             hits.iter()
                 .map(|h| release_candidate(h, t.tracks, current_release.as_deref()))
                 .collect()
@@ -889,7 +899,12 @@ pub(crate) async fn search(inner: &Arc<Inner>, item: i64, q: &Value) -> crate::C
                 .map(|h| book_candidate(h, &t.title, &t.authors, t.work.as_deref()))
                 .collect()
         }
-        "track" | "artist" => crate::music_matching::search(inner, item, &kind, &text, q).await?,
+        "track" | "artist" => {
+            let (mbid, candidates) =
+                crate::music_matching::search(inner, item, &kind, &text, q).await?;
+            current["musicBrainzId"] = json!(mbid);
+            candidates
+        }
         "person" => crate::books_matching::search_authors(inner, item, &text).await?,
         other => {
             return Err(unsupported(&format!(
@@ -941,6 +956,9 @@ pub(crate) async fn choose(inner: &Arc<Inner>, item: i64, choice: &Value) -> cra
             Ok(new)
         }
         "album" => {
+            if !inner.lib.read(music::online).await? {
+                return Err(offline_error());
+            }
             let new = apply_release(inner, item, &id, true)
                 .await
                 .map_err(crate::books::meta_err)?;
@@ -981,7 +999,12 @@ pub(crate) async fn choose(inner: &Arc<Inner>, item: i64, choice: &Value) -> cra
             inner.mark_changed();
             Ok(item)
         }
-        "track" | "artist" => crate::music_matching::choose(inner, item, &kind, &id).await,
+        "track" | "artist" => {
+            if !inner.lib.read(music::online).await? {
+                return Err(offline_error());
+            }
+            crate::music_matching::choose(inner, item, &kind, &id).await
+        }
         "person" => crate::books_matching::choose_author(inner, item, &id).await,
         other => Err(unsupported(&format!(
             "{other} items cannot be matched by hand yet"
@@ -1072,6 +1095,9 @@ impl Core {
                 .unwrap_or_default();
             // Issue #102: an album against a release, track by track.
             let v = if kind == "album" {
+                if !inner.lib.read(music::online).await? {
+                    return Err(offline_error());
+                }
                 let release = choice["id"].as_str().unwrap_or_default().to_string();
                 crate::music_matching::preview_album(&inner, item, &release).await?
             } else if kind == "audiobook" {
