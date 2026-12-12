@@ -33,6 +33,7 @@ pub const BOOK_KINDS: &[&str] = &["book_match", "rematch_book"];
 
 enum Outcome {
     Done,
+    Rematched(String, crate::matching::Outcome),
     Retry(String, Option<i64>),
     /// Not now, and it does not count as an attempt.
     Defer(i64),
@@ -73,19 +74,52 @@ pub fn spawn_workers(inner: &Arc<Inner>) {
                 };
                 let id = job.id;
                 let outcome = run(&inner, &job.kind, &job.payload).await;
-                let res = match outcome {
-                    Outcome::Done => inner.lib.write(move |c| jobs::complete(c, id)).await,
-                    Outcome::Retry(err, after) => {
-                        tracing::warn!(kind = %job.kind, attempt = job.attempts, "job failed: {err}");
-                        inner
-                            .lib
-                            .write(move |c| jobs::fail(c, id, &err, after))
-                            .await
-                    }
-                    Outcome::Defer(s) => inner.lib.write(move |c| jobs::defer(c, id, s)).await,
-                };
+                let is_rematch = matches!(
+                    job.kind.as_str(),
+                    "rematch_video" | "rematch_music" | "rematch_book"
+                );
+                if let Outcome::Retry(err, _) = &outcome {
+                    tracing::warn!(kind = %job.kind, attempt = job.attempts, "job failed: {err}");
+                }
+                let res = inner
+                    .lib
+                    .write(move |c| {
+                        if is_rematch && matches!(&outcome, Outcome::Retry(..) | Outcome::Defer(_))
+                        {
+                            let payload: serde_json::Value =
+                                serde_json::from_str(&job.payload).unwrap_or_default();
+                            let library = payload["library"].as_str().unwrap_or_default();
+                            // Stop may have been requested while a lookup was in flight. Its job
+                            // must never be retried under the settings of a later run.
+                            if !huehuecoyotl_library::matching::run(c, library)?
+                                .is_some_and(|r| r.state == "running")
+                            {
+                                return jobs::complete(c, id);
+                            }
+                        }
+                        match outcome {
+                            Outcome::Done => jobs::complete(c, id),
+                            Outcome::Rematched(library, result) => {
+                                let tx = c.transaction()?;
+                                jobs::complete(&tx, id)?;
+                                huehuecoyotl_library::matching::count_result(
+                                    &tx,
+                                    &library,
+                                    result.as_str(),
+                                )?;
+                                tx.commit()?;
+                                Ok(())
+                            }
+                            Outcome::Retry(err, after) => jobs::fail(c, id, &err, after),
+                            Outcome::Defer(s) => jobs::defer(c, id, s),
+                        }
+                    })
+                    .await;
                 if let Err(e) = res {
                     tracing::error!("updating job {id} failed: {e}");
+                }
+                if is_rematch {
+                    crate::matching::kick(&inner).await;
                 }
                 inner.mark_changed();
             }
@@ -102,6 +136,7 @@ fn item_of(payload: &str) -> i64 {
 
 async fn run(inner: &Arc<Inner>, kind: &str, payload: &str) -> Outcome {
     let v: serde_json::Value = serde_json::from_str(payload).unwrap_or_default();
+    let mut rematch_result = None;
     let res = match kind {
         "scan" => scan(inner, v["source_id"].as_i64().unwrap_or(0)).await,
         "tiers" => large_tiers(inner).await,
@@ -144,7 +179,11 @@ async fn run(inner: &Arc<Inner>, kind: &str, payload: &str) -> Outcome {
         // Issue #92: one item of a library rematch.
         "rematch_video" | "rematch_music" | "rematch_book" => {
             match crate::matching::run_job(inner, payload).await {
-                Ok(()) => Ok(()),
+                Ok(Some(result)) => {
+                    rematch_result = Some(result);
+                    Ok(())
+                }
+                Ok(None) => return Outcome::Done,
                 Err(MetaError::RateLimited(s)) => {
                     return Outcome::Retry("rate limited".into(), Some(s as i64));
                 }
@@ -213,7 +252,9 @@ async fn run(inner: &Arc<Inner>, kind: &str, payload: &str) -> Outcome {
         crate::imports::auto_run(inner, kind == "scan").await;
     }
     match res {
-        Ok(()) => Outcome::Done,
+        Ok(()) => rematch_result.map_or(Outcome::Done, |(library, result)| {
+            Outcome::Rematched(library, result)
+        }),
         Err(e) => Outcome::Retry(e, None),
     }
 }

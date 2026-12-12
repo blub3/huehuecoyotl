@@ -87,10 +87,10 @@ pub(crate) async fn rematch_item(
     }
     match kind.as_str() {
         "movie" | "show" => rematch_video(inner, item, locked).await,
-        "album" => rematch_album(inner, item, locked).await,
+        "album" => rematch_album(inner, item, locked, force).await,
         "audiobook" => rematch_book(inner, item, locked).await,
         "track" => crate::music_matching::rematch_track(inner, item).await,
-        "artist" => crate::music_matching::rematch_artist(inner, item).await,
+        "artist" => crate::music_matching::rematch_artist(inner, item, force).await,
         "person" => crate::books_matching::rematch_author(inner, item).await,
         _ => Err(MetaError::Other(format!(
             "{kind} items cannot be matched again"
@@ -229,6 +229,7 @@ async fn rematch_album(
     inner: &Arc<Inner>,
     album: i64,
     locked: bool,
+    force: bool,
 ) -> Result<(Outcome, i64), MetaError> {
     let t = inner
         .lib
@@ -257,7 +258,9 @@ async fn rematch_album(
             if was_matched && same {
                 return Ok((Outcome::Unchanged, album));
             }
-            let new = apply_release(inner, album, &id, false).await?;
+            let Some(new) = apply_release(inner, album, &id, false, force).await? else {
+                return Ok((Outcome::Unchanged, album));
+            };
             Ok((
                 if was_matched {
                     Outcome::Changed
@@ -290,11 +293,20 @@ async fn rematch_album(
                     tracks: h.track_count,
                 })
                 .collect();
-            inner
+            let saved = inner
                 .lib
-                .write(move |c| music::set_review(c, album, &cands))
+                .write(move |c| {
+                    if m::locked(c, album)? {
+                        return Ok(false);
+                    }
+                    music::set_review(c, album, &cands)?;
+                    Ok(true)
+                })
                 .await
                 .map_err(db)?;
+            if !saved {
+                return Ok((Outcome::Unchanged, album));
+            }
             inner.sink.post(Event::ItemChanged { item_id: album });
             Ok((Outcome::Review, album))
         }
@@ -302,7 +314,12 @@ async fn rematch_album(
             if !was_matched {
                 inner
                     .lib
-                    .write(move |c| music::set_unmatched(c, album))
+                    .write(move |c| {
+                        if !m::locked(c, album)? {
+                            music::set_unmatched(c, album)?;
+                        }
+                        Ok(())
+                    })
                     .await
                     .map_err(db)?;
             }
@@ -311,14 +328,15 @@ async fn rematch_album(
     }
 }
 
-/// A release becomes the album's match (replacing an earlier one); `lock` when the user chose
-/// it. Other copies of the release join the album. Returns the album that carries it.
+/// Apply a release and return the surviving album, or `None` if the album was locked while an
+/// automatic lookup was in flight. `lock` is a manual choice, `force` allows replacing a lock.
 pub(crate) async fn apply_release(
     inner: &Arc<Inner>,
     album: i64,
     release: &str,
     lock: bool,
-) -> Result<i64, MetaError> {
+    force: bool,
+) -> Result<Option<i64>, MetaError> {
     let p = inner.music();
     let r = p.release(release).await?;
     let f = crate::music::facts(&r);
@@ -327,18 +345,24 @@ pub(crate) async fn apply_release(
         .read(move |c| Ok(music::album_target(c, album)?.is_some_and(|t| t.has_cover)))
         .await
         .map_err(db)?;
-    let (new, followed) = inner
+    let updated = inner
         .lib
         .write(move |c| {
+            if !lock && !force && m::locked(c, album)? {
+                return Ok(None);
+            }
             let followed = music::replace_release(c, album, &f)?;
             m::set_locked(c, album, lock)?;
             c.execute("DELETE FROM match_candidate WHERE item_id = ?1", [album])?;
             let new = versions::merge_same_release(c, album)?;
             crate::music_matching::move_via(c, album, new)?;
-            Ok((new, followed))
+            Ok(Some((new, followed)))
         })
         .await
         .map_err(db)?;
+    let Some((new, followed)) = updated else {
+        return Ok(None);
+    };
     if !has_cover {
         match p.front_cover(&r.id, r.group_id.as_deref()).await {
             Ok(Some(img)) => {
@@ -359,7 +383,7 @@ pub(crate) async fn apply_release(
     crate::extras::enqueue_artists(inner, &[]).await;
     crate::music_matching::after_artists(inner, &followed).await;
     inner.sink.post(Event::ItemChanged { item_id: new });
-    Ok(new)
+    Ok(Some(new))
 }
 
 async fn rematch_book(
@@ -493,23 +517,26 @@ pub(crate) async fn kick(inner: &Arc<Inner>) {
     let started = inner
         .lib
         .write(|c| {
-            m::reconcile(c)?;
-            let Some(next) = m::next_run(c)? else {
+            let tx = c.transaction()?;
+            m::reconcile(&tx)?;
+            let Some(next) = m::next_run(&tx)? else {
+                tx.commit()?;
                 return Ok(false);
             };
-            let Some((run, items)) = m::start_run(c, &next.library)? else {
+            let Some((run, items)) = m::start_run(&tx, &next.library)? else {
                 return Ok(false);
             };
             let kind = job_kind(&run.library);
             for id in &items {
                 jobs::enqueue(
-                    c,
+                    &tx,
                     kind,
                     &json!({ "item_id": id, "library": run.library }).to_string(),
                     jobs::priority::BACKGROUND,
                     Some(&format!("{kind}:{id}")),
                 )?;
             }
+            tx.commit()?;
             Ok(true)
         })
         .await;
@@ -527,33 +554,37 @@ pub(crate) async fn kick(inner: &Arc<Inner>) {
 
 /// The job: rematch one item of a library run and count it. Returns the provider's error for a
 /// retry; anything else counts as done.
-pub(crate) async fn run_job(inner: &Arc<Inner>, payload: &str) -> Result<(), MetaError> {
+pub(crate) async fn run_job(
+    inner: &Arc<Inner>,
+    payload: &str,
+) -> Result<Option<(String, Outcome)>, MetaError> {
     let v: Value = serde_json::from_str(payload).unwrap_or_default();
     let item = v["item_id"].as_i64().unwrap_or(0);
     let library = v["library"].as_str().unwrap_or_default().to_string();
-    let (include_locked, all, matched_artist) = inner
+    let active = inner
         .lib
         .read({
             let library = library.clone();
             move |c| {
-                let run = m::runs(c)?.into_iter().find(|r| r.library == library);
+                let Some(run) = m::run(c, &library)?.filter(|r| r.state == "running") else {
+                    return Ok(None);
+                };
                 let artist = m::kind_title(c, item)?.is_some_and(|(k, _)| k == "artist")
                     && m::external(c, item, "musicbrainz", "artist")?.is_some();
-                Ok((
-                    run.as_ref().is_some_and(|r| r.include_locked),
-                    run.as_ref().is_some_and(|r| r.all),
-                    artist,
-                ))
+                Ok(Some((run, artist)))
             }
         })
         .await
         .map_err(db)?;
+    let Some((run, matched_artist)) = active else {
+        return Ok(None);
+    };
     // Issue #124: an artist that followed an album earlier in this run needs no lookup.
-    let skip = matched_artist && !all;
+    let skip = matched_artist && !run.all;
     let outcome = match if skip {
         Ok((Outcome::Unchanged, item))
     } else {
-        rematch_item(inner, item, include_locked).await
+        rematch_item(inner, item, run.include_locked).await
     } {
         Ok((o, _)) => o,
         Err(e @ (MetaError::RateLimited(_) | MetaError::Network(_) | MetaError::Auth)) => {
@@ -564,17 +595,7 @@ pub(crate) async fn run_job(inner: &Arc<Inner>, payload: &str) -> Result<(), Met
             Outcome::Unchanged
         }
     };
-    let done = inner
-        .lib
-        .write(move |c| m::count_result(c, &library, outcome.as_str()))
-        .await
-        .map_err(db)?;
-    if done.as_ref().is_some_and(|r| r.state == "done") {
-        tracing::info!(?done, "rematch finished");
-        kick(inner).await;
-    }
-    inner.mark_changed();
-    Ok(())
+    Ok(Some((library, outcome)))
 }
 
 /// Settings → Matching: each library's counts, its run and whether it can run now.
@@ -586,14 +607,14 @@ async fn status(inner: &Arc<Inner>) -> crate::CResult<Value> {
         .read(|c| {
             let mut list = Vec::new();
             for l in m::LIBRARIES {
-                list.push(m::counts(c, l)?);
+                list.push((m::counts(c, l)?, m::has_running_job(c, l)?));
             }
             Ok((music::online(c)?, list, m::runs(c)?))
         })
         .await?;
     let libraries: Vec<Value> = list
         .into_iter()
-        .map(|n| {
+        .map(|(n, in_flight)| {
             let blocked = match n.library.as_str() {
                 "movies" | "shows" if !has_key => "noKey",
                 "music" | "books" if !online => "offline",
@@ -602,6 +623,7 @@ async fn status(inner: &Arc<Inner>) -> crate::CResult<Value> {
             let run = runs.iter().find(|r| r.library == n.library);
             let mut v = serde_json::to_value(&n).unwrap_or_default();
             v["blocked"] = json!(blocked);
+            v["inFlight"] = json!(in_flight);
             v["run"] = run.map_or(Value::Null, |r| serde_json::to_value(r).unwrap_or_default());
             v
         })
@@ -959,9 +981,10 @@ pub(crate) async fn choose(inner: &Arc<Inner>, item: i64, choice: &Value) -> cra
             if !inner.lib.read(music::online).await? {
                 return Err(offline_error());
             }
-            let new = apply_release(inner, item, &id, true)
+            let new = apply_release(inner, item, &id, true, false)
                 .await
-                .map_err(crate::books::meta_err)?;
+                .map_err(crate::books::meta_err)?
+                .unwrap_or(item);
             inner.mark_changed();
             Ok(new)
         }
@@ -1131,10 +1154,28 @@ impl Core {
                 _ => {}
             }
             let l2 = library.clone();
-            inner
+            let queued = inner
                 .lib
-                .write(move |c| m::add_run(c, &l2, all, include_locked))
+                .write(move |c| {
+                    let tx = c.transaction()?;
+                    m::reconcile(&tx)?;
+                    if m::run(&tx, &l2)?
+                        .is_some_and(|r| matches!(r.state.as_str(), "running" | "waiting"))
+                        || m::has_running_job(&tx, &l2)?
+                    {
+                        return Ok(false);
+                    }
+                    m::clear_queued_jobs(&tx, &l2)?;
+                    m::add_run(&tx, &l2, all, include_locked)?;
+                    tx.commit()?;
+                    Ok(true)
+                })
                 .await?;
+            if !queued {
+                return Err(unsupported(
+                    "This library already has a rematch in progress.",
+                ));
+            }
             kick(&inner).await;
             Ok(matching_event(request_id, status(&inner).await?))
         });
@@ -1145,16 +1186,13 @@ impl Core {
     pub fn rematch_stop(&self, request_id: u64, library: &str) {
         let library = library.to_string();
         self.spawn(request_id, move |inner| async move {
-            let kind = job_kind(&library);
             let l2 = library.clone();
             inner
                 .lib
                 .write(move |c| {
-                    c.execute(
-                        "DELETE FROM job WHERE kind = ?1 AND state = 'queued' AND json_extract(payload_json, '$.library') = ?2",
-                        rusqlite::params![kind, l2],
-                    )?;
-                    m::update_run(c, &l2, |r| {
+                    let tx = c.transaction()?;
+                    m::clear_queued_jobs(&tx, &l2)?;
+                    m::update_run(&tx, &l2, |r| {
                         if r.state == "running" || r.state == "waiting" {
                             r.state = "stopped".into();
                             r.finished_at = std::time::SystemTime::now()
@@ -1162,6 +1200,7 @@ impl Core {
                                 .map_or(0, |d| d.as_millis() as i64);
                         }
                     })?;
+                    tx.commit()?;
                     Ok(())
                 })
                 .await?;

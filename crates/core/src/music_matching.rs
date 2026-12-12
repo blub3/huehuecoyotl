@@ -270,6 +270,7 @@ const MAX_FIT_CHECKS: usize = 3;
 pub(crate) async fn rematch_artist(
     inner: &Arc<Inner>,
     artist: i64,
+    force: bool,
 ) -> Result<(Outcome, i64), MetaError> {
     let t = inner
         .lib
@@ -319,11 +320,20 @@ pub(crate) async fn rematch_artist(
         return Ok((Outcome::Unchanged, artist));
     }
     let was = t.mbid.is_some();
-    inner
+    let applied = inner
         .lib
-        .write(move |c| music::set_artist_match(c, artist, &chosen, false))
+        .write(move |c| {
+            if !force && huehuecoyotl_library::matching::locked(c, artist)? {
+                return Ok(false);
+            }
+            music::set_artist_match(c, artist, &chosen, false)?;
+            Ok(true)
+        })
         .await
         .map_err(db)?;
+    if !applied {
+        return Ok((Outcome::Unchanged, artist));
+    }
     after_artists(inner, &[artist]).await;
     let artist = kept(&reconcile_artists(inner).await, artist);
     enqueue_artist_names(inner).await;

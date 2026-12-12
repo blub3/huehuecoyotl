@@ -466,8 +466,18 @@ impl Core {
     /// albums that were never looked up.
     pub fn set_music_online(&self, request_id: u64, on: bool) {
         self.spawn(request_id, move |inner| async move {
-            inner.lib.write(move |c| music::set_online(c, on)).await?;
+            inner
+                .lib
+                .write(move |c| {
+                    music::set_online(c, on)?;
+                    if on {
+                        jobs::wake(c, &["rematch_music", "rematch_book"])?;
+                    }
+                    Ok(())
+                })
+                .await?;
             if on {
+                inner.wake.notify_waiters();
                 enqueue_lookups(&inner, &[]).await;
                 crate::books::enqueue_lookups(&inner, &[]).await;
             }

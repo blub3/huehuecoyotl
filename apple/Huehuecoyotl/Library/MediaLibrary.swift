@@ -162,6 +162,17 @@ final class MediaLibrary: ObservableObject {
     @Published private(set) var musicQueue: MusicQueue?
     @Published private(set) var audioMetadataOnline: Bool?
     @Published private(set) var audioMetadataRequest: UInt64?
+    @Published private(set) var musicMatchingStatus: MusicMatchingStatus?
+    @Published private(set) var isChangingMusicRematch = false
+    @Published private var musicMatchingReadError: String?
+    @Published private var musicRematchError: String?
+    private var musicMatchingRequest: UInt64?
+
+    var musicMatchingError: String? { musicRematchError ?? musicMatchingReadError }
+    var canStartMusicRematch: Bool {
+        audioMetadataOnline == true && audioMetadataRequest == nil &&
+            musicMatchingStatus?.canStart == true && !isChangingMusicRematch
+    }
     @Published private(set) var book: AudiobookDetail?
     @Published private(set) var bookGroup: AudiobookGroup?
     @Published private(set) var bookMatchResults: [AudiobookCandidate]?
@@ -1762,6 +1773,12 @@ final class MediaLibrary: ObservableObject {
             guard event.requestId == audioMetadataRequest else { return }
             audioMetadataRequest = nil
             audioMetadataOnline = event.online
+        case .musicMatchingStatus:
+            guard let id = event.requestId, id == musicMatchingRequest, let status = event.musicMatching else { return }
+            musicMatchingRequest = nil
+            isChangingMusicRematch = false
+            musicMatchingReadError = nil
+            if status != musicMatchingStatus { musicMatchingStatus = status }
         case .bookDetail:
             guard let book = event.book else { return }
             if event.requestId == bookMatchRequest {
@@ -1989,6 +2006,14 @@ final class MediaLibrary: ObservableObject {
             if pendingOfflineGroupRefresh.remove(itemID) != nil { requestOfflineGroup(itemID) }
         case .error:
             guard let id = event.requestId else { return }
+            if id == musicMatchingRequest {
+                musicMatchingRequest = nil
+                let message = event.message ?? String(localized: "Couldn’t update MusicBrainz matching.")
+                if isChangingMusicRematch { musicRematchError = message }
+                else { musicMatchingReadError = message }
+                isChangingMusicRematch = false
+                return
+            }
             if musicTagEditor?.fail(id: id, message: event.message) == true { return }
             if artistNameEdit?.pending == id {
                 artistNameEdit?.pending = nil
@@ -2362,6 +2387,32 @@ final class SecurityScopedGrant {
 }
 
 extension MediaLibrary {
+    func refreshMusicMatching() {
+        guard musicMatchingRequest == nil else { return }
+        submitMusicMatching(.musicMatchingStatus)
+    }
+
+    func startMusicRematch(all: Bool = false, includeLocked: Bool = false) {
+        guard canStartMusicRematch else { return }
+        submitMusicMatching(.startMusicRematch, all: all, includeLocked: includeLocked)
+    }
+
+    func stopMusicRematch() {
+        guard musicMatchingStatus?.run?.isActive == true, !isChangingMusicRematch else { return }
+        submitMusicMatching(.stopMusicRematch)
+    }
+
+    private func submitMusicMatching(_ type: LibraryRequest.Kind, all: Bool? = nil, includeLocked: Bool? = nil) {
+        guard let bridge else { return }
+        let id = nextID()
+        musicMatchingRequest = id
+        if type != .musicMatchingStatus {
+            musicRematchError = nil
+            isChangingMusicRematch = true
+        }
+        bridge.submit(.init(type: type, id: id, all: all, includeLocked: includeLocked))
+    }
+
     func setAudioMetadataOnline(_ online: Bool) {
         guard let bridge, audioMetadataRequest == nil else { return }
         let id = nextID()

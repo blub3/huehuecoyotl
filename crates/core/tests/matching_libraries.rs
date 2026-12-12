@@ -244,6 +244,7 @@ struct Mb {
     calls: Mutex<Vec<String>>,
     /// "Odd" is found once this is set.
     found: AtomicBool,
+    pending_odd: Mutex<Option<(Arc<tokio::sync::Semaphore>, bool)>>,
 }
 
 fn release(id: &str, title: &str, artist: &str) -> Release {
@@ -288,7 +289,18 @@ impl MusicProvider for Mb {
         title: &str,
         tracks: Option<u32>,
     ) -> Result<Vec<ReleaseHit>> {
+        let pending = self.pending_odd.lock().unwrap().clone();
         self.calls.lock().unwrap().push(format!("search {title}"));
+        if title == "Odd"
+            && let Some((gate, fail)) = pending
+        {
+            let _permit = gate.acquire().await.unwrap();
+            if fail {
+                return Err(huehuecoyotl_metadata::MetaError::Network(
+                    "fixture lookup failed".into(),
+                ));
+            }
+        }
         let hit = |id: &str| ReleaseHit {
             id: id.into(),
             title: title.into(),
@@ -399,6 +411,118 @@ fn music_runs_skip_chosen_albums_and_send_nothing_offline() {
     assert!(
         !calls.iter().any(|c| c.contains("Named")),
         "the chosen album is not asked for: {calls:?}"
+    );
+
+    // Let the last successful job finish its bookkeeping before starting another run.
+    poll("first run drained", || {
+        query::<i64>(&db, "SELECT count(*) FROM job WHERE kind = 'rematch_music'")
+            .filter(|&n| n == 0)
+    });
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *mb.pending_odd.lock().unwrap() = Some((gate.clone(), true));
+    mb.calls.lock().unwrap().clear();
+    next += 1;
+    core.rematch_library(next, "music", true, false);
+    answer(&rx, next);
+    poll("lookup started", || {
+        mb.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|call| call == "search Odd")
+            .then_some(())
+    });
+    next += 1;
+    core.rematch_library(next, "music", true, true);
+    assert!(matches!(answer(&rx, next), Event::Error { .. }));
+    next += 1;
+    core.rematch_stop(next, "music");
+    answer(&rx, next);
+    let stopped = finished_run(&core, &rx, "music", &mut next);
+    assert_eq!(stopped["run"]["state"], "stopped");
+    assert_eq!(stopped["inFlight"], true);
+    next += 1;
+    core.rematch_library(next, "music", true, true);
+    assert!(matches!(answer(&rx, next), Event::Error { .. }));
+    *mb.pending_odd.lock().unwrap() = None;
+    gate.add_permits(1);
+    poll("stopped lookup removed without retry", || {
+        query::<i64>(&db, "SELECT count(*) FROM job WHERE kind = 'rematch_music'")
+            .filter(|&n| n == 0)
+    });
+    assert_eq!(
+        finished_run(&core, &rx, "music", &mut next)["inFlight"],
+        false
+    );
+
+    // Explicitly including manual matches allows a confident correction in a new run.
+    Connection::open(&db)
+        .unwrap()
+        .execute(
+            "UPDATE external_id SET value = value || '-previous' WHERE provider = 'musicbrainz'
+             AND kind IN ('release', 'release_group') AND item_id = (SELECT id FROM item WHERE title = 'Named' AND kind = 'album')",
+            [],
+        )
+        .unwrap();
+    next += 1;
+    core.rematch_library(next, "music", true, true);
+    answer(&rx, next);
+    let included = finished_run(&core, &rx, "music", &mut next);
+    assert_eq!(included["run"]["changed"], 1);
+    assert_eq!(
+        query::<i64>(
+            &db,
+            "SELECT locked FROM item WHERE kind = 'album' AND title = 'Named'"
+        ),
+        Some(0)
+    );
+
+    // A user can choose a match while the provider is still answering a protected run.
+    poll("included run drained", || {
+        query::<i64>(&db, "SELECT count(*) FROM job WHERE kind = 'rematch_music'")
+            .filter(|&n| n == 0)
+    });
+    let odd: i64 = query(
+        &db,
+        "SELECT id FROM item WHERE kind = 'album' AND title = 'Odd'",
+    )
+    .unwrap();
+    Connection::open(&db)
+        .unwrap()
+        .execute(
+            "UPDATE external_id SET value = value || '-previous' WHERE provider = 'musicbrainz'
+             AND kind IN ('release', 'release_group') AND item_id = ?1",
+            [odd],
+        )
+        .unwrap();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *mb.pending_odd.lock().unwrap() = Some((gate.clone(), false));
+    mb.calls.lock().unwrap().clear();
+    next += 1;
+    core.rematch_library(next, "music", true, false);
+    answer(&rx, next);
+    poll("protected lookup started", || {
+        mb.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|call| call == "search Odd")
+            .then_some(())
+    });
+    next += 1;
+    core.match_choose(next, odd, r#"{"id":"manual-odd","kind":"release"}"#);
+    assert!(matches!(answer(&rx, next), Event::MusicDetail { .. }));
+    *mb.pending_odd.lock().unwrap() = None;
+    gate.add_permits(1);
+    let protected = finished_run(&core, &rx, "music", &mut next);
+    assert_eq!(protected["run"]["changed"], 0);
+    assert_eq!(
+        query::<i64>(&db, &format!("SELECT locked FROM item WHERE id = {odd}")),
+        Some(1)
+    );
+    assert_eq!(
+        query::<String>(&db, &format!("SELECT value FROM external_id WHERE provider='musicbrainz' AND kind='release' AND item_id={odd}")).as_deref(),
+        Some("manual-odd")
     );
 
     // Online information off: refused, nothing sent.

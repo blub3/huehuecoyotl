@@ -149,6 +149,7 @@ struct LibrarySettings: View {
                 Text("Uses MusicBrainz for music and Open Library for audiobook titles, authors, descriptions, and covers.")
                     .foregroundStyle(.secondary)
             }
+            MusicMatchingSettings(library: library)
             Section("Credits") {
                 if let url = Bundle.main.url(forResource: "tmdb-blue-short", withExtension: "png"),
                    let logo = NSImage(contentsOf: url) {

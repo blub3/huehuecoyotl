@@ -294,6 +294,28 @@ impl EventReceiver {
                 kind,
                 json,
             } => {
+                if kind == "matching" {
+                    let row = serde_json::from_str::<serde_json::Value>(&json)
+                        .ok()
+                        .and_then(|status| {
+                            status["libraries"]
+                                .as_array()?
+                                .iter()
+                                .find(|row| row["library"] == "music")
+                                .cloned()
+                        });
+                    return self.send(match row {
+                        Some(music_matching) => Message::MusicMatchingStatus {
+                            request_id,
+                            music_matching,
+                        },
+                        None => Message::Error {
+                            request_id,
+                            message: "The library returned an invalid music matching status."
+                                .into(),
+                        },
+                    });
+                }
                 if matches!(
                     kind.as_str(),
                     "mergeCandidates" | "mergePreview" | "artistMerged" | "artistMergeUndone"
@@ -438,6 +460,10 @@ enum Message {
     AudioMetadata {
         request_id: u64,
         online: bool,
+    },
+    MusicMatchingStatus {
+        request_id: u64,
+        music_matching: serde_json::Value,
     },
     BookDetail {
         request_id: u64,
@@ -906,6 +932,17 @@ enum Request {
     SetAudioMetadata {
         id: u64,
         online: bool,
+    },
+    MusicMatchingStatus {
+        id: u64,
+    },
+    StartMusicRematch {
+        id: u64,
+        all: bool,
+        include_locked: bool,
+    },
+    StopMusicRematch {
+        id: u64,
     },
     BookDetail {
         id: u64,
@@ -1446,6 +1483,15 @@ impl Request {
             Self::ArtistMergeUndo { id } => core.artist_merge_undo(id),
             Self::PrepareAudioMetadata { id } => core.prepare_online_choice(id),
             Self::SetAudioMetadata { id, online } => core.set_music_online(id, online),
+            Self::MusicMatchingStatus { id } => core.matching_status(id),
+            Self::StartMusicRematch {
+                id,
+                all,
+                include_locked,
+            } => {
+                core.rematch_library(id, "music", all, include_locked);
+            }
+            Self::StopMusicRematch { id } => core.rematch_stop(id, "music"),
             Self::BookDetail { id, item_id } => core.book_detail(id, item_id),
             Self::BookPlay {
                 id,
