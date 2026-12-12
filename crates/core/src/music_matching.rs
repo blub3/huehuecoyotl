@@ -680,18 +680,20 @@ impl crate::Core {
                     "Please enter a name.",
                 ));
             }
-            inner
-                .lib
-                .write(move |db| {
-                    huehuecoyotl_library::artists::set_name_choice(db, artist, c, &own)
-                })
-                .await?;
-            inner.mark_changed();
             let d = inner
                 .lib
-                .read(move |db| music::artist_detail(db, artist))
+                .write(move |db| {
+                    let tx = db.transaction()?;
+                    huehuecoyotl_library::artists::set_name_choice(&tx, artist, c, &own)?;
+                    let Some(detail) = music::artist_detail(&tx, artist)? else {
+                        return Ok(None);
+                    };
+                    tx.commit()?;
+                    Ok(Some(detail))
+                })
                 .await?
                 .ok_or_else(|| CoreError::new(ErrorKind::NotFound, format!("artist {artist}")))?;
+            inner.mark_changed();
             Ok(Event::MusicDetail {
                 request_id,
                 kind: "artist".into(),

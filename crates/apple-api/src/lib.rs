@@ -876,6 +876,12 @@ enum Request {
         id: u64,
         item_id: i64,
     },
+    SetArtistName {
+        id: u64,
+        item_id: i64,
+        name_choice: String,
+        name: String,
+    },
     ArtistMergeCandidates {
         id: u64,
         item_id: i64,
@@ -1421,6 +1427,14 @@ impl Request {
             Self::Detail { id, item_id } => core.item_detail(id, item_id),
             Self::AlbumDetail { id, item_id } => core.album_detail(id, item_id, 0, "quality"),
             Self::ArtistDetail { id, item_id } => core.artist_detail(id, item_id),
+            Self::SetArtistName {
+                id,
+                item_id,
+                name_choice,
+                name,
+            } => {
+                core.set_artist_name(id, item_id, &name_choice, &name);
+            }
             Self::ArtistMergeCandidates { id, item_id, text } => {
                 core.artist_merge_candidates(id, item_id, &text);
             }

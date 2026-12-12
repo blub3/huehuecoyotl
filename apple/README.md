@@ -96,6 +96,10 @@ albums match. Recording results compare title, credits, and duration. Search
 by name or title, or paste a MusicBrainz artist or recording link. Choosing a
 match locks it in the catalog and preserves the original audio files and tags.
 
+Choose **Edit Artist Name…** on an artist page to display the MusicBrainz name,
+the spelling from your files, or a custom name. The choice applies to artist
+lists, search, and credits in the library.
+
 Choose **Merge with…** on an artist page to find a duplicate in your library.
 Choose the entry to keep and review the combined albums, tracks, playlist
 entries, and play counts before merging. Artists with different MusicBrainz

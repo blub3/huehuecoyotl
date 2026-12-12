@@ -204,6 +204,7 @@ final class MediaLibrary: ObservableObject {
     @Published private(set) var metadataMessage: String?
     @Published private(set) var matching: VideoMatchFlow?
     @Published private(set) var musicMatching: MusicMatchFlow?
+    @Published private(set) var artistNameEdit: ArtistNameEdit?
     @Published private(set) var artistMerge: ArtistMergeFlow?
     @Published private(set) var artistMergeNotice: ArtistMergeReceipt?
     @Published private(set) var isUndoingArtistMerge = false
@@ -983,6 +984,30 @@ final class MediaLibrary: ObservableObject {
                               choice: LibraryMatchChoice(id: candidate.id, kind: flow.kind.entity)))
     }
 
+    func editArtistName(_ artist: MusicArtist) {
+        guard bridge != nil, artistNameEdit == nil else { return }
+        artistNameEdit = ArtistNameEdit(id: artist.id, names: artist.names)
+    }
+
+    func closeArtistNameEditor() {
+        guard artistNameEdit?.pending == nil else { return }
+        artistNameEdit = nil
+    }
+
+    func saveArtistName(_ choice: ArtistNameChoice, customName: String) {
+        guard let bridge, let edit = artistNameEdit, edit.pending == nil,
+              choice != .musicBrainz || edit.names.hasMusicBrainzName else { return }
+        let name = choice == .custom ? customName.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        guard choice != .custom || !name.isEmpty else {
+            artistNameEdit?.error = String(localized: "Enter a custom artist name.")
+            return
+        }
+        let id = nextID()
+        artistNameEdit?.pending = id
+        artistNameEdit?.error = nil
+        bridge.submit(.init(type: .setArtistName, id: id, itemId: edit.id, name: name, nameChoice: choice))
+    }
+
     private var artistMergeUndoRequest: UInt64?
     private var artistMergeExpiry: Task<Void, Never>?
 
@@ -1700,7 +1725,18 @@ final class MediaLibrary: ObservableObject {
             self.album = album
             if needsDetailRefresh { refreshDetail() }
         case .artistDetail:
-            guard event.requestId == detailRequest, let artist = event.artist else { return }
+            guard let id = event.requestId, let artist = event.artist else { return }
+            if artistNameEdit?.pending == id {
+                artistNameEdit = nil
+                if detailKind == .artist && detailID == artist.id {
+                    detailRequest = nil
+                    self.artist = artist
+                }
+                refreshItems()
+                schedulePlaylistRefresh()
+                return
+            }
+            guard id == detailRequest else { return }
             detailRequest = nil
             self.artist = artist
             if needsDetailRefresh { refreshDetail() }
@@ -1938,6 +1974,11 @@ final class MediaLibrary: ObservableObject {
         case .error:
             guard let id = event.requestId else { return }
             if musicTagEditor?.fail(id: id, message: event.message) == true { return }
+            if artistNameEdit?.pending == id {
+                artistNameEdit?.pending = nil
+                artistNameEdit?.error = event.message
+                return
+            }
             if artistMerge?.pending == id {
                 artistMerge?.pending = nil
                 artistMerge?.isMerging = false

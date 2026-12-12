@@ -112,6 +112,7 @@ struct MusicArtist: Decodable {
     let biography: String
     let albums: [Release]
     let appearsOn: [Release]
+    let names: ArtistNames
 
     struct Release: Decodable, Identifiable {
         enum Kind: String, CaseIterable, Decodable {
@@ -313,6 +314,7 @@ struct LibraryRequest: Encodable {
         case exportItem = "export_item"
         case albumDetail = "album_detail"
         case artistDetail = "artist_detail"
+        case setArtistName = "set_artist_name"
         case artistMergeCandidates = "artist_merge_candidates"
         case artistMergePreview = "artist_merge_preview"
         case artistMerge = "artist_merge"
@@ -406,6 +408,7 @@ struct LibraryRequest: Encodable {
     var drop: Int64?
     var playlistId: Int64?
     var name: String?
+    var nameChoice: ArtistNameChoice?
     var items: [Int64]?
     var startTrackId: Int64?
     var versionId: Int64?

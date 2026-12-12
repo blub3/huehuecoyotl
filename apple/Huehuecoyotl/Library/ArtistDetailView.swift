@@ -19,6 +19,11 @@ struct ArtistDetailView: View {
         }
         .frame(minWidth: 480, maxWidth: .infinity, minHeight: 320, maxHeight: .infinity)
         .navigationTitle(library.artist?.title ?? String(localized: "Artist"))
+        .sheet(item: Binding(get: { library.artistNameEdit }, set: { edit in
+            if edit == nil { library.closeArtistNameEditor() }
+        })) { edit in
+            ArtistNameSheet(library: library, edit: edit)
+        }
     }
 
     private func releases(_ artist: MusicArtist) -> some View {
@@ -30,6 +35,7 @@ struct ArtistDetailView: View {
                     Text(artist.title)
                         .font(.largeTitle.bold())
                         .accessibilityAddTraits(.isHeader)
+                    Button("Edit Artist Name…") { library.editArtistName(artist) }
                     if !artist.biography.isEmpty {
                         Text(artist.biography).foregroundStyle(.secondary).textSelection(.enabled)
                     }
