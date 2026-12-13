@@ -96,6 +96,19 @@ impl EventReceiver {
                 request_id,
                 kind,
                 json,
+            } if matches!(kind.as_str(), "visuals" | "playbackSidecar") => {
+                let Ok(presentation) = serde_json::from_str(&json) else {
+                    return;
+                };
+                Message::MusicPresentation {
+                    request_id,
+                    presentation,
+                }
+            }
+            Event::MusicDetail {
+                request_id,
+                kind,
+                json,
             } if matches!(
                 kind.as_str(),
                 "book" | "person" | "series" | "bookTicket" | "bookCandidates" | "continueSeries"
@@ -235,7 +248,7 @@ impl EventReceiver {
                 message,
             },
             Event::LibraryChanged { .. } => Message::Changed,
-            Event::ItemChanged { .. } => Message::WatchStateChanged,
+            Event::ItemChanged { item_id } => Message::WatchStateChanged { item_id },
             Event::Downloads {
                 request_id,
                 items,
@@ -556,7 +569,13 @@ enum Message {
         message: String,
     },
     Changed,
-    WatchStateChanged,
+    WatchStateChanged {
+        item_id: i64,
+    },
+    MusicPresentation {
+        request_id: u64,
+        presentation: serde_json::Value,
+    },
     Downloads {
         request_id: u64,
         downloads: Vec<LibraryDownload>,
@@ -1092,6 +1111,21 @@ enum Request {
     },
     StepMusic {
         id: u64,
+        #[serde(default)]
+        previous: bool,
+        #[serde(default)]
+        position_ms: u64,
+    },
+    TrackVisuals {
+        id: u64,
+        item_id: i64,
+        file_id: i64,
+    },
+    MusicPlaybackSidecar {
+        id: u64,
+        item_id: i64,
+        file_id: i64,
+        cover: bool,
     },
     FinishMusic {
         id: u64,
@@ -1596,7 +1630,22 @@ impl Request {
             Self::JumpMusic { id, position } => core.queue_jump(id, position),
             Self::ClearMusic { id } => core.queue_clear(id),
             Self::ResumeMusic { id, after_end } => core.queue_resume(id, after_end),
-            Self::StepMusic { id } => core.queue_step(id, 1, 0),
+            Self::StepMusic {
+                id,
+                previous,
+                position_ms,
+            } => core.queue_step(id, if previous { -1 } else { 1 }, position_ms),
+            Self::TrackVisuals {
+                id,
+                item_id,
+                file_id,
+            } => core.track_visuals(id, item_id, file_id),
+            Self::MusicPlaybackSidecar {
+                id,
+                item_id,
+                file_id,
+                cover,
+            } => core.music_playback_sidecar(id, item_id, file_id, cover),
             Self::FinishMusic { id, ticket } => core.queue_finish(id, ticket),
             Self::MusicProgress {
                 ticket,

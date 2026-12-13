@@ -7,6 +7,7 @@ struct LibraryArtwork: View {
     let width: CGFloat
     let height: CGFloat
     var contentMode: ContentMode = .fill
+    var showsPlaceholder = true
 
     @State private var artwork: Artwork?
 
@@ -17,12 +18,12 @@ struct LibraryArtwork: View {
 
     var body: some View {
         ZStack {
-            Rectangle().fill(.quaternary)
+            if showsPlaceholder { Rectangle().fill(.quaternary) }
             if let artwork, artwork.path == path {
                 Image(decorative: artwork.image, scale: 1)
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
-            } else {
+            } else if showsPlaceholder {
                 Image(systemName: symbol)
                     .font(.system(size: max(14, min(width, height) / 4)))
                     .foregroundStyle(.secondary)

@@ -1185,6 +1185,7 @@ pub struct Visuals {
     pub color: Option<String>,
     pub cover_path: Option<String>,
     pub waveform: Option<Vec<u8>>,
+    pub artist_photo: String,
 }
 
 /// `file` 0: the song's best file.
@@ -1225,12 +1226,27 @@ pub fn visuals(c: &Connection, track: i64, file: i64) -> Result<Visuals> {
         )
         .optional()?
         .flatten();
+    let artist: i64 = c
+        .query_row(
+            "SELECT coalesce(parent_id, 0) FROM item WHERE id = ?1",
+            [album],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    let backdrop = art(c, artist, "backdrop")?;
+    let artist_photo = if backdrop.is_empty() {
+        art(c, artist, "poster")?
+    } else {
+        backdrop
+    };
     Ok(Visuals {
         album,
         file,
         color,
         cover_path,
         waveform,
+        artist_photo,
     })
 }
 

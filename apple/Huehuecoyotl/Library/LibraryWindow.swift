@@ -18,6 +18,9 @@ struct LibraryWindow: View {
     @State private var musicSection: MediaLibrary.Collection = .album
     @State private var bookSection: MediaLibrary.Collection = .audiobook
     @State private var catalogDetails: [CatalogDetailPage] = []
+    @StateObject private var listeningPresentation = ListeningRoomPresentation()
+    @Namespace private var listeningArtwork
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum Destination: Hashable {
         case home, movies, shows, music, audiobooks, downloads
@@ -46,7 +49,20 @@ struct LibraryWindow: View {
             .navigationSplitViewColumnWidth(min: 140, ideal: 180)
         } detail: {
             ZStack {
-                if session.source != nil || showsPlayer {
+                if showsPlayer, listeningPresentation.stage == .windowed,
+                   let track = library.nowPlayingMusic, let music = session.music {
+                    listeningRoom(track, playback: music, fullscreen: false)
+                        .toolbar {
+                            ToolbarItemGroup {
+                                Button(action: openFile) { Label("Open File…", systemImage: "folder") }
+                                Button(action: openURL) { Label("Open URL…", systemImage: "link") }
+                                Button {
+                                    library.stopPlayback(session: session)
+                                    utility = nil
+                                } label: { Label("Close Media", systemImage: "eject") }
+                            }
+                        }
+                } else if session.music == nil, session.source != nil || showsPlayer {
                     // Keep the renderer attached while another library destination is visible.
                     PlayerWindow(session: session, library: library, visible: showsPlayer,
                                  openFile: openFile, openURL: openURL,
@@ -66,7 +82,14 @@ struct LibraryWindow: View {
                     VStack(spacing: 0) {
                         libraryPage
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        if let source = session.source { miniPlayer(title: source.title) }
+                        if let track = library.nowPlayingMusic, let music = session.music {
+                            ListeningMiniPlayer(library: library, session: session, playback: music, track: track,
+                                                artworkNamespace: listeningArtwork) {
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.26)) { utility = .player }
+                            }
+                        } else if let source = session.source {
+                            miniPlayer(title: source.title)
+                        }
                     }
                     .toolbar { libraryTools }
                 }
@@ -85,6 +108,22 @@ struct LibraryWindow: View {
                     .overlay(alignment: .bottom) { Divider() }
                 }
             }
+        }
+        .background(ListeningRoomWindowAttachment(presentation: listeningPresentation))
+        .accessibilityHidden(listeningPresentation.stage != .windowed)
+        .overlay {
+            if listeningPresentation.stage != .windowed {
+                fullscreenMusic
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.black)
+                    .ignoresSafeArea()
+                    .transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: listeningPresentation.stage)
+        .toolbar(listeningPresentation.stage == .windowed ? .automatic : .hidden, for: .windowToolbar)
+        .onChange(of: session.music == nil && !library.isPreparingMusicPlayback) { leftMusic in
+            if leftMusic { listeningPresentation.exitFullscreen() }
         }
         .onAppear {
             if session.source != nil { utility = .player }
@@ -174,6 +213,39 @@ struct LibraryWindow: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private var fullscreenMusic: some View {
+        if let track = library.nowPlayingMusic, let music = session.music {
+            if listeningPresentation.stage == .ambient {
+                ListeningAmbient(track: track, visuals: library.listeningVisuals,
+                                 style: listeningPresentation.style, wake: listeningPresentation.wake)
+                    .task(id: library.nowPlayingMusicTicket) { library.loadListeningRoom() }
+            } else {
+                listeningRoom(track, playback: music, fullscreen: true)
+            }
+        } else {
+            ProgressView("Opening Track…").environment(\.colorScheme, .dark)
+        }
+    }
+
+    private func listeningRoom(_ track: MusicTicket.Metadata, playback: CatalogMusicPlayback,
+                               fullscreen: Bool) -> some View {
+        ListeningRoom(library: library, session: session, playback: playback,
+                      presentation: listeningPresentation, track: track, fullscreen: fullscreen,
+                      back: {
+                          if fullscreen { listeningPresentation.exitFullscreen() }
+                          else { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.26)) { utility = nil } }
+                      }, showAlbum: { openListeningDetail($0, kind: .album) },
+                      showArtist: { openListeningDetail($0, kind: .artist) },
+                      artworkNamespace: listeningArtwork)
+    }
+
+    private func openListeningDetail(_ id: Int64, kind: MediaLibrary.DetailKind) {
+        listeningPresentation.exitFullscreen()
+        utility = nil
+        showCatalogDetailPage(id, kind: kind)
     }
 
     @ViewBuilder

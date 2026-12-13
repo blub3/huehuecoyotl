@@ -204,17 +204,35 @@ struct MusicTickets: Decodable {
 
 struct MusicTicket: Decodable {
     struct Metadata: Decodable {
+        let id: Int64
         let title: String
         let artists: String
         let album: String
+        let albumId: Int64
+        let artistId: Int64
         let poster: String
+        let posterFull: String
         let durationMs: Int64
+        let codec: String
+        let sampleRate: Int64
+        let bitDepth: Int64
+
+        var artwork: String { posterFull.isEmpty ? poster : posterFull }
     }
 
     let ticket: UInt64
+    let fileId: Int64?
     let url: String
     let isNetwork: Bool
     let entry: Metadata
+}
+
+struct MusicPresentation: Decodable {
+    let color: String?
+    let peaks: [UInt8]?
+    let artistPhoto: String?
+    let lyrics: String?
+    let bytes: [UInt8]?
 }
 
 struct RecentVideo: Decodable, Identifiable {
@@ -245,6 +263,7 @@ struct LibraryEvent: Decodable {
         case playlistSaved = "playlist_saved"
         case musicQueue = "music_queue"
         case musicTickets = "music_tickets"
+        case musicPresentation = "music_presentation"
         case musicTags = "music_tags"
         case offlineGroupState = "offline_group_state"
         case continueWatching = "continue_watching"
@@ -275,6 +294,7 @@ struct LibraryEvent: Decodable {
     let started: UInt64?
     let musicQueue: MusicQueue?
     let musicTickets: MusicTickets?
+    let presentation: MusicPresentation?
     let tagReply: MusicTagReply?
     let recent: [RecentVideo]?
     let downloads: [LibraryDownload]?
@@ -355,6 +375,8 @@ struct LibraryRequest: Encodable {
         case clearMusic = "clear_music"
         case resumeMusic = "resume_music"
         case stepMusic = "step_music"
+        case trackVisuals = "track_visuals"
+        case musicPlaybackSidecar = "music_playback_sidecar"
         case finishMusic = "finish_music"
         case advanceMusic = "advance_music"
         case musicProgress = "music_progress"
@@ -422,6 +444,8 @@ struct LibraryRequest: Encodable {
     var to: Int?
     var position: Int?
     var afterEnd: Bool?
+    var previous: Bool?
+    var cover: Bool?
     var shuffle: Bool?
     var repeatMode: MusicRepeatMode?
     var tagRequest: MusicTagRequest?

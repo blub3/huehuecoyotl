@@ -9,6 +9,7 @@ use huehuecoyotl_library::{jobs, music};
 use huehuecoyotl_metadata::MetaError;
 use huehuecoyotl_metadata::music::{Decision, MusicProvider, Release, decide};
 use huehuecoyotl_scanner::music::Cover;
+use huehuecoyotl_vfs::VPath;
 use serde_json::json;
 
 use crate::{Core, Event, Inner};
@@ -258,8 +259,67 @@ impl Core {
                     "fileId": v.file,
                     "color": color,
                     "peaks": v.waveform.unwrap_or_default(),
+                    "artistPhoto": v.artist_photo,
                 })
                 .to_string(),
+            })
+        });
+    }
+
+    /// Optional sidecars for a file already selected for playback. Use the same source
+    /// connection and path as the audio, including non-mounted SMB sources.
+    pub fn music_playback_sidecar(&self, request_id: u64, track: i64, file: i64, cover: bool) {
+        self.spawn(request_id, move |inner| async move {
+            let target = inner.lib.read(move |c| music::file_target(c, file)).await?;
+            let data = match target {
+                Some((source_id, kind, path, _, owner)) if owner == track => {
+                    let path = VPath::new(path);
+                    let stem = path
+                        .file_name()
+                        .rsplit_once('.')
+                        .map_or(path.file_name(), |(name, _)| name);
+                    let names = if cover {
+                        vec![
+                            format!("{stem}.back.jpg"),
+                            format!("{stem}.back.png"),
+                            "back.jpg".into(),
+                            "back.jpeg".into(),
+                            "back.png".into(),
+                        ]
+                    } else {
+                        vec![format!("{stem}.lrc")]
+                    };
+                    let parent = path.parent().unwrap_or_else(|| VPath::new("/"));
+                    let maximum = if cover { 2 * 1024 * 1024 } else { 128 * 1024 };
+                    async {
+                        let source = inner.background_source(source_id, &kind).await.ok()?;
+                        let entries = source.list(&parent).await.ok()?;
+                        let entry = names.iter().find_map(|name| {
+                            entries.iter().find(|entry| {
+                                !entry.is_dir
+                                    && entry.name.eq_ignore_ascii_case(name)
+                                    && (1..=maximum).contains(&entry.size)
+                            })
+                        })?;
+                        let bytes = source
+                            .read_at(&entry.path, 0, entry.size as u32)
+                            .await
+                            .ok()?;
+                        (bytes.len() as u64 == entry.size).then_some(bytes)
+                    }
+                    .await
+                }
+                _ => None,
+            };
+            let response = if cover {
+                json!({"bytes": data.map(|bytes| bytes.to_vec())})
+            } else {
+                json!({"lyrics": data.and_then(|bytes| String::from_utf8(bytes.to_vec()).ok())})
+            };
+            Ok(Event::MusicDetail {
+                request_id,
+                kind: "playbackSidecar".into(),
+                json: response.to_string(),
             })
         });
     }

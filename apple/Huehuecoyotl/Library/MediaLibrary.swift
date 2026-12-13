@@ -339,6 +339,18 @@ final class MediaLibrary: ObservableObject {
     @Published private var playbackRequest: PlaybackRequest?
     @Published private var musicRequest: MusicRequest?
     @Published private var musicPlayback: MusicPlayback?
+    @Published private(set) var listeningVisuals: MusicPresentation?
+    @Published private(set) var listeningAlbum: MusicAlbum?
+    @Published private(set) var listeningLyrics: [ListeningLyric]?
+    @Published private(set) var listeningBackCover: Data?
+    @Published private(set) var listeningFavorites: Set<Int64> = []
+    private var listeningRequests: [ListeningRequest: UInt64] = [:]
+    private var loadedListeningExtras: Set<ListeningRequest> = []
+    private var needsListeningVisualRefresh = false
+
+    private enum ListeningRequest {
+        case visuals, album, lyrics, backCover
+    }
     private var waitingForMusicSuccessor: UInt64?
     private var followingEpisodeRequest: UInt64?
     private var autoplayAfterLookup: UUID?
@@ -367,6 +379,7 @@ final class MediaLibrary: ObservableObject {
     var isChangingMusicQueue: Bool { musicRequest != nil }
     var isPreparingMusicPlayback: Bool { isPreparingPlayback || isChangingMusicQueue }
     var nowPlayingMusic: MusicTicket.Metadata? { musicPlayback?.ticket.entry }
+    var nowPlayingMusicTicket: UInt64? { musicPlayback?.ticket.ticket }
     var canPlayNextMusic: Bool {
         !isPreparingMusicPlayback && musicPlayback != nil && musicQueue?.canStepForward == true
     }
@@ -404,6 +417,7 @@ final class MediaLibrary: ObservableObject {
         self.defaults = defaults
         self.dataDirectory = dataDirectory
         audiobookPreferences = AudiobookPreferences(defaults: defaults)
+        listeningFavorites = Set(defaults.array(forKey: "ListeningRoomFavorites") as? [Int64] ?? [])
         let queue = defaults.data(forKey: Self.queueKey)
         playbackQueue = queue.flatMap { try? JSONDecoder().decode([PlaybackQueueEntry].self, from: $0) } ?? []
         autoplayNextEpisode = defaults.object(forKey: Self.autoplayKey) == nil || defaults.bool(forKey: Self.autoplayKey)
@@ -1444,6 +1458,63 @@ final class MediaLibrary: ObservableObject {
         bridge.submit(.init(type: .stepMusic, id: id))
     }
 
+    func playPreviousMusic(session: MacPlaybackSession) {
+        guard let bridge, let musicQueue, let music = session.music,
+              musicPlayback?.mediaID == session.mediaID, !isChangingMusicQueue else { return }
+        if music.status.position >= 3, !music.status.ended {
+            music.seek(to: 0)
+        } else if musicQueue.position > 0,
+                  let id = beginMusicRequest(session: session, opensPlayer: true) {
+            bridge.submit(.init(type: .stepMusic, id: id, previous: true))
+        }
+    }
+
+    func toggleListeningFavorite(_ track: Int64) {
+        if listeningFavorites.remove(track) == nil { listeningFavorites.insert(track) }
+        defaults.set(listeningFavorites.sorted(), forKey: "ListeningRoomFavorites")
+    }
+
+    func loadListeningRoom() { requestListening(.visuals) }
+    func loadListeningLyrics() { requestListening(.lyrics) }
+    func loadListeningReverse() {
+        requestListening(.album)
+        requestListening(.backCover)
+    }
+
+    private func requestListening(_ kind: ListeningRequest, refresh: Bool = false) {
+        guard let bridge, let ticket = musicPlayback?.ticket,
+              listeningRequests[kind] == nil, refresh || !loadedListeningExtras.contains(kind) else { return }
+        let id = nextID()
+        let request: LibraryRequest
+        switch kind {
+        case .visuals:
+            request = .init(type: .trackVisuals, id: id, itemId: ticket.entry.id, fileId: ticket.fileId ?? 0)
+        case .album:
+            guard ticket.entry.albumId > 0 else { return }
+            request = .init(type: .albumDetail, id: id, itemId: ticket.entry.albumId)
+        case .lyrics, .backCover:
+            guard let file = ticket.fileId else { return }
+            request = .init(type: .musicPlaybackSidecar, id: id, itemId: ticket.entry.id,
+                            cover: kind == .backCover, fileId: file)
+        }
+        listeningRequests[kind] = id
+        bridge.submit(request)
+    }
+
+    private func resetListeningRoom(keepAlbum: Bool = false) {
+        listeningRequests.removeAll()
+        loadedListeningExtras.removeAll()
+        needsListeningVisualRefresh = false
+        listeningVisuals = nil
+        listeningLyrics = nil
+        listeningBackCover = nil
+        if keepAlbum, listeningAlbum != nil {
+            loadedListeningExtras.insert(.album)
+        } else {
+            listeningAlbum = nil
+        }
+    }
+
     private func advanceMusicIfReady(session: MacPlaybackSession) {
         guard let bridge, let musicPlayback, musicPlayback.ended, musicPlayback.mediaID == session.mediaID,
               musicQueue?.hasFollowing == true, playbackRequest == nil,
@@ -1593,6 +1664,7 @@ final class MediaLibrary: ObservableObject {
 
     private func leaveMusicPlayback() {
         musicPlayback = nil
+        resetListeningRoom()
         waitingForMusicSuccessor = nil
     }
 
@@ -1611,6 +1683,7 @@ final class MediaLibrary: ObservableObject {
         waitingForMusicSuccessor = nil
         session.openMusic(track: track, next: next, startAt: startAt, library: bridge) { [weak self] mediaID, track in
             guard let self, self.musicPlayback != nil else { return }
+            self.resetListeningRoom(keepAlbum: self.nowPlayingMusic?.albumId == track.entry.albumId)
             self.musicPlayback = MusicPlayback(mediaID: mediaID, ticket: track)
             bridge.submit(.init(type: .advanceMusic, id: nil, ticket: track.ticket))
         }
@@ -1747,6 +1820,12 @@ final class MediaLibrary: ObservableObject {
             refreshOfflineGroups()
             if needsDetailRefresh { refreshDetail() }
         case .albumDetail:
+            if let id = event.requestId, id == listeningRequests[.album] {
+                listeningRequests[.album] = nil
+                loadedListeningExtras.insert(.album)
+                listeningAlbum = event.album
+                return
+            }
             guard event.requestId == detailRequest, let album = event.album else { return }
             detailRequest = nil
             self.album = album
@@ -1972,6 +2051,29 @@ final class MediaLibrary: ObservableObject {
         case .watchStateChanged:
             refreshItems()
             schedulePlaylistRefresh()
+            if let item = event.itemId, let track = nowPlayingMusic,
+               item == track.id || item == track.artistId || item == track.albumId {
+                if listeningRequests[.visuals] != nil { needsListeningVisualRefresh = true }
+                else if loadedListeningExtras.contains(.visuals) { requestListening(.visuals, refresh: true) }
+            }
+        case .musicPresentation:
+            guard let id = event.requestId, let kind = listeningRequests.first(where: { $0.value == id })?.key else { return }
+            listeningRequests[kind] = nil
+            loadedListeningExtras.insert(kind)
+            switch kind {
+            case .visuals:
+                listeningVisuals = event.presentation
+                if needsListeningVisualRefresh {
+                    needsListeningVisualRefresh = false
+                    requestListening(.visuals, refresh: true)
+                }
+            case .lyrics:
+                listeningLyrics = ListeningLyric.parse(event.presentation?.lyrics ?? "")
+            case .backCover:
+                listeningBackCover = event.presentation?.bytes.map { Data($0) }
+            case .album:
+                break
+            }
         case .downloads:
             guard let id = event.requestId else { return }
             if downloadsRequest == id {
@@ -2006,6 +2108,12 @@ final class MediaLibrary: ObservableObject {
             if pendingOfflineGroupRefresh.remove(itemID) != nil { requestOfflineGroup(itemID) }
         case .error:
             guard let id = event.requestId else { return }
+            if let kind = listeningRequests.first(where: { $0.value == id })?.key {
+                listeningRequests[kind] = nil
+                loadedListeningExtras.insert(kind)
+                if kind == .lyrics { listeningLyrics = [] }
+                return
+            }
             if id == musicMatchingRequest {
                 musicMatchingRequest = nil
                 let message = event.message ?? String(localized: "Couldn’t update MusicBrainz matching.")
