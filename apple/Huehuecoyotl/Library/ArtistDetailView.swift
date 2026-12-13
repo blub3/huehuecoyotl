@@ -55,9 +55,7 @@ struct ArtistDetailView: View {
                     }
                 }
             }
-            if !artist.biography.isEmpty {
-                Text(artist.biography).foregroundStyle(.secondary).textSelection(.enabled)
-            }
+            ArtistBiographyView(biography: artist.biography).id(artist.id)
             if !artist.albums.isEmpty {
                 VStack(alignment: .leading, spacing: 16) {
                     GalleryHeading(title: "Discography")
@@ -88,6 +86,44 @@ struct ArtistDetailView: View {
         }
     }
 
+}
+
+struct ArtistBiographyView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var expanded = false
+    let biography: String
+
+    var body: some View {
+        let fullText = biography.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !fullText.isEmpty {
+            let preview = Self.excerpt(from: fullText)
+            VStack(alignment: .leading, spacing: 7) {
+                Text("About the Artist").font(.headline).accessibilityAddTraits(.isHeader)
+                Text(expanded ? fullText : preview)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 620, alignment: .leading)
+                if preview != fullText {
+                    Button(expanded ? "Show Less" : "Read More") {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { expanded.toggle() }
+                    }
+                    .buttonStyle(.link)
+                    .accessibilityValue(expanded ? Text("Expanded") : Text("Collapsed"))
+                    .accessibilityIdentifier("artist-biography-toggle")
+                }
+            }
+        }
+    }
+
+    static func excerpt(from text: String) -> String {
+        let firstParagraph = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
+        let limit = 360
+        guard firstParagraph.count > limit else { return firstParagraph }
+        let prefix = firstParagraph.prefix(limit)
+        let lastSpace = prefix.lastIndex(where: \.isWhitespace)
+        return (lastSpace.map { String(prefix[..<$0]) } ?? String(prefix)) + "…"
+    }
 }
 
 private extension MusicArtist.Release.Kind {
