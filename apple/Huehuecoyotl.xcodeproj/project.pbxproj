@@ -49,6 +49,7 @@
 		A00100000000000000000031 /* ArtistNameSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000031 /* ArtistNameSheet.swift */; };
 		A00100000000000000000032 /* MusicMatchingSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000032 /* MusicMatchingSettings.swift */; };
 		A00100000000000000000033 /* LibraryGallery.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000033 /* LibraryGallery.swift */; };
+		A00100000000000000000034 /* MediaInformationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000034 /* MediaInformationView.swift */; };
 		A00100000000000000000035 /* ListeningRoom.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000035 /* ListeningRoom.swift */; };
 		A00100000000000000000036 /* ListeningRoomPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000036 /* ListeningRoomPresentation.swift */; };
 /* End PBXBuildFile section */
@@ -117,6 +118,7 @@
 		A00200000000000000000031 /* ArtistNameSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtistNameSheet.swift; sourceTree = "<group>"; };
 		A00200000000000000000032 /* MusicMatchingSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicMatchingSettings.swift; sourceTree = "<group>"; };
 		A00200000000000000000033 /* LibraryGallery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryGallery.swift; sourceTree = "<group>"; };
+		A00200000000000000000034 /* MediaInformationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaInformationView.swift; sourceTree = "<group>"; };
 		A00200000000000000000035 /* ListeningRoom.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListeningRoom.swift; sourceTree = "<group>"; };
 		A00200000000000000000036 /* ListeningRoomPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListeningRoomPresentation.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -193,6 +195,7 @@
 				A00200000000000000000031 /* ArtistNameSheet.swift */,
 				A00200000000000000000032 /* MusicMatchingSettings.swift */,
 				A00200000000000000000033 /* LibraryGallery.swift */,
+				A00200000000000000000034 /* MediaInformationView.swift */,
 				A0020000000000000000000F /* AppleCore.h */,
 				A00200000000000000000016 /* LibraryArtwork.swift */,
 				A00200000000000000000017 /* LibraryDetailView.swift */,
@@ -341,6 +344,7 @@
 				A00100000000000000000031 /* ArtistNameSheet.swift in Sources */,
 				A00100000000000000000032 /* MusicMatchingSettings.swift in Sources */,
 				A00100000000000000000033 /* LibraryGallery.swift in Sources */,
+				A00100000000000000000034 /* MediaInformationView.swift in Sources */,
 				A00100000000000000000035 /* ListeningRoom.swift in Sources */,
 				A00100000000000000000036 /* ListeningRoomPresentation.swift in Sources */,
 				A0010000000000000000000C /* MKVView.m in Sources */,

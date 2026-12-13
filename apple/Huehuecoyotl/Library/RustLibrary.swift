@@ -92,6 +92,13 @@ struct VideoDetail: Decodable {
     let parentTitle: String
     let seasons: [LibraryItem]
     let nextUp: LibraryItem?
+
+    func playbackFile(selectedID: Int64?) -> VideoLibraryFile? {
+        files.first { $0.id == selectedID }
+            ?? files.first { $0.id == lastFileId && $0.isAvailable }
+            ?? files.first(where: \.isAvailable)
+            ?? files.first
+    }
 }
 
 struct VideoLibraryFile: Decodable, Identifiable {
@@ -108,6 +115,7 @@ struct VideoLibraryFile: Decodable, Identifiable {
     let positionMs: UInt64
     let online: Bool
     let saved: Bool
+    let probe: MediaProbe?
 
     var id: Int64 { export.id }
     var isAvailable: Bool { online || saved }

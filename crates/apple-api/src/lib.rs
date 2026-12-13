@@ -787,6 +787,7 @@ struct VideoFile {
     position_ms: u64,
     online: bool,
     saved: bool,
+    probe: Option<serde_json::Value>,
 }
 
 impl From<&huehuecoyotl_core::FileInfo> for VideoFile {
@@ -808,6 +809,7 @@ impl From<&huehuecoyotl_core::FileInfo> for VideoFile {
             position_ms: file.position_ms,
             online: file.online,
             saved: file.saved,
+            probe: probe.is_object().then_some(probe),
         }
     }
 }
@@ -2256,16 +2258,36 @@ mod tests {
         assert!(rows.iter().all(|row| row["kind"] == "export"));
         assert_eq!(exported["used_bytes"], 0);
 
+        let probe = json!({
+            "container": "Matroska",
+            "duration_ms": 5_700_000,
+            "video": [{"codec": "hevc", "width": 3840, "height": 2160, "hdr": "HDR10"}],
+            "audio": [{"codec": "aac", "commentary": true}],
+            "subtitles": [{"format": "SRT", "forced": true, "sdh": true}]
+        });
         let metadata = VideoDetail::from(Detail {
             meta_json: json!({"genres": ["Drama"], "cast": ["An Example"]}).to_string(),
             poster_full: "/catalog/poster.jpg".into(),
             runtime_min: Some(95),
+            files: vec![
+                huehuecoyotl_core::FileInfo {
+                    probe_json: probe.to_string(),
+                    ..Default::default()
+                },
+                huehuecoyotl_core::FileInfo {
+                    probe_json: "{invalid".into(),
+                    ..Default::default()
+                },
+            ],
             ..Default::default()
         });
         assert_eq!(metadata.genres, ["Drama"]);
         assert_eq!(metadata.cast, ["An Example"]);
         assert_eq!(metadata.poster, "/catalog/poster.jpg");
         assert_eq!(metadata.runtime_min, Some(95));
+        assert_eq!(metadata.files[0].probe.as_ref(), Some(&probe));
+        assert_eq!(metadata.files[0].width, Some(3840));
+        assert!(metadata.files[1].probe.is_none());
 
         library.send(json!({
             "type": "play", "id": 4, "item_id": movie_id

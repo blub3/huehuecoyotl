@@ -128,6 +128,8 @@ final class MediaLibrary: ObservableObject {
     @Published private(set) var homeItems: [Collection: [LibraryItem]] = [:]
     @Published private(set) var homeListening: LibraryItem?
     @Published private(set) var detail: VideoDetail?
+    @Published private(set) var inspectedEpisode: VideoDetail?
+    @Published private(set) var inspectedEpisodeError: String?
     @Published private(set) var album: MusicAlbum?
     @Published private(set) var isSwitchingAlbumFormat = false
     @Published private(set) var artist: MusicArtist?
@@ -366,6 +368,9 @@ final class MediaLibrary: ObservableObject {
     private var seasonID: Int64?
     private var episodeRequest: UInt64?
     private var needsEpisodeRefresh = false
+    private var inspectedEpisodeID: Int64?
+    private var inspectedEpisodeRequest: UInt64?
+    private var needsInspectedEpisodeRefresh = false
     private var metadataRequest: UInt64?
     private var sourceChange: SourceChange?
     private var networkTarget: NetworkTarget?
@@ -876,6 +881,7 @@ final class MediaLibrary: ObservableObject {
         book = nil
         bookGroup = nil
         detailError = nil
+        inspectEpisode(nil)
         selectSeason(nil)
         refreshOfflineGroups()
         refreshDetail()
@@ -895,6 +901,7 @@ final class MediaLibrary: ObservableObject {
         guard seasonID != id else { return }
         if let id, detail?.seasons.contains(where: { $0.id == id }) != true { return }
         seasonID = id
+        inspectEpisode(nil)
         episodes = []
         episodeTotal = 0
         episodeOffset = 0
@@ -914,6 +921,35 @@ final class MediaLibrary: ObservableObject {
         isLoadingEpisodes = true
         bridge.submit(LibraryRequest(type: .episodes, id: id, seasonId: seasonID,
                                      offset: offset, limit: episodePageSize))
+    }
+
+    func inspectEpisode(_ itemID: Int64?) {
+        if let itemID, detail?.item.kind != .show || !episodes.contains(where: { $0.id == itemID }) {
+            return
+        }
+        guard inspectedEpisodeID != itemID else { return }
+        inspectedEpisodeID = itemID
+        inspectedEpisodeRequest = nil
+        inspectedEpisode = nil
+        inspectedEpisodeError = nil
+        needsInspectedEpisodeRefresh = false
+        refreshInspectedEpisode()
+    }
+
+    func stopInspectingEpisode(_ itemID: Int64?) {
+        if inspectedEpisodeID == itemID { inspectEpisode(nil) }
+    }
+
+    private func refreshInspectedEpisode() {
+        guard let bridge, let itemID = inspectedEpisodeID else { return }
+        guard inspectedEpisodeRequest == nil else {
+            needsInspectedEpisodeRefresh = true
+            return
+        }
+        let id = nextID()
+        inspectedEpisodeRequest = id
+        needsInspectedEpisodeRefresh = false
+        bridge.submit(LibraryRequest(type: .detail, id: id, itemId: itemID))
     }
 
     func updateMetadataKey(_ key: String?) {
@@ -1839,7 +1875,15 @@ final class MediaLibrary: ObservableObject {
                 requestPage(at: offset)
             }
         case .detail:
-            guard let id = event.requestId, id == detailRequest, let detail = event.detail else { return }
+            guard let id = event.requestId, let detail = event.detail else { return }
+            if id == inspectedEpisodeRequest {
+                inspectedEpisodeRequest = nil
+                inspectedEpisode = detail
+                inspectedEpisodeError = nil
+                if needsInspectedEpisodeRefresh { refreshInspectedEpisode() }
+                return
+            }
+            guard id == detailRequest else { return }
             detailRequest = nil
             self.detail = detail
             refreshOfflineGroups()
@@ -2214,6 +2258,13 @@ final class MediaLibrary: ObservableObject {
                 return
             } else if bookPlayRequest == id {
                 bookPlayRequest = nil
+            } else if inspectedEpisodeRequest == id {
+                inspectedEpisodeRequest = nil
+                if inspectedEpisode == nil {
+                    inspectedEpisodeError = String(localized: "Couldn’t load the episode’s media information.")
+                }
+                if needsInspectedEpisodeRefresh { refreshInspectedEpisode() }
+                return
             } else if detailRequest == id {
                 detailRequest = nil
                 detailError = event.message
@@ -2389,6 +2440,7 @@ final class MediaLibrary: ObservableObject {
         refreshPage()
         refreshRecent()
         refreshDetail()
+        refreshInspectedEpisode()
         if isSearching {
             needsSearchRefresh = true
         } else if !searchResults.isEmpty {

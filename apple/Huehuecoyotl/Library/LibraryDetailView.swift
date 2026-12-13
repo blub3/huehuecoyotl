@@ -17,8 +17,20 @@ struct LibraryDetailView: View {
             if let detail = library.detail, detail.item.id == itemID {
                 GalleryPage {
                     header(detail)
-                    if !detail.files.isEmpty { playbackFile(detail) }
-                    if !detail.seasons.isEmpty { seasonBrowser(detail) }
+                    if let file = selectedFile(in: detail) {
+                        playbackFile(detail)
+                        MediaInformationDisclosure {
+                            MediaInformationView(file: file).id(file.id)
+                        }
+                        .id(itemID)
+                    }
+                    if !detail.seasons.isEmpty {
+                        seasonBrowser(detail)
+                        MediaInformationDisclosure {
+                            ShowMediaInformation(library: library).id(bestSeason(in: detail)?.id)
+                        }
+                        .id(itemID)
+                    }
                     if detail.item.kind == .episode {
                         let siblings = relatedEpisodes.filter { $0.id != detail.item.id }
                         if !siblings.isEmpty {
@@ -117,10 +129,7 @@ struct LibraryDetailView: View {
     }
 
     private func selectedFile(in detail: VideoDetail) -> VideoLibraryFile? {
-        detail.files.first { $0.id == selectedFileID }
-            ?? detail.files.first { $0.id == detail.lastFileId && $0.isAvailable }
-            ?? detail.files.first(where: \.isAvailable)
-            ?? detail.files.first
+        detail.playbackFile(selectedID: selectedFileID)
     }
 
     @ViewBuilder
@@ -381,7 +390,7 @@ private struct GallerySeasonButton: View {
     }
 }
 
-private extension VideoLibraryFile {
+extension VideoLibraryFile {
     var galleryChoice: GalleryFormatChoice {
         let suffix = (export.name as NSString).pathExtension.uppercased()
         let container = suffix.isEmpty ? format : suffix
