@@ -171,6 +171,11 @@ final class MediaLibrary: ObservableObject {
     @Published private var musicMatchingReadError: String?
     @Published private var musicRematchError: String?
     private var musicMatchingRequest: UInt64?
+    @Published private(set) var musicReviewAlbums: [MusicReviewAlbum]?
+    @Published private(set) var musicReviewError: String?
+    private var musicReviewRequest: UInt64?
+    private var isReviewingMusicMatches = false
+    private var needsMusicReviewRefresh = false
 
     var musicMatchingError: String? { musicRematchError ?? musicMatchingReadError }
     var canStartMusicRematch: Bool {
@@ -1024,6 +1029,15 @@ final class MediaLibrary: ObservableObject {
         musicMatching = MusicMatchFlow(itemID: itemID, kind: kind, title: title, artist: artist, mode: mode)
     }
 
+    func beginMusicReviewMatching(_ album: MusicReviewAlbum) {
+        guard isReviewingMusicMatches, audioMetadataOnline == true, musicMatching == nil, matching == nil,
+              let current = musicReviewAlbums?.first(where: { $0.id == album.id && $0.revision == album.revision })
+        else { return }
+        musicMatching = MusicMatchFlow(itemID: current.id, kind: .album, title: current.search.current.title,
+                                      artist: current.artist, mode: .manual, reviewRevision: current.revision,
+                                      search: current.search)
+    }
+
     func closeMusicMatching() {
         guard musicMatching?.isUpdating != true else { return }
         musicMatching = nil
@@ -1078,7 +1092,8 @@ final class MediaLibrary: ObservableObject {
         guard let flow = musicMatching, let candidate = flow.candidate, flow.canChoose,
               audioMetadataOnline == true else { return }
         submitMusicMatch(.init(type: .matchChoose, id: nextID(), itemId: flow.itemID,
-                              choice: LibraryMatchChoice(id: candidate.id, kind: flow.kind.entity)))
+                              choice: LibraryMatchChoice(id: candidate.id, kind: flow.kind.entity,
+                                                         reviewRevision: flow.reviewRevision)))
     }
 
     func editArtistName(_ artist: MusicArtist) {
@@ -1929,6 +1944,14 @@ final class MediaLibrary: ObservableObject {
             isChangingMusicRematch = false
             musicMatchingReadError = nil
             if status != musicMatchingStatus { musicMatchingStatus = status }
+        case .musicReview:
+            guard let id = event.requestId, id == musicReviewRequest else { return }
+            musicReviewRequest = nil
+            if isReviewingMusicMatches {
+                musicReviewAlbums = event.reviewAlbums
+                musicReviewError = nil
+                if needsMusicReviewRefresh { refreshMusicReview() }
+            }
         case .bookDetail:
             guard let book = event.book else { return }
             if event.requestId == bookMatchRequest {
@@ -2119,6 +2142,7 @@ final class MediaLibrary: ObservableObject {
             refreshItems()
             refreshOfflineGroups()
             schedulePlaylistRefresh()
+            refreshMusicReview()
         case .watchStateChanged:
             refreshItems()
             schedulePlaylistRefresh()
@@ -2183,6 +2207,14 @@ final class MediaLibrary: ObservableObject {
                 listeningRequests[kind] = nil
                 loadedListeningExtras.insert(kind)
                 if kind == .lyrics { listeningLyrics = [] }
+                return
+            }
+            if id == musicReviewRequest {
+                musicReviewRequest = nil
+                if isReviewingMusicMatches {
+                    musicReviewError = event.message ?? String(localized: "Couldn’t load the MusicBrainz review list.")
+                    if needsMusicReviewRefresh { refreshMusicReview() }
+                }
                 return
             }
             if id == musicMatchingRequest {
@@ -2370,6 +2402,11 @@ final class MediaLibrary: ObservableObject {
             case .albumPreview(let preview): musicFlow.preview = preview
             case .choose(let outcome):
                 musicFlow.completedID = outcome.newItemId
+                if musicFlow.reviewRevision != nil {
+                    musicReviewAlbums?.removeAll(where: { $0.id == musicFlow.itemID })
+                    refreshMusicReview()
+                    refreshMusicMatching()
+                }
                 refreshItems()
             case .again(let outcome):
                 if let result = outcome.result {
@@ -2584,6 +2621,28 @@ extension MediaLibrary {
     func refreshMusicMatching() {
         guard musicMatchingRequest == nil else { return }
         submitMusicMatching(.musicMatchingStatus)
+    }
+
+    func openMusicReview() {
+        isReviewingMusicMatches = true
+        refreshMusicReview()
+    }
+
+    func closeMusicReview() {
+        isReviewingMusicMatches = false
+        needsMusicReviewRefresh = false
+        musicReviewAlbums = nil
+        musicReviewError = nil
+        if musicMatching?.reviewRevision != nil { musicMatching = nil }
+    }
+
+    func refreshMusicReview() {
+        guard isReviewingMusicMatches, let bridge else { return }
+        needsMusicReviewRefresh = musicReviewRequest != nil
+        guard !needsMusicReviewRefresh else { return }
+        let id = nextID()
+        musicReviewRequest = id
+        bridge.submit(.init(type: .musicReview, id: id))
     }
 
     func startMusicRematch(all: Bool = false, includeLocked: Bool = false) {

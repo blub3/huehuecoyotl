@@ -644,13 +644,74 @@ pub struct Candidate {
     pub tracks: Option<u32>,
 }
 
+pub struct ReviewRelease {
+    pub id: String,
+    pub title: String,
+    pub year: Option<i64>,
+    pub about: String,
+}
+
+pub struct ReviewAlbum {
+    pub album: AlbumTarget,
+    pub revision: i64,
+    pub releases: Vec<ReviewRelease>,
+}
+
+/// Albums waiting for a choice, with the suggestions saved by the matcher.
+pub fn review_queue(c: &Connection) -> Result<Vec<ReviewAlbum>> {
+    let mut albums = c.prepare(
+        "SELECT id, coalesce(meta_fetched_at, 0) FROM item
+         WHERE kind = 'album' AND virtual = 0 AND match_state = 'needs_review' AND locked = 0
+         ORDER BY sort_title COLLATE NOCASE, id",
+    )?;
+    let mut releases = c.prepare(
+        "SELECT CAST(provider_id AS TEXT), coalesce(title, ''), year, coalesce(overview, '')
+         FROM match_candidate WHERE item_id = ?1 ORDER BY score DESC, provider_id",
+    )?;
+    let mut queue = Vec::new();
+    for row in albums.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+        let (id, revision) = row?;
+        if let Some(album) = album_target(c, id)? {
+            let releases = releases
+                .query_map([id], |r| {
+                    Ok(ReviewRelease {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        year: r.get(2)?,
+                        about: r.get(3)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            queue.push(ReviewAlbum {
+                album,
+                revision,
+                releases,
+            });
+        }
+    }
+    Ok(queue)
+}
+
+pub fn review_is_current(c: &Connection, album: i64, revision: i64) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM item WHERE id = ?1 AND kind = 'album' AND virtual = 0
+           AND match_state = 'needs_review' AND locked = 0 AND coalesce(meta_fetched_at, 0) = ?2)",
+        params![album, revision],
+        |r| r.get(0),
+    )?)
+}
+
 /// Not certain: the album waits for the user's choice, with these candidates. Its tags stay.
 pub fn set_review(c: &mut Connection, album: i64, cands: &[Candidate]) -> Result<()> {
     let tx = c.transaction()?;
-    tx.execute(
-        "UPDATE item SET match_state = 'needs_review', meta_fetched_at = ?2 WHERE id = ?1",
+    let updated = tx.execute(
+        "UPDATE item SET match_state = 'needs_review', meta_fetched_at = max(?2, coalesce(meta_fetched_at, 0) + 1)
+         WHERE id = ?1 AND locked = 0",
         params![album, now_ms()],
     )?;
+    if updated == 0 {
+        return Ok(());
+    }
     tx.execute("DELETE FROM match_candidate WHERE item_id = ?1", [album])?;
     for k in cands {
         let about = match k.tracks {
@@ -669,7 +730,7 @@ pub fn set_review(c: &mut Connection, album: i64, cands: &[Candidate]) -> Result
 /// Nothing found: tried again after a week.
 pub fn set_unmatched(c: &Connection, album: i64) -> Result<()> {
     c.execute(
-        "UPDATE item SET match_state = 'unmatched', meta_fetched_at = ?2 WHERE id = ?1",
+        "UPDATE item SET match_state = 'unmatched', meta_fetched_at = ?2 WHERE id = ?1 AND locked = 0",
         params![album, now_ms()],
     )?;
     Ok(())

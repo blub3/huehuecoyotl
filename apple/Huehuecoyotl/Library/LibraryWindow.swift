@@ -172,10 +172,10 @@ struct LibraryWindow: View {
             }
         }
         .sheet(isPresented: Binding(
-            get: { library.musicMatching != nil },
+            get: { library.musicMatching != nil && library.musicMatching?.reviewRevision == nil },
             set: { if !$0 { finishMusicMatching() } }
         )) {
-            if let flow = library.musicMatching {
+            if let flow = library.musicMatching, flow.reviewRevision == nil {
                 MusicMatchSheet(library: library, flow: flow, close: { finishMusicMatching() },
                                 openMetadataSettings: {
                                     finishMusicMatching()
@@ -562,7 +562,7 @@ struct LibraryWindow: View {
     }
 
     private func finishMusicMatching() {
-        guard let flow = library.musicMatching, !flow.isUpdating else { return }
+        guard let flow = library.musicMatching, flow.reviewRevision == nil, !flow.isUpdating else { return }
         library.closeMusicMatching()
         guard let itemID = flow.completedID, flow.kind != .track else { return }
         let kind: MediaLibrary.DetailKind = flow.kind == .artist ? .artist : .album

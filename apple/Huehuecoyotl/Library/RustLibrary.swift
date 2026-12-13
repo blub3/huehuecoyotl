@@ -315,6 +315,7 @@ struct LibraryEvent: Decodable {
         case continueSeries = "continue_series"
         case audioMetadata = "audio_metadata"
         case musicMatchingStatus = "music_matching_status"
+        case musicReview = "music_review"
         case bookGroup = "book_group"
         case bookTicket = "book_ticket"
         case bookCandidates = "book_candidates"
@@ -345,6 +346,7 @@ struct LibraryEvent: Decodable {
     let mergeReply: ArtistMergeReply?
     let online: Bool?
     let musicMatching: MusicMatchingStatus?
+    let reviewAlbums: [MusicReviewAlbum]?
     let book: AudiobookDetail?
     let bookGroup: AudiobookGroup?
     let bookTicket: AudiobookTicket?
@@ -417,6 +419,7 @@ struct LibraryRequest: Encodable {
         case prepareAudioMetadata = "prepare_audio_metadata"
         case setAudioMetadata = "set_audio_metadata"
         case musicMatchingStatus = "music_matching_status"
+        case musicReview = "music_review"
         case startMusicRematch = "start_music_rematch"
         case stopMusicRematch = "stop_music_rematch"
         case bookPlay = "book_play"

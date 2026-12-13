@@ -33,6 +33,7 @@ struct MusicMatchCandidate: Decodable, Identifiable {
     let country: String?
     let label: String?
     let formats: [String]?
+    let savedDetails: String?
     let type: String?
     let tracks: Int?
     let localTracks: Int?
@@ -124,6 +125,7 @@ struct MusicMatchFlow {
     let title: String
     let artist: String
     var mode: Mode
+    var reviewRevision: Int64?
     var pending: LibraryMatchPending?
     var search: MusicMatchSearch?
     var candidate: MusicMatchCandidate?
@@ -179,6 +181,11 @@ struct MusicMatchSheet: View {
 
     private var flow: MusicMatchFlow? { library.musicMatching }
     private var isAutomatic: Bool { flow?.mode == .automatic }
+    private var isReview: Bool { flow?.reviewRevision != nil }
+    private var sheetTitle: LocalizedStringKey {
+        if isReview { return "Review MusicBrainz Match" }
+        return isAutomatic ? "Match Again Automatically" : "Fix MusicBrainz Match"
+    }
     private var searchPlaceholder: LocalizedStringKey {
         switch kind {
         case .album: return "Album title or MusicBrainz link"
@@ -202,7 +209,7 @@ struct MusicMatchSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(isAutomatic ? "Match Again Automatically" : "Fix MusicBrainz Match").font(.title2.bold())
+            Text(sheetTitle).font(.title2.bold())
                 .accessibilityAddTraits(.isHeader)
             if library.audioMetadataOnline == true || flow?.isUpdating == true {
                 if isAutomatic {
@@ -372,6 +379,9 @@ struct MusicMatchSheet: View {
                     }
                 }
                 if let artist = candidate.artist, !artist.isEmpty { Text(artist).foregroundStyle(.secondary) }
+                if let savedDetails = candidate.savedDetails, !savedDetails.isEmpty {
+                    Text(savedDetails).font(.callout).foregroundStyle(.secondary)
+                }
                 let details = candidate.metadata(for: kind)
                 if !details.isEmpty || candidate.lengthMs != nil {
                     HStack {
@@ -520,6 +530,7 @@ struct MusicMatchSheet: View {
     }
 
     private var closeTitle: LocalizedStringKey {
+        if isReview { return "Back to Review List" }
         if isAutomatic && flow?.pending == nil {
             return flow?.rematchResult == .locked ? "Keep My Choice" : "Done"
         }

@@ -106,6 +106,11 @@ to retry unmatched and uncertain items or all albums and artists. **Keep Manual
 Matches** is selected by default. The section shows progress, results, and a
 **Stop Rematching** button while a run is active.
 
+Choose **Review Matches…** in the same section to see albums with uncertain
+MusicBrainz matches. Open an album to compare its saved suggestions with the
+library’s track list, or search for a different release. Saving a choice locks
+that match and clears the album from the review list.
+
 The macOS Gallery shows artwork and playback actions on dedicated title pages.
 Choose a season under **Episodes** and open an episode for its details.
 On an album page, the audio format control beside **Tracks** selects the files

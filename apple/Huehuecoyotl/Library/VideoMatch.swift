@@ -73,6 +73,7 @@ struct LibraryMatchChoice: Encodable {
     let id: String
     let kind: String
     var files: [File] = []
+    var reviewRevision: Int64?
 }
 
 struct LibraryMatchOutcome: Decodable {

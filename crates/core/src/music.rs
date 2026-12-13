@@ -168,16 +168,22 @@ pub(crate) async fn match_album(inner: &Arc<Inner>, mut album: i64) -> Result<()
             let f = facts(&r);
             // Issue #147: other copies of this release join this album (the oldest remains);
             // other editions of its group stay albums of their own.
-            let (kept, followed) = inner
+            let matched = inner
                 .lib
                 .write(move |c| {
+                    if huehuecoyotl_library::matching::locked(c, album)? {
+                        return Ok(None);
+                    }
                     let followed = music::apply_release(c, album, &f)?;
                     let kept = huehuecoyotl_library::versions::merge_same_release(c, album)?;
                     crate::music_matching::move_via(c, album, kept)?;
-                    Ok((kept, followed))
+                    Ok(Some((kept, followed)))
                 })
                 .await
                 .map_err(db)?;
+            let Some((kept, followed)) = matched else {
+                return Ok(());
+            };
             album = kept;
             release = Some(r);
             // Issue #12: the album's artists now have their MusicBrainz ids. Issue #106: artists

@@ -309,6 +309,21 @@ impl EventReceiver {
                 kind,
                 json,
             } => {
+                if kind == "musicReview" {
+                    return self.send(
+                        match serde_json::from_str::<Vec<serde_json::Value>>(&json) {
+                            Ok(review_albums) => Message::MusicReview {
+                                request_id,
+                                review_albums,
+                            },
+                            Err(_) => Message::Error {
+                                request_id,
+                                message: "The library returned an invalid MusicBrainz review list."
+                                    .into(),
+                            },
+                        },
+                    );
+                }
                 if kind == "matching" {
                     let row = serde_json::from_str::<serde_json::Value>(&json)
                         .ok()
@@ -479,6 +494,10 @@ enum Message {
     MusicMatchingStatus {
         request_id: u64,
         music_matching: serde_json::Value,
+    },
+    MusicReview {
+        request_id: u64,
+        review_albums: Vec<serde_json::Value>,
     },
     BookDetail {
         request_id: u64,
@@ -920,6 +939,8 @@ enum MatchKind {
 struct MatchChoice {
     id: String,
     kind: MatchKind,
+    #[serde(rename = "reviewRevision")]
+    review_revision: Option<i64>,
     #[serde(default)]
     files: Vec<MatchFile>,
 }
@@ -1012,6 +1033,9 @@ enum Request {
         online: bool,
     },
     MusicMatchingStatus {
+        id: u64,
+    },
+    MusicReview {
         id: u64,
     },
     StartMusicRematch {
@@ -1581,6 +1605,7 @@ impl Request {
             Self::PrepareAudioMetadata { id } => core.prepare_online_choice(id),
             Self::SetAudioMetadata { id, online } => core.set_music_online(id, online),
             Self::MusicMatchingStatus { id } => core.matching_status(id),
+            Self::MusicReview { id } => core.music_review(id),
             Self::StartMusicRematch {
                 id,
                 all,

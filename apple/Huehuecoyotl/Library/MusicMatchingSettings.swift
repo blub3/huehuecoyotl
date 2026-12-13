@@ -30,9 +30,18 @@ struct MusicRematchRun: Decodable, Equatable {
     var isActive: Bool { state == .waiting || state == .running }
 }
 
+struct MusicReviewAlbum: Decodable, Identifiable {
+    let id: Int64
+    let artist: String
+    let trackCount: Int
+    let revision: Int64
+    let search: MusicMatchSearch
+}
+
 struct MusicMatchingSettings: View {
     @ObservedObject var library: MediaLibrary
     @State private var showsOptions = false
+    @State private var showsReview = false
 
     var body: some View {
         Section("MusicBrainz Matching") {
@@ -59,6 +68,17 @@ struct MusicMatchingSettings: View {
             } else if library.musicMatchingError == nil {
                 ProgressView("Checking the music library…")
             }
+            Button {
+                showsReview = true
+            } label: {
+                if let count = library.musicMatchingStatus?.review, count > 0 {
+                    Text("Review Matches (\(count))…")
+                } else {
+                    Text("Review Matches…")
+                }
+            }
+            .disabled(library.musicMatching != nil || library.matching != nil)
+            .accessibilityIdentifier("reviewMusicMatches")
             if library.isChangingMusicRematch {
                 ProgressView().controlSize(.small).accessibilityLabel("Updating the rematch")
             }
@@ -68,6 +88,9 @@ struct MusicMatchingSettings: View {
         }
         .sheet(isPresented: $showsOptions) {
             MusicRematchOptions(library: library)
+        }
+        .sheet(isPresented: $showsReview) {
+            MusicReviewSheet(library: library)
         }
         .task(id: library.musicMatchingStatus?.isBusy == true || library.isChangingMusicRematch) {
             while !Task.isCancelled {
@@ -99,6 +122,83 @@ struct MusicMatchingSettings: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+struct MusicReviewSheet: View {
+    @ObservedObject var library: MediaLibrary
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let flow = library.musicMatching, flow.reviewRevision != nil {
+                MusicMatchSheet(library: library, flow: flow, close: { library.closeMusicMatching() },
+                                openMetadataSettings: { dismiss() })
+                    .id(flow.itemID)
+            } else {
+                queue
+            }
+        }
+        .interactiveDismissDisabled(library.musicMatching?.isUpdating == true)
+        .onAppear { library.openMusicReview() }
+        .onDisappear { library.closeMusicReview() }
+    }
+
+    private var queue: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Review MusicBrainz Matches").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            if library.audioMetadataOnline == false, library.musicReviewAlbums?.isEmpty == false {
+                Label("Turn on Look Up Metadata Online in Settings to preview and save a match.",
+                      systemImage: "info.circle")
+                    .foregroundStyle(.secondary)
+            }
+            if let error = library.musicReviewError {
+                Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
+                Button("Retry") { library.refreshMusicReview() }
+            }
+            if let albums = library.musicReviewAlbums {
+                if albums.isEmpty {
+                    Text("No uncertain MusicBrainz album matches to review.").foregroundStyle(.secondary)
+                    Spacer()
+                } else {
+                    List(albums) { album in albumRow(album) }
+                        .listStyle(.plain)
+                }
+            } else {
+                if library.musicReviewError == nil { ProgressView("Loading matches to review…") }
+                Spacer()
+            }
+            Divider()
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(22)
+        .frame(minWidth: 615, idealWidth: 690, minHeight: 450, idealHeight: 550)
+    }
+
+    private func albumRow(_ album: MusicReviewAlbum) -> some View {
+        Button {
+            library.beginMusicReviewMatching(album)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "opticaldisc").font(.title2).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(album.search.current.title).font(.headline)
+                    if !album.artist.isEmpty { Text(album.artist).foregroundStyle(.secondary) }
+                    Text("\(album.trackCount) tracks · \(album.search.candidates.count) suggestions")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
+            }
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(library.audioMetadataOnline != true || library.matching != nil || library.musicMatching != nil)
     }
 }
 

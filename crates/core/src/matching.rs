@@ -258,7 +258,9 @@ async fn rematch_album(
             if was_matched && same {
                 return Ok((Outcome::Unchanged, album));
             }
-            let Some(new) = apply_release(inner, album, &id, false, force).await? else {
+            let Some(new) =
+                apply_release(inner, album, &id, AlbumMatch::Automatic { force }).await?
+            else {
                 return Ok((Outcome::Unchanged, album));
             };
             Ok((
@@ -328,14 +330,17 @@ async fn rematch_album(
     }
 }
 
-/// Apply a release and return the surviving album, or `None` if the album was locked while an
-/// automatic lookup was in flight. `lock` is a manual choice, `force` allows replacing a lock.
-pub(crate) async fn apply_release(
+enum AlbumMatch {
+    Automatic { force: bool },
+    Manual { review_revision: Option<i64> },
+}
+
+/// Apply a release and return the surviving album, or `None` if the lookup's precondition changed.
+async fn apply_release(
     inner: &Arc<Inner>,
     album: i64,
     release: &str,
-    lock: bool,
-    force: bool,
+    choice: AlbumMatch,
 ) -> Result<Option<i64>, MetaError> {
     let p = inner.music();
     let r = p.release(release).await?;
@@ -348,11 +353,20 @@ pub(crate) async fn apply_release(
     let updated = inner
         .lib
         .write(move |c| {
-            if !lock && !force && m::locked(c, album)? {
+            let allowed = match choice {
+                AlbumMatch::Automatic { force } => force || !m::locked(c, album)?,
+                AlbumMatch::Manual {
+                    review_revision: Some(revision),
+                } => music::review_is_current(c, album, revision)?,
+                AlbumMatch::Manual {
+                    review_revision: None,
+                } => true,
+            };
+            if !allowed {
                 return Ok(None);
             }
             let followed = music::replace_release(c, album, &f)?;
-            m::set_locked(c, album, lock)?;
+            m::set_locked(c, album, matches!(choice, AlbumMatch::Manual { .. }))?;
             c.execute("DELETE FROM match_candidate WHERE item_id = ?1", [album])?;
             let new = versions::merge_same_release(c, album)?;
             crate::music_matching::move_via(c, album, new)?;
@@ -945,8 +959,22 @@ pub(crate) async fn search(inner: &Arc<Inner>, item: i64, q: &Value) -> crate::C
 /// The user chose a match: `choice` is a candidate (`provider`, `id`, `kind`). The match is
 /// locked. Returns the item that carries it.
 pub(crate) async fn choose(inner: &Arc<Inner>, item: i64, choice: &Value) -> crate::CResult<i64> {
+    let review_revision = choice["reviewRevision"].as_i64();
+    let stale_review =
+        || unsupported("This album’s review changed. Return to the review list and try again.");
+    if let Some(revision) = review_revision
+        && !inner
+            .lib
+            .read(move |c| music::review_is_current(c, item, revision))
+            .await?
+    {
+        return Err(stale_review());
+    }
     let current = current_of(inner, item).await?;
     let kind = current["kind"].as_str().unwrap_or_default().to_string();
+    if review_revision.is_some() && kind != "album" {
+        return Err(stale_review());
+    }
     let id = choice["id"]
         .as_str()
         .map(str::to_string)
@@ -981,10 +1009,10 @@ pub(crate) async fn choose(inner: &Arc<Inner>, item: i64, choice: &Value) -> cra
             if !inner.lib.read(music::online).await? {
                 return Err(offline_error());
             }
-            let new = apply_release(inner, item, &id, true, false)
+            let new = apply_release(inner, item, &id, AlbumMatch::Manual { review_revision })
                 .await
                 .map_err(crate::books::meta_err)?
-                .unwrap_or(item);
+                .ok_or_else(stale_review)?;
             inner.mark_changed();
             Ok(new)
         }
@@ -1044,6 +1072,44 @@ fn result_event(request_id: u64, kind: &str, v: Value) -> Event {
 }
 
 impl Core {
+    /// Saved MusicBrainz suggestions, available even while online lookups are disabled.
+    pub fn music_review(&self, request_id: u64) {
+        self.spawn(request_id, move |inner| async move {
+            let queue = inner.lib.read(music::review_queue).await?;
+            let rows =
+                queue
+                    .into_iter()
+                    .map(|entry| {
+                        let album = entry.album;
+                        let candidates = entry.releases.into_iter().map(|release| json!({
+                    "id": release.id,
+                    "title": release.title,
+                    "year": release.year,
+                    "savedDetails": release.about,
+                    "image": format!("{CAA_THUMB}/{}/front-250", release.id),
+                    "current": album.release_id.as_deref() == Some(release.id.as_str()),
+                })).collect::<Vec<_>>();
+                        json!({
+                            "id": album.id,
+                            "artist": album.artist,
+                            "trackCount": album.tracks,
+                            "revision": entry.revision,
+                            "search": {
+                                "current": {
+                                    "title": album.title,
+                                    "state": album.match_state,
+                                    "locked": album.locked,
+                                    "releaseId": album.release_id,
+                                },
+                                "candidates": candidates,
+                            },
+                        })
+                    })
+                    .collect::<Vec<_>>();
+            Ok(result_event(request_id, "musicReview", json!(rows)))
+        });
+    }
+
     /// Issue #92: match one item again. A match the user chose is kept unless `unlock`; then the
     /// answer says "locked". Answers with a `MusicDetail` of kind "matchAgain": `itemId`,
     /// `newItemId`, `result` (unchanged, newly, changed, review, notFound, locked), `title`.
