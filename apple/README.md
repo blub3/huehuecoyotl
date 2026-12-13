@@ -91,6 +91,13 @@ For local folders, including shares mounted in Finder, select the original
 source folder to authorize writes for the edit. **Save Tags** updates the
 files and refreshes the catalog. The results list any skipped or failed files.
 
+In **Settings → Metadata → Artist Pictures and Biographies**, save a
+TheAudioDB key for pictures and biographies, or a Fanart.tv key for pictures,
+backgrounds, and logos. Enable **Look Up Metadata Online** to download artist
+information. The providers use the artist’s MusicBrainz ID, so a portrait or
+biography appears when a matched artist has one in the chosen provider.
+Existing matches are picked up in the background when a provider key is saved.
+
 Choose **Fix MusicBrainz Match…** on an album to search by title and optional
 artist, or paste a MusicBrainz release or release-group link. Compare editions by
 date, country, label, and format, and review their track titles and lengths

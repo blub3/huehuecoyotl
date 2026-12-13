@@ -251,6 +251,20 @@ pub fn delete_secrets(reference: &str) {
     delete_password(&cert_ref(reference));
 }
 
+/// Remove a user-selected credential, allowing the system to ask for approval.
+pub(crate) fn remove_selected_password(reference: &str) -> Result<(), keyring::Error> {
+    if !keystore_disabled() {
+        match keychain(KeychainAccess::UserRequested, || {
+            keyring::Entry::new(SERVICE, reference)?.delete_credential()
+        }) {
+            Ok(()) | Err(keyring::Error::NoEntry) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    memory().lock().unwrap().remove(reference);
+    Ok(())
+}
+
 /// Blocking.
 pub fn delete_password(reference: &str) {
     memory().lock().unwrap().remove(reference);

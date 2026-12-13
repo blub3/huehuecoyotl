@@ -181,6 +181,11 @@ final class MediaLibrary: ObservableObject {
     @Published private(set) var musicQueue: MusicQueue?
     @Published private(set) var audioMetadataOnline: Bool?
     @Published private(set) var audioMetadataRequest: UInt64?
+    @Published private(set) var artistMetadataKeys: ArtistMetadataKeys?
+    @Published private(set) var changingArtistMetadataProvider: ArtistMetadataProvider?
+    @Published private(set) var artistMetadataMessage: String?
+    @Published private(set) var artistMetadataMessageProvider: ArtistMetadataProvider?
+    private var artistMetadataRequest: UInt64?
     @Published private(set) var musicMatchingStatus: MusicMatchingStatus?
     @Published private(set) var isChangingMusicRematch = false
     @Published private var musicMatchingReadError: String?
@@ -493,6 +498,7 @@ final class MediaLibrary: ObservableObject {
         refreshRecent()
         refreshHome()
         bridge.submit(LibraryRequest(type: .keyStatus, id: nextID()))
+        refreshArtistMetadataKeys()
         bridge.submit(LibraryRequest(type: .musicQueueState, id: nextID()))
 
         eventsTask = Task { [weak self, weak session] in
@@ -1959,6 +1965,12 @@ final class MediaLibrary: ObservableObject {
             guard event.requestId == audioMetadataRequest else { return }
             audioMetadataRequest = nil
             audioMetadataOnline = event.online
+        case .musicKeys:
+            guard let keys = event.musicKeys, event.requestId == 0 || event.requestId == artistMetadataRequest else { return }
+            artistMetadataKeys = keys
+            if event.requestId == artistMetadataRequest {
+                finishArtistMetadataRequest(message: keys.message.isEmpty ? nil : keys.message)
+            }
         case .musicMatchingStatus:
             guard let id = event.requestId, id == musicMatchingRequest, let status = event.musicMatching else { return }
             musicMatchingRequest = nil
@@ -2302,6 +2314,9 @@ final class MediaLibrary: ObservableObject {
             } else if matching?.pending?.id == id {
                 matching?.pending = nil
                 matching?.error = event.message
+                return
+            } else if artistMetadataRequest == id {
+                finishArtistMetadataRequest(message: event.message ?? String(localized: "Couldn’t load artist metadata settings."))
                 return
             } else if audioMetadataRequest == id {
                 audioMetadataRequest = nil
@@ -2685,6 +2700,35 @@ extension MediaLibrary {
             isChangingMusicRematch = true
         }
         bridge.submit(.init(type: type, id: id, all: all, includeLocked: includeLocked))
+    }
+
+    func refreshArtistMetadataKeys() {
+        submitArtistMetadataRequest(.musicKeys)
+    }
+
+    func setArtistMetadataKey(_ key: String, provider: ArtistMetadataProvider) {
+        submitArtistMetadataRequest(.setMusicKey, provider: provider, key: key)
+    }
+
+    func authorizeArtistMetadataKey(_ provider: ArtistMetadataProvider) {
+        submitArtistMetadataRequest(.authorizeMusicKey, provider: provider)
+    }
+
+    private func submitArtistMetadataRequest(_ kind: LibraryRequest.Kind,
+                                             provider: ArtistMetadataProvider? = nil, key: String? = nil) {
+        guard let bridge, artistMetadataRequest == nil else { return }
+        let id = nextID()
+        artistMetadataRequest = id
+        changingArtistMetadataProvider = provider
+        artistMetadataMessage = nil
+        artistMetadataMessageProvider = provider
+        bridge.submit(.init(type: kind, id: id, key: key, provider: provider?.rawValue))
+    }
+
+    private func finishArtistMetadataRequest(message: String?) {
+        artistMetadataRequest = nil
+        changingArtistMetadataProvider = nil
+        artistMetadataMessage = message
     }
 
     func setAudioMetadataOnline(_ online: Bool) {

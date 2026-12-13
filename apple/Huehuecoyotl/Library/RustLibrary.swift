@@ -303,6 +303,31 @@ struct RecentVideo: Decodable, Identifiable {
     let durationMs: UInt64
 }
 
+enum ArtistMetadataProvider: String, CaseIterable, Identifiable {
+    case theAudioDB = "theaudiodb"
+    case fanartTV = "fanarttv"
+
+    var id: String { rawValue }
+    var name: String { self == .theAudioDB ? "TheAudioDB" : "Fanart.tv" }
+}
+
+struct ArtistMetadataKeys: Decodable {
+    enum Status: String, Decodable {
+        case none, keystore, session, rejected, unavailable
+    }
+
+    let theaudiodb: Status
+    let fanarttv: Status
+    let message: String
+
+    subscript(provider: ArtistMetadataProvider) -> Status {
+        switch provider {
+        case .theAudioDB: theaudiodb
+        case .fanartTV: fanarttv
+        }
+    }
+}
+
 struct LibraryEvent: Decodable {
     enum Kind: String, Decodable {
         case sources, page, detail, episodes, matching, playback, scan, changed, downloads, error
@@ -314,6 +339,7 @@ struct LibraryEvent: Decodable {
         case bookDetail = "book_detail"
         case continueSeries = "continue_series"
         case audioMetadata = "audio_metadata"
+        case musicKeys = "music_keys"
         case musicMatchingStatus = "music_matching_status"
         case musicReview = "music_review"
         case bookGroup = "book_group"
@@ -345,6 +371,7 @@ struct LibraryEvent: Decodable {
     let artist: MusicArtist?
     let mergeReply: ArtistMergeReply?
     let online: Bool?
+    let musicKeys: ArtistMetadataKeys?
     let musicMatching: MusicMatchingStatus?
     let reviewAlbums: [MusicReviewAlbum]?
     let book: AudiobookDetail?
@@ -418,6 +445,9 @@ struct LibraryRequest: Encodable {
         case playTracks = "play_tracks"
         case prepareAudioMetadata = "prepare_audio_metadata"
         case setAudioMetadata = "set_audio_metadata"
+        case musicKeys = "music_keys"
+        case setMusicKey = "set_music_key"
+        case authorizeMusicKey = "authorize_music_key"
         case musicMatchingStatus = "music_matching_status"
         case musicReview = "music_review"
         case startMusicRematch = "start_music_rematch"
@@ -522,6 +552,7 @@ struct LibraryRequest: Encodable {
     var filter: String?
     var limit: Int?
     var key: String?
+    var provider: String?
     var online: Bool?
     var all: Bool?
     var includeLocked: Bool?

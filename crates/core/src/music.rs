@@ -546,6 +546,7 @@ impl Core {
                 inner.wake.notify_waiters();
                 enqueue_lookups(&inner, &[]).await;
                 crate::books::enqueue_lookups(&inner, &[]).await;
+                crate::extras::enqueue_artists(&inner, &[]).await;
             }
             Ok(Event::MusicOnline {
                 request_id,

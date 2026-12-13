@@ -4,6 +4,7 @@ struct ArtistDetailView: View {
     @ObservedObject var library: MediaLibrary
     @ObservedObject var session: MacPlaybackSession
     let itemID: Int64
+    let openMetadataSettings: () -> Void
     let showAlbum: (Int64) -> Void
 
     var body: some View {
@@ -50,6 +51,7 @@ struct ArtistDetailView: View {
                             if !artist.albums.isEmpty { Button("Edit Tags…") { library.editMusicTags(artist.id) } }
                             MusicMatchActions(library: library, itemID: artist.id, kind: .artist, title: artist.title)
                             Button("Merge with…") { library.beginArtistMerge(itemID: artist.id, name: artist.title) }
+                            Button("Artist Metadata Settings…", action: openMetadataSettings)
                         } label: { Label("More Actions", systemImage: "ellipsis.circle") }
                         .fixedSize()
                     }

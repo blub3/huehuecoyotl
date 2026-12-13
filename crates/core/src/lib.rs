@@ -424,6 +424,7 @@ struct Inner {
     counted: Mutex<HashSet<u64>>,
     /// Issue #12: TheAudioDB and Fanart.tv, when the user entered keys.
     extras: RwLock<extras::Extras>,
+    extras_loaded: tokio::sync::OnceCell<()>,
 }
 
 impl Inner {
@@ -659,6 +660,7 @@ impl Core {
             music_preload,
             counted: Mutex::default(),
             extras: RwLock::default(),
+            extras_loaded: tokio::sync::OnceCell::new(),
         });
         // mpv's demuxer threads open coyotl:// URLs through this (SPEC 5.3).
         let weak = Arc::downgrade(&inner);

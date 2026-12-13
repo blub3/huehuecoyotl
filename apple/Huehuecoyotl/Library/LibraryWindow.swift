@@ -415,7 +415,7 @@ struct LibraryWindow: View {
                                 showGroup: { openDetail($0, kind: $1 ? .bookSeries : .bookGroup, title: nil) })
         } else if kind == .artist {
             ArtistDetailView(library: library, session: session, itemID: id,
-                             showAlbum: { openDetail($0, kind: .album, title: nil) })
+                             openMetadataSettings: openMetadataSettings, showAlbum: { openDetail($0, kind: .album, title: nil) })
         } else {
             AlbumDetailView(library: library, session: session, itemID: id, trackID: track,
                             openArtist: { openDetail($0, kind: .artist, title: nil) },

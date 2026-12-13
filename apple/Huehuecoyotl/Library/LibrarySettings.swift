@@ -149,6 +149,24 @@ struct LibrarySettings: View {
                 Text("Uses MusicBrainz for music and Open Library for audiobook titles, authors, descriptions, and covers.")
                     .foregroundStyle(.secondary)
             }
+            Section("Artist Pictures and Biographies") {
+                Text("TheAudioDB supplies artist pictures and biographies. Fanart.tv supplies artist pictures, backgrounds, and logos. Each provider uses MusicBrainz IDs to find artists.")
+                    .foregroundStyle(.secondary)
+                if library.audioMetadataOnline == false {
+                    Label("Turn on Look Up Metadata Online to fetch artist pictures and biographies.", systemImage: "info.circle")
+                        .foregroundStyle(.secondary)
+                }
+                if let keys = library.artistMetadataKeys {
+                    ForEach(ArtistMetadataProvider.allCases) { provider in
+                        ArtistMetadataProviderSettings(library: library, provider: provider, status: keys[provider])
+                    }
+                } else if let message = library.artistMetadataMessage {
+                    Label(message, systemImage: "exclamationmark.triangle")
+                    Button("Try Again") { library.refreshArtistMetadataKeys() }
+                } else {
+                    ProgressView("Loading artist metadata settings…")
+                }
+            }
             MusicMatchingSettings(library: library)
             Section("Credits") {
                 if let url = Bundle.main.url(forResource: "tmdb-blue-short", withExtension: "png"),
@@ -174,6 +192,64 @@ struct LibrarySettings: View {
     private func save() {
         guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         library.updateMetadataKey(key)
+        key = ""
+    }
+}
+
+private struct ArtistMetadataProviderSettings: View {
+    @ObservedObject var library: MediaLibrary
+    let provider: ArtistMetadataProvider
+    let status: ArtistMetadataKeys.Status
+    @State private var key = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            LabeledContent(provider.name) { Text(statusLabel) }
+            HStack {
+                SecureField("API key", text: $key)
+                    .accessibilityLabel("\(provider.name) API key")
+                    .onSubmit { save() }
+                Button("Save Key") { save() }
+                    .disabled(trimmedKey.isEmpty)
+                if status == .unavailable {
+                    Button("Use Saved Key…") { library.authorizeArtistMetadataKey(provider) }
+                } else if status != .none {
+                    Button("Remove Key", role: .destructive) {
+                        library.setArtistMetadataKey("", provider: provider)
+                    }
+                }
+            }
+            .disabled(library.changingArtistMetadataProvider != nil)
+            if library.changingArtistMetadataProvider == provider {
+                ProgressView().controlSize(.small).accessibilityLabel("Updating \(provider.name) key")
+            } else if library.artistMetadataMessageProvider == provider, let message = library.artistMetadataMessage {
+                Text(message).foregroundStyle(.secondary)
+            }
+            switch provider {
+            case .theAudioDB:
+                Link("TheAudioDB API documentation", destination: URL(string: "https://www.theaudiodb.com/free_music_api")!)
+            case .fanartTV:
+                Link("Get a Fanart.tv API key", destination: URL(string: "https://fanart.tv/get-an-api-key/")!)
+            }
+        }
+        .padding(.vertical, 3)
+    }
+
+    private var trimmedKey: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var statusLabel: LocalizedStringKey {
+        switch status {
+        case .none: "No key configured"
+        case .keystore: "Key saved in Keychain"
+        case .session: "Key available for this session"
+        case .rejected: "Key rejected by provider"
+        case .unavailable: "Keychain access required"
+        }
+    }
+
+    private func save() {
+        guard !trimmedKey.isEmpty, library.changingArtistMetadataProvider == nil else { return }
+        library.setArtistMetadataKey(trimmedKey, provider: provider)
         key = ""
     }
 }

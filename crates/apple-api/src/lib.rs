@@ -146,6 +146,16 @@ impl EventReceiver {
             Event::MusicOnline { request_id, online } => {
                 Message::AudioMetadata { request_id, online }
             }
+            Event::MusicKeys { request_id, json } => match serde_json::from_str(&json) {
+                Ok(music_keys) => Message::MusicKeys {
+                    request_id,
+                    music_keys,
+                },
+                Err(_) => Message::Error {
+                    request_id,
+                    message: "The library returned an invalid artist metadata response.".into(),
+                },
+            },
             Event::QueueChanged { request_id, json } => {
                 let Ok(music_queue) = serde_json::from_str(&json) else {
                     return;
@@ -490,6 +500,10 @@ enum Message {
     AudioMetadata {
         request_id: u64,
         online: bool,
+    },
+    MusicKeys {
+        request_id: u64,
+        music_keys: serde_json::Value,
     },
     MusicMatchingStatus {
         request_id: u64,
@@ -1031,6 +1045,18 @@ enum Request {
     SetAudioMetadata {
         id: u64,
         online: bool,
+    },
+    MusicKeys {
+        id: u64,
+    },
+    SetMusicKey {
+        id: u64,
+        provider: String,
+        key: String,
+    },
+    AuthorizeMusicKey {
+        id: u64,
+        provider: String,
     },
     MusicMatchingStatus {
         id: u64,
@@ -1606,6 +1632,9 @@ impl Request {
             Self::ArtistMergeUndo { id } => core.artist_merge_undo(id),
             Self::PrepareAudioMetadata { id } => core.prepare_online_choice(id),
             Self::SetAudioMetadata { id, online } => core.set_music_online(id, online),
+            Self::MusicKeys { id } => core.music_keys(id),
+            Self::SetMusicKey { id, provider, key } => core.set_music_key(id, &provider, &key),
+            Self::AuthorizeMusicKey { id, provider } => core.authorize_music_key(id, &provider),
             Self::MusicMatchingStatus { id } => core.matching_status(id),
             Self::MusicReview { id } => core.music_review(id),
             Self::StartMusicRematch {
@@ -2133,6 +2162,22 @@ mod tests {
         .unwrap();
 
         let library = TestLibrary::open(&data);
+        library.send(json!({"type": "music_keys", "id": 201}));
+        let artist_providers = library.event(|event| event["request_id"] == 201);
+        assert_eq!(artist_providers["type"], "music_keys");
+        assert_eq!(
+            artist_providers["music_keys"],
+            json!({"theaudiodb": "none", "fanarttv": "none", "message": ""})
+        );
+        library.send(json!({"type": "authorize_music_key", "id": 202, "provider": "theaudiodb"}));
+        let absent_key = library.event(|event| event["request_id"] == 202);
+        assert_eq!(absent_key["type"], "music_keys");
+        assert_eq!(absent_key["music_keys"]["theaudiodb"], "none");
+        library
+            .send(json!({"type": "set_music_key", "id": 203, "provider": "fanarttv", "key": ""}));
+        let cleared_key = library.event(|event| event["request_id"] == 203);
+        assert_eq!(cleared_key["music_keys"]["fanarttv"], "none");
+
         library.send(json!({"type": "add_folder", "id": 1, "path": root}));
         let added = library.event(|event| event["request_id"] == 1);
         let source_id = added["sources"][0]["id"].as_i64().unwrap();

@@ -34,7 +34,8 @@ pub(crate) fn display_name(name: &str) -> &'static str {
 }
 
 /// A provider's state in Settings: `none`, `keystore`, `session` (the keystore could not keep
-/// the key; it works until the app closes) or `rejected` (the service no longer accepts it).
+/// the key; it works until the app closes), `unavailable` (the keystore needs access),
+/// or `rejected` (the service no longer accepts it).
 #[derive(Default)]
 pub(crate) struct Extras {
     providers: Vec<(&'static str, Arc<dyn MusicProvider>)>,
@@ -69,6 +70,15 @@ fn static_name(name: &str) -> Option<&'static str> {
     PROVIDERS.iter().copied().find(|n| *n == name)
 }
 
+fn requested_provider(name: &str) -> Result<&'static str, crate::CoreError> {
+    static_name(name).ok_or_else(|| {
+        crate::CoreError::new(
+            crate::ErrorKind::Unsupported,
+            "Unknown artist metadata provider.",
+        )
+    })
+}
+
 fn make(inner: &Inner, name: &str, key: &str) -> Result<Arc<dyn MusicProvider>, MetaError> {
     let v = env!("CARGO_PKG_VERSION");
     let bases = inner.extras.read().unwrap().bases.clone();
@@ -96,19 +106,30 @@ impl Inner {
 
     /// At start-up: the stored keys (from the keystore; none with the keystore off).
     pub(crate) async fn load_music_keys(self: &Arc<Self>) {
-        for &name in PROVIDERS {
-            let r = credential(name);
-            let key = tokio::task::spawn_blocking(move || secrets::load_password(&r))
-                .await
-                .unwrap_or_default();
-            if key.trim().is_empty() {
-                continue;
-            }
-            match make(self, name, &key) {
-                Ok(p) => self.extras.write().unwrap().set(name, Some(p), "keystore"),
-                Err(e) => tracing::warn!(provider = name, "provider not available: {e}"),
-            }
-        }
+        self.extras_loaded
+            .get_or_init(|| async {
+                for &name in PROVIDERS {
+                    let reference = credential(name);
+                    let result = tokio::task::spawn_blocking(move || {
+                        secrets::load_password_with_access(
+                            &reference,
+                            secrets::KeychainAccess::Silent,
+                        )
+                    })
+                    .await;
+                    match result {
+                        Ok(Ok(key)) if key.trim().is_empty() => {}
+                        Ok(Ok(key)) => match make(self, name, &key) {
+                            Ok(p) => self.extras.write().unwrap().set(name, Some(p), "keystore"),
+                            Err(e) => {
+                                tracing::warn!(provider = name, "provider not available: {e}")
+                            }
+                        },
+                        _ => self.extras.write().unwrap().set(name, None, "unavailable"),
+                    }
+                }
+            })
+            .await;
     }
 
     /// A provider rejected its key during a lookup: it stops, and Settings says so.
@@ -341,6 +362,44 @@ impl Core {
     /// Which optional music providers have a key (never the key itself).
     pub fn music_keys(&self, request_id: u64) {
         self.spawn(request_id, move |inner| async move {
+            inner.load_music_keys().await;
+            Ok(keys_event(&inner, request_id, ""))
+        });
+    }
+
+    /// Reopen a saved provider key when the user explicitly authorizes keystore access.
+    pub fn authorize_music_key(&self, request_id: u64, provider: &str) {
+        let provider = provider.to_string();
+        self.spawn(request_id, move |inner| async move {
+            let name = requested_provider(&provider)?;
+            inner.load_music_keys().await;
+            let reference = credential(name);
+            let result = tokio::task::spawn_blocking(move || {
+                secrets::load_password_with_access(
+                    &reference,
+                    secrets::KeychainAccess::UserRequested,
+                )
+            })
+            .await;
+            let Ok(Ok(key)) = result else {
+                return Ok(keys_event(
+                    &inner,
+                    request_id,
+                    "The saved key could not be opened.",
+                ));
+            };
+            if key.trim().is_empty() {
+                inner.extras.write().unwrap().set(name, None, "none");
+                return Ok(keys_event(
+                    &inner,
+                    request_id,
+                    "There is no saved key for this provider.",
+                ));
+            }
+            let p = make(&inner, name, &key)
+                .map_err(|e| crate::CoreError::new(crate::ErrorKind::Internal, e.to_string()))?;
+            inner.extras.write().unwrap().set(name, Some(p), "keystore");
+            enqueue_artists(&inner, &[]).await;
             Ok(keys_event(&inner, request_id, ""))
         });
     }
@@ -350,16 +409,21 @@ impl Core {
     pub fn set_music_key(&self, request_id: u64, provider: &str, key: &str) {
         let (provider, key) = (provider.to_string(), key.trim().to_string());
         self.spawn(request_id, move |inner| async move {
-            let Some(name) = static_name(&provider) else {
-                return Err(crate::CoreError::new(
-                    crate::ErrorKind::Unsupported,
-                    format!("unknown provider {provider}"),
-                ));
-            };
+            let name = requested_provider(&provider)?;
+            inner.load_music_keys().await;
             let shown = display_name(name);
             let r = credential(name);
             if key.is_empty() {
-                let _ = tokio::task::spawn_blocking(move || secrets::delete_password(&r)).await;
+                let result =
+                    tokio::task::spawn_blocking(move || secrets::remove_selected_password(&r))
+                        .await;
+                if !matches!(result, Ok(Ok(()))) {
+                    return Ok(keys_event(
+                        &inner,
+                        request_id,
+                        "The saved key could not be removed.",
+                    ));
+                }
                 inner.extras.write().unwrap().set(name, None, "none");
                 return Ok(keys_event(&inner, request_id, ""));
             }
@@ -378,9 +442,15 @@ impl Core {
             if let Some(m) = message {
                 return Ok(keys_event(&inner, request_id, &m));
             }
-            let stored = tokio::task::spawn_blocking(move || secrets::store_password(&r, &key))
-                .await
-                .unwrap_or_else(|_| Err("internal error".into()));
+            let stored = tokio::task::spawn_blocking(move || {
+                secrets::store_password_with_access(
+                    &r,
+                    &key,
+                    secrets::KeychainAccess::UserRequested,
+                )
+            })
+            .await
+            .unwrap_or_else(|_| Err("internal error".into()));
             let (state, message) = match stored {
                 Ok(()) => ("keystore", String::new()),
                 Err(warn) => ("session", warn),
