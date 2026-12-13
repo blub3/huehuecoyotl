@@ -125,9 +125,11 @@ final class MediaLibrary: ObservableObject {
     @Published private var offlineActions: [UInt64: Int64] = [:]
     @Published private(set) var items: [LibraryItem] = []
     @Published private(set) var recent: [RecentVideo] = []
-    @Published private(set) var homeItems: [Collection: LibraryItem] = [:]
+    @Published private(set) var homeItems: [Collection: [LibraryItem]] = [:]
+    @Published private(set) var homeListening: LibraryItem?
     @Published private(set) var detail: VideoDetail?
     @Published private(set) var album: MusicAlbum?
+    @Published private(set) var isSwitchingAlbumFormat = false
     @Published private(set) var artist: MusicArtist?
     @Published private(set) var musicPlaylists: MusicPlaylists?
     @Published private(set) var musicPlaylist: MusicPlaylist?
@@ -335,6 +337,7 @@ final class MediaLibrary: ObservableObject {
     private var searchDebounce: Task<Void, Never>?
     private var searchRequests: [UInt64: Collection] = [:]
     private var homeRequests: [UInt64: Collection] = [:]
+    private var homeListeningRequest: UInt64?
     private var needsSearchRefresh = false
     @Published private var playbackRequest: PlaybackRequest?
     @Published private var musicRequest: MusicRequest?
@@ -358,6 +361,7 @@ final class MediaLibrary: ObservableObject {
     private var detailID: Int64?
     private var detailKind: DetailKind = .video
     private var detailRequest: UInt64?
+    private var albumVersionID: Int64?
     private var needsDetailRefresh = false
     private var seasonID: Int64?
     private var episodeRequest: UInt64?
@@ -506,15 +510,19 @@ final class MediaLibrary: ObservableObject {
     func refreshHome() {
         guard let bridge else { return }
         homeRequests.removeAll()
-        for collection in [Collection.movie, .show, .album] {
+        for collection in [Collection.movie, .show, .album, .audiobook] {
             let id = nextID()
             homeRequests[id] = collection
             bridge.submit(.init(type: .browse, id: id, kind: collection.rawValue, offset: 0, sort: .added))
         }
+        let listening = nextID()
+        homeListeningRequest = listening
+        bridge.submit(.init(type: .browse, id: listening, kind: Collection.audiobook.rawValue,
+                            offset: 0, sort: .added, filter: CatalogFilter.inProgress.rawValue))
     }
 
-    func offlineDownload(for itemID: Int64) -> LibraryDownload? {
-        downloads.last { $0.itemId == itemID }
+    func offlineDownload(for itemID: Int64, fileID: Int64? = nil) -> LibraryDownload? {
+        downloads.last { $0.itemId == itemID && (fileID == nil || $0.fileId == fileID) }
     }
 
     func isChangingOfflineCopy(for itemID: Int64) -> Bool {
@@ -862,12 +870,24 @@ final class MediaLibrary: ObservableObject {
         needsDetailRefresh = false
         detail = nil
         album = nil
+        albumVersionID = nil
+        isSwitchingAlbumFormat = false
         artist = nil
         book = nil
         bookGroup = nil
         detailError = nil
         selectSeason(nil)
         refreshOfflineGroups()
+        refreshDetail()
+    }
+
+    func selectAlbumFormat(_ id: Int64) {
+        guard detailKind == .album, let album, detailID == album.id,
+              album.versions.contains(where: { $0.id == id }),
+              id != (albumVersionID ?? album.versionId) else { return }
+        albumVersionID = id
+        isSwitchingAlbumFormat = true
+        detailRequest = nil
         refreshDetail()
     }
 
@@ -1360,8 +1380,8 @@ final class MediaLibrary: ObservableObject {
         }
     }
 
-    func play(itemID: Int64, session: MacPlaybackSession, startOver: Bool = false) {
-        play(itemID: itemID, access: nil, session: session, startOver: startOver)
+    func play(itemID: Int64, session: MacPlaybackSession, startOver: Bool = false, fileID: Int64? = nil) {
+        play(itemID: itemID, access: nil, session: session, startOver: startOver, fileID: fileID)
     }
 
     func playMusic(itemID: Int64, startingAt trackID: Int64? = nil, versionID: Int64? = nil,
@@ -1570,7 +1590,7 @@ final class MediaLibrary: ObservableObject {
         let access = entry.filePath.flatMap { fileBookmark(for: $0) }
             .flatMap { try? SecurityScopedGrant.resolve($0).grant }
         play(itemID: entry.itemID, access: access, session: session, startOver: false,
-             queueEntryID: queued ? entry.id : nil, presentsPlayer: presentsPlayer)
+             fileID: entry.fileID, queueEntryID: queued ? entry.id : nil, presentsPlayer: presentsPlayer)
     }
 
     private func advanceAfterPlayback(mediaID: UUID, session: MacPlaybackSession) {
@@ -1782,12 +1802,17 @@ final class MediaLibrary: ObservableObject {
             }
         case .page:
             if let id = event.requestId, let collection = homeRequests.removeValue(forKey: id) {
-                homeItems[collection] = event.items?.first
+                homeItems[collection] = event.items.map { Array($0.prefix(2)) }
+                return
+            }
+            if let id = event.requestId, id == homeListeningRequest {
+                homeListeningRequest = nil
+                homeListening = event.items?.first
                 return
             }
             if let id = event.requestId, id == followingEpisodeRequest {
                 followingEpisodeRequest = nil
-                followingEpisode = event.items?.first.map(PlaybackQueueEntry.init)
+                followingEpisode = event.items?.first.map { PlaybackQueueEntry($0) }
                 if let mediaID = autoplayAfterLookup {
                     autoplayAfterLookup = nil
                     advanceAfterPlayback(mediaID: mediaID, session: session)
@@ -1829,6 +1854,8 @@ final class MediaLibrary: ObservableObject {
             guard event.requestId == detailRequest, let album = event.album else { return }
             detailRequest = nil
             self.album = album
+            if albumVersionID != nil { albumVersionID = album.versionId > 0 ? album.versionId : nil }
+            isSwitchingAlbumFormat = false
             if needsDetailRefresh { refreshDetail() }
         case .artistDetail:
             guard let id = event.requestId, let artist = event.artist else { return }
@@ -2190,6 +2217,10 @@ final class MediaLibrary: ObservableObject {
             } else if detailRequest == id {
                 detailRequest = nil
                 detailError = event.message
+                if isSwitchingAlbumFormat {
+                    albumVersionID = album?.versionId
+                    isSwitchingAlbumFormat = false
+                }
                 return
             } else if episodeRequest == id {
                 episodeRequest = nil
@@ -2221,6 +2252,9 @@ final class MediaLibrary: ObservableObject {
                 isLoadingPage = false
             } else if searchRequests.removeValue(forKey: id) != nil {
                 finishSearchRequest()
+            } else if id == homeListeningRequest {
+                homeListeningRequest = nil
+                return
             } else if homeRequests.removeValue(forKey: id) != nil {
                 return
             } else if downloadsRequest == id {
@@ -2377,7 +2411,7 @@ final class MediaLibrary: ObservableObject {
         detailRequest = id
         detailError = nil
         needsDetailRefresh = false
-        bridge.submit(LibraryRequest(type: detailKind.request, id: id, itemId: detailID))
+        bridge.submit(LibraryRequest(type: detailKind.request, id: id, itemId: detailID, versionId: albumVersionID))
     }
 
     private func finishSourceChange(_ change: SourceChange, succeeded: Bool) {

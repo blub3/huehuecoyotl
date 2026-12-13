@@ -38,6 +38,7 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 - Fix artist and recording matches on macOS with album overlap and track comparisons from MusicBrainz.
 - Match albums, artists, and tracks again automatically on macOS, with confirmation for manually chosen matches.
 - Match the macOS music library again in bulk, with progress, Stop, and manual match protection.
+- Add the macOS Gallery library, with artwork-led title pages, season navigation, and audio format selection beside the album track list.
 - Find and merge duplicate music artists on macOS, with a preview and a 30-second undo.
 - Choose the MusicBrainz, file, or custom display name for a music artist on macOS.
 - Browse books, authors, series and narrators on macOS, with audiobook chapters, resume, speed, and sleep timers.

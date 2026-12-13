@@ -6,8 +6,9 @@ struct PlaybackQueueEntry: Codable, Identifiable {
     let title: String
     let episodeLabel: String?
     let filePath: String?
+    let fileID: Int64?
 
-    init(_ item: LibraryItem) {
+    init(_ item: LibraryItem, fileID: Int64? = nil) {
         id = UUID()
         itemID = item.id
         title = item.title
@@ -17,6 +18,7 @@ struct PlaybackQueueEntry: Codable, Identifiable {
             episodeLabel = nil
         }
         filePath = nil
+        self.fileID = fileID
     }
 
     init(_ item: RecentVideo) {
@@ -25,6 +27,7 @@ struct PlaybackQueueEntry: Codable, Identifiable {
         title = item.title
         episodeLabel = nil
         filePath = item.path
+        fileID = nil
     }
 }
 

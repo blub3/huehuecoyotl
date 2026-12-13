@@ -233,6 +233,8 @@ impl EventReceiver {
                         id: item.item_id,
                         title: item.title,
                         path: item.path,
+                        poster: item.poster,
+                        backdrop: item.backdrop,
                         position_ms: item.position_ms,
                         duration_ms: item.duration_ms,
                     })
@@ -723,6 +725,9 @@ struct VideoDetail {
     genres: Vec<String>,
     cast: Vec<String>,
     poster: String,
+    backdrop: String,
+    files: Vec<VideoFile>,
+    last_file_id: i64,
     parent_title: String,
     seasons: Vec<Item>,
     next_up: Option<Item>,
@@ -757,9 +762,52 @@ impl From<Detail> for VideoDetail {
             genres: names("genres"),
             cast: names("cast"),
             poster: detail.poster_full,
+            backdrop: detail.backdrop,
+            files: detail.files.iter().map(VideoFile::from).collect(),
+            last_file_id: detail.last_file_id,
             parent_title: detail.parent_title,
             seasons,
             next_up: detail.next_up.map(Item::from),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct VideoFile {
+    export: ExportFile,
+    format: String,
+    codec: String,
+    width: Option<u64>,
+    height: Option<u64>,
+    hdr: String,
+    edition: String,
+    source_name: String,
+    source_kind: String,
+    size: i64,
+    position_ms: u64,
+    online: bool,
+    saved: bool,
+}
+
+impl From<&huehuecoyotl_core::FileInfo> for VideoFile {
+    fn from(file: &huehuecoyotl_core::FileInfo) -> Self {
+        let probe: serde_json::Value = serde_json::from_str(&file.probe_json).unwrap_or_default();
+        let video = &probe["video"][0];
+        let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
+        Self {
+            export: ExportFile::from(file),
+            format: text(&probe["container"]),
+            codec: text(&video["codec"]),
+            width: video["width"].as_u64(),
+            height: video["height"].as_u64(),
+            hdr: text(&video["hdr"]),
+            edition: file.edition.clone(),
+            source_name: file.source_name.clone(),
+            source_kind: file.source_kind.clone(),
+            size: file.size,
+            position_ms: file.position_ms,
+            online: file.online,
+            saved: file.saved,
         }
     }
 }
@@ -771,19 +819,25 @@ struct ExportFile {
 }
 
 fn export_file(files: &[huehuecoyotl_core::FileInfo]) -> Option<ExportFile> {
-    let file = files
+    files
         .iter()
         .find(|file| file.saved)
-        .or_else(|| files.first())?;
-    Some(ExportFile {
-        id: file.id,
-        name: file
-            .path
-            .rsplit('/')
-            .next()
-            .unwrap_or(&file.path)
-            .to_owned(),
-    })
+        .or_else(|| files.first())
+        .map(ExportFile::from)
+}
+
+impl From<&huehuecoyotl_core::FileInfo> for ExportFile {
+    fn from(file: &huehuecoyotl_core::FileInfo) -> Self {
+        Self {
+            id: file.id,
+            name: file
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap_or(&file.path)
+                .to_owned(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -829,6 +883,8 @@ struct Recent {
     id: i64,
     title: String,
     path: String,
+    poster: String,
+    backdrop: String,
     position_ms: u64,
     duration_ms: u64,
 }
@@ -916,6 +972,7 @@ enum Request {
     AlbumDetail {
         id: u64,
         item_id: i64,
+        version_id: Option<i64>,
     },
     ArtistDetail {
         id: u64,
@@ -1497,7 +1554,11 @@ impl Request {
             ),
             Self::Search { id, kind, text } => core.search(id, &text, kind.as_str()),
             Self::Detail { id, item_id } => core.item_detail(id, item_id),
-            Self::AlbumDetail { id, item_id } => core.album_detail(id, item_id, 0, "quality"),
+            Self::AlbumDetail {
+                id,
+                item_id,
+                version_id,
+            } => core.album_detail(id, item_id, version_id.unwrap_or(0), "quality"),
             Self::ArtistDetail { id, item_id } => core.artist_detail(id, item_id),
             Self::SetArtistName {
                 id,

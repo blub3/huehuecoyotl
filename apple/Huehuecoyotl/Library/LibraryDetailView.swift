@@ -7,20 +7,32 @@ struct LibraryDetailView: View {
     let play: (Int64) -> Void
     let showEpisode: (LibraryItem) -> Void
     let fixMatch: (LibraryItem) -> Void
+    var playFile: ((Int64, Int64) -> Void)? = nil
+    var relatedEpisodes: [LibraryItem] = []
+    @State private var selectedFileID: Int64?
+    @State private var showsFormats = false
 
     var body: some View {
         Group {
             if let detail = library.detail, detail.item.id == itemID {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 26) {
-                        header(detail)
-                        if !detail.seasons.isEmpty {
-                            seasonBrowser(detail)
+                GalleryPage {
+                    header(detail)
+                    if !detail.files.isEmpty { playbackFile(detail) }
+                    if !detail.seasons.isEmpty { seasonBrowser(detail) }
+                    if detail.item.kind == .episode {
+                        let siblings = relatedEpisodes.filter { $0.id != detail.item.id }
+                        if !siblings.isEmpty {
+                            VStack(alignment: .leading, spacing: 9) {
+                                GalleryHeading(title: "More Episodes")
+                                episodeRows(siblings)
+                            }
                         }
                     }
-                    .frame(maxWidth: 850, alignment: .leading)
-                    .padding(24)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+                .sheet(isPresented: $showsFormats) {
+                    GalleryFormatSheet(heading: "Playback Files", title: detail.item.title,
+                                       choices: detail.files.map(\.galleryChoice), selected: selectedFile(in: detail)?.id,
+                                       select: { selectedFileID = $0 })
                 }
             } else if let error = library.detailError {
                 Label(error, systemImage: "exclamationmark.triangle")
@@ -36,86 +48,102 @@ struct LibraryDetailView: View {
 
     private func header(_ detail: VideoDetail) -> some View {
         let movieOrShow = detail.item.kind == .movie || detail.item.kind == .show
-        let artwork = detail.item.kind == .episode ? detail.item.poster : detail.poster
-        let poster = artwork.isEmpty ? detail.item.poster : artwork
-        return HStack(alignment: .top, spacing: 20) {
-            LibraryArtwork(path: poster, symbol: detail.item.kind == .movie ? "film" : "tv",
-                           width: 144, height: detail.item.kind == .episode ? 81 : 216)
-            VStack(alignment: .leading, spacing: 10) {
-                if !detail.parentTitle.isEmpty {
-                    Text(detail.parentTitle).foregroundStyle(.secondary)
-                }
-                Text(detail.item.title)
-                    .font(.largeTitle.bold())
-                    .accessibilityAddTraits(.isHeader)
-                if !detail.originalTitle.isEmpty, detail.originalTitle != detail.item.title {
-                    Text(detail.originalTitle).foregroundStyle(.secondary)
-                }
-                let facts = facts(for: detail)
-                if !facts.isEmpty {
-                    Text(facts.joined(separator: " · ")).foregroundStyle(.secondary)
-                }
-                if !detail.item.overview.isEmpty {
-                    Text(detail.item.overview)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                }
-                if !detail.cast.isEmpty {
-                    let cast = detail.cast.prefix(6).formatted(.list(type: .and))
-                    Text("Starring \(cast)").foregroundStyle(.secondary)
-                }
-                if detail.item.isWatched {
-                    Label("Watched", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.secondary)
-                }
-                if library.hasMetadataKey == false, movieOrShow, poster.isEmpty, detail.item.overview.isEmpty {
-                    Text("Add a TMDB API key in Settings to download posters and metadata.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                if detail.item.onDisk {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 10) { actions(for: detail) }
-                        VStack(alignment: .leading, spacing: 10) { actions(for: detail) }
-                    }
-                } else {
-                    Text("Not in Library").foregroundStyle(.secondary)
-                }
-                if detail.item.kind == .show {
-                    groupCopies(detail.item, exportTitle: "Save Show As…")
-                }
-                if movieOrShow {
-                    Button("Fix Match…") { fixMatch(detail.item) }
-                }
+        let poster = detail.poster.isEmpty ? detail.item.poster : detail.poster
+        let artwork = detail.backdrop.isEmpty ? poster : detail.backdrop
+        return GalleryHero(title: detail.item.title, artwork: artwork, symbol: detail.item.gallerySymbol) {
+            if !detail.parentTitle.isEmpty || !facts(for: detail).isEmpty {
+                Text(([detail.parentTitle] + facts(for: detail)).filter { !$0.isEmpty }.joined(separator: " · "))
+                    .foregroundStyle(.white.opacity(0.86))
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            if !detail.originalTitle.isEmpty, detail.originalTitle != detail.item.title {
+                Text(detail.originalTitle).foregroundStyle(.white.opacity(0.86))
+            }
+            if !detail.item.overview.isEmpty {
+                Text(detail.item.overview).frame(maxWidth: 620, alignment: .leading).textSelection(.enabled)
+            }
+            if !detail.cast.isEmpty {
+                Text("Starring \(detail.cast.prefix(6).formatted(.list(type: .and)))")
+                    .font(.callout).foregroundStyle(.white.opacity(0.84))
+            }
+            if detail.item.isWatched { Label("Watched", systemImage: "checkmark.circle.fill").font(.callout) }
+            if detail.item.onDisk {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { actions(for: detail) }
+                    VStack(alignment: .leading, spacing: 8) { actions(for: detail) }
+                }
+            } else {
+                Text("Not in Library").foregroundStyle(.white.opacity(0.86))
+            }
+            if detail.item.kind == .show { groupCopies(detail.item, exportTitle: "Save Show As…") }
+            if !detail.item.onDisk, movieOrShow {
+                Button("Fix Match…") { fixMatch(detail.item) }
+            }
+            if library.hasMetadataKey == false, movieOrShow, artwork.isEmpty, detail.item.overview.isEmpty {
+                Text("Add a TMDB API key in Settings to download posters and metadata.").font(.callout)
+            }
         }
     }
 
     @ViewBuilder
     private func actions(for detail: VideoDetail) -> some View {
+        let entry = detail.nextUp ?? detail.item
+        let file = selectedFile(in: detail)
         Button {
-            play(detail.nextUp?.id ?? detail.item.id)
-        } label: {
-            Label(playTitle(for: detail), systemImage: "play.fill")
-        }
+            if detail.nextUp == nil, selectedFileID != nil, let file, let playFile { playFile(entry.id, file.id) }
+            else { play(entry.id) }
+        } label: { Label(playTitle(for: detail), systemImage: "play.fill") }
         .buttonStyle(.borderedProminent)
+        .disabled(selectedFileID != nil && file?.isAvailable == false)
+        .accessibilityIdentifier("gallery-play-video")
 
-        Menu("Queue") {
-            let entry = detail.nextUp ?? detail.item
-            Button("Play Next") { library.enqueue(PlaybackQueueEntry(entry), next: true) }
-            Button("Add to Queue") { library.enqueue(PlaybackQueueEntry(entry), next: false) }
+        if [.movie, .episode, .video].contains(detail.item.kind), selectedFileID == nil || file?.sourceKind != "local" {
+            OfflineSaveButton(library: library, item: detail.item, fileID: selectedFileID)
         }
-
-        if detail.item.kind == .movie || detail.item.kind == .episode {
-            OfflineSaveButton(library: library, item: detail.item)
-            if let file = detail.item.exportFile {
-                SaveAsButton(library: library, file: file, itemID: detail.item.id)
+        Menu {
+            let queued = PlaybackQueueEntry(entry, fileID: selectedFileID == nil ? nil : file?.id)
+            Button("Play Next") { library.enqueue(queued, next: true) }
+            Button("Add to Queue") { library.enqueue(queued, next: false) }
+            if let export = selectedFileID == nil ? detail.item.exportFile : file?.export {
+                SaveAsButton(library: library, file: export, itemID: detail.item.id)
             }
-        }
+            Button(detail.item.isWatched ? "Mark as Unwatched" : "Mark as Watched") {
+                library.setWatched(!detail.item.isWatched, itemID: detail.item.id)
+            }
+            if detail.item.kind == .movie || detail.item.kind == .show {
+                Button("Fix Match…") { fixMatch(detail.item) }
+            }
+        } label: { Label("More Actions", systemImage: "ellipsis.circle") }
+        .fixedSize()
+    }
 
-        Button(detail.item.isWatched ? "Mark as Unwatched" : "Mark as Watched") {
-            library.setWatched(!detail.item.isWatched, itemID: detail.item.id)
+    private func selectedFile(in detail: VideoDetail) -> VideoLibraryFile? {
+        detail.files.first { $0.id == selectedFileID }
+            ?? detail.files.first { $0.id == detail.lastFileId && $0.isAvailable }
+            ?? detail.files.first(where: \.isAvailable)
+            ?? detail.files.first
+    }
+
+    @ViewBuilder
+    private func playbackFile(_ detail: VideoDetail) -> some View {
+        if let file = selectedFile(in: detail) {
+            VStack(alignment: .leading, spacing: 9) {
+                GalleryHeading(title: "Playback File")
+                HStack {
+                    if detail.files.count > 1, playFile != nil {
+                        Button { showsFormats = true } label: {
+                            Label(file.galleryChoice.title, systemImage: "film")
+                        }
+                        .help("Choose Playback File")
+                        .accessibilityIdentifier("gallery-video-files")
+                    } else {
+                        Label(file.galleryChoice.title, systemImage: "film")
+                    }
+                    if !file.galleryChoice.details.isEmpty {
+                        Text(file.galleryChoice.details).font(.callout).foregroundStyle(.secondary)
+                    }
+                    if !file.isAvailable { Text("Unavailable").font(.callout).foregroundStyle(.secondary) }
+                }
+            }
         }
     }
 
@@ -129,19 +157,34 @@ struct LibraryDetailView: View {
             }
         )
         return VStack(alignment: .leading, spacing: 10) {
-            Divider()
             HStack {
-                Text("Episodes")
-                    .font(.title2.bold())
-                    .accessibilityAddTraits(.isHeader)
+                GalleryHeading(title: "Episodes")
                 Spacer()
-                Picker("Season", selection: selection) {
-                    ForEach(detail.seasons) { season in
-                        Text(season.seasonTitle).tag(Optional(season.id))
+                if detail.seasons.count > 1 {
+                    ViewThatFits(in: .horizontal) {
+                        if detail.seasons.count <= 5 {
+                            HStack(spacing: 3) {
+                                ForEach(detail.seasons) { choice in
+                                    GallerySeasonButton(choice: choice, selected: choice.id == season?.id) {
+                                        selection.wrappedValue = choice.id
+                                    }
+                                }
+                            }
+                            .padding(3)
+                            .background(.quaternary.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
+                            .fixedSize()
+                        }
+                        Picker("Season", selection: selection) {
+                            ForEach(detail.seasons) { choice in
+                                Text(choice.seasonTitle).tag(Optional(choice.id))
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .fixedSize()
                     }
+                } else if let season {
+                    Text(season.seasonTitle).foregroundStyle(.secondary)
                 }
-                .pickerStyle(.menu)
-                .fixedSize()
             }
             if let season, !season.overview.isEmpty {
                 Text(season.overview).foregroundStyle(.secondary)
@@ -168,12 +211,7 @@ struct LibraryDetailView: View {
                     Text("No episodes found").foregroundStyle(.secondary)
                 }
             } else {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(library.episodes) { episode in
-                        Divider()
-                        episodeRow(episode)
-                    }
-                }
+                episodeRows(library.episodes)
                 if library.episodeTotal > library.episodePageSize {
                     episodePagination
                 }
@@ -194,13 +232,22 @@ struct LibraryDetailView: View {
         }
     }
 
+    private func episodeRows(_ episodes: [LibraryItem]) -> some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(episodes) { episode in
+                Divider()
+                episodeRow(episode)
+            }
+        }
+    }
+
     private func episodeRow(_ episode: LibraryItem) -> some View {
         HStack(spacing: 12) {
             Button {
                 showEpisode(episode)
             } label: {
                 HStack(alignment: .top, spacing: 12) {
-                    LibraryArtwork(path: episode.poster, symbol: "tv", width: 112, height: 63)
+                    LibraryArtwork(path: episode.poster, symbol: "tv", width: 86, height: 49)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(episodeTitle(episode))
                             .font(.headline)
@@ -229,6 +276,7 @@ struct LibraryDetailView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("gallery-episode-\(episode.id)")
 
             if episode.onDisk {
                 Button {
@@ -302,7 +350,8 @@ struct LibraryDetailView: View {
 
     private func playTitle(for detail: VideoDetail) -> String {
         let item = detail.nextUp ?? detail.item
-        let resumes = item.progress > 0 && !item.isWatched
+        let resumes = !item.isWatched && (selectedFileID != nil && detail.nextUp == nil
+            ? (selectedFile(in: detail)?.positionMs ?? 0) > 0 : item.progress > 0)
         if detail.nextUp != nil, let season = item.seasonNo, let episode = item.episodeNo {
             if item.isWatched { return String(localized: "Play Again") }
             return resumes ? String(localized: "Resume S\(season) E\(episode)")
@@ -310,5 +359,43 @@ struct LibraryDetailView: View {
         }
         if item.isWatched { return String(localized: "Play Again") }
         return resumes ? String(localized: "Resume") : String(localized: "Play")
+    }
+}
+
+private struct GallerySeasonButton: View {
+    let choice: LibraryItem
+    let selected: Bool
+    let select: () -> Void
+
+    var body: some View {
+        Button(action: select) {
+            Text(choice.seasonTitle)
+                .font(.callout.weight(selected ? .semibold : .regular))
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .background(selected ? Color.accentColor.opacity(0.16) : .clear,
+                            in: RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("gallery-season-\(choice.id)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private extension VideoLibraryFile {
+    var galleryChoice: GalleryFormatChoice {
+        let suffix = (export.name as NSString).pathExtension.uppercased()
+        let container = suffix.isEmpty ? format : suffix
+        let dimensions: String
+        if let width, let height, width > 0 && height > 0 {
+            dimensions = "\(width)×\(height)"
+        } else {
+            dimensions = ""
+        }
+        let facts = [container, dimensions, hdr].filter { !$0.isEmpty }
+        let title = facts.isEmpty ? export.name : facts.joined(separator: " · ")
+        let availability = saved ? String(localized: "Saved Offline") : ""
+        let info = [codec.uppercased(), edition, sourceName, availability]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+        return GalleryFormatChoice(id: id, title: title, details: info, size: size, available: isAvailable)
     }
 }

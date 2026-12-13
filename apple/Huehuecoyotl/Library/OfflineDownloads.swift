@@ -190,13 +190,14 @@ struct OfflineGroupControl: View {
 struct OfflineSaveButton: View {
     @ObservedObject var library: MediaLibrary
     let item: LibraryItem
+    var fileID: Int64? = nil
 
     var body: some View {
-        if let download = library.offlineDownload(for: item.id) {
+        if let download = library.offlineDownload(for: item.id, fileID: fileID) {
             DownloadMenu(library: library, download: download)
         } else if item.canSave {
             Button {
-                library.saveOffline(itemID: item.id)
+                library.saveOffline(itemID: item.id, fileID: fileID)
             } label: {
                 Label("Save Offline", systemImage: "arrow.down.circle")
             }

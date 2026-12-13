@@ -202,6 +202,8 @@ pub struct RecentItem {
     pub item_id: i64,
     pub title: String,
     pub path: String,
+    pub poster: String,
+    pub backdrop: String,
     pub position_ms: u64,
     pub duration_ms: u64,
 }
@@ -1003,6 +1005,8 @@ impl Core {
                     item_id: r.item_id,
                     title: r.title,
                     path: r.path,
+                    poster: r.poster,
+                    backdrop: r.backdrop,
                     position_ms: r.state.position_ms,
                     duration_ms: r.state.duration_ms,
                 })

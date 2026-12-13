@@ -86,9 +86,31 @@ struct VideoDetail: Decodable {
     let genres: [String]
     let cast: [String]
     let poster: String
+    let backdrop: String
+    let files: [VideoLibraryFile]
+    let lastFileId: Int64
     let parentTitle: String
     let seasons: [LibraryItem]
     let nextUp: LibraryItem?
+}
+
+struct VideoLibraryFile: Decodable, Identifiable {
+    let export: ExportFile
+    let format: String
+    let codec: String
+    let width: Int?
+    let height: Int?
+    let hdr: String
+    let edition: String
+    let sourceName: String
+    let sourceKind: String
+    let size: Int64
+    let positionMs: UInt64
+    let online: Bool
+    let saved: Bool
+
+    var id: Int64 { export.id }
+    var isAvailable: Bool { online || saved }
 }
 
 struct MusicAlbum: Decodable {
@@ -102,7 +124,35 @@ struct MusicAlbum: Decodable {
     let poster: String
     let playable: Bool
     let versionId: Int64
+    let releaseType: String
+    let versions: [MusicAlbumFormat]
+    let otherEditions: [MusicAlbumEdition]
     let tracks: [MusicTrack]
+}
+
+struct MusicAlbumFormat: Decodable, Identifiable {
+    let id: Int64
+    let edition: String
+    let codec: String
+    let sampleRate: Int
+    let bitDepth: Int
+    let lossless: Bool
+    let bitrate: Int
+    let size: Int64
+    let tracks: Int
+    let hires: Bool
+    let online: Bool
+    let saved: Bool
+    let sourceName: String
+    let sourceKind: String
+}
+
+struct MusicAlbumEdition: Decodable, Identifiable {
+    let id: Int64
+    let title: String
+    let year: Int?
+    let poster: String
+    let tracks: Int
 }
 
 struct MusicArtist: Decodable {
@@ -239,6 +289,8 @@ struct RecentVideo: Decodable, Identifiable {
     let id: Int64
     let title: String
     let path: String
+    let poster: String
+    let backdrop: String
     let positionMs: UInt64
     let durationMs: UInt64
 }

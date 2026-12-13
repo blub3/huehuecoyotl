@@ -106,6 +106,12 @@ to retry unmatched and uncertain items or all albums and artists. **Keep Manual
 Matches** is selected by default. The section shows progress, results, and a
 **Stop Rematching** button while a run is active.
 
+The macOS Gallery shows artwork and playback actions on dedicated title pages.
+Choose a season under **Episodes** and open an episode for its details.
+On an album page, the audio format control beside **Tracks** selects the files
+for playback and queue actions. **Other Releases** opens a separate edition
+with its own track list.
+
 Choose **Edit Artist Name…** on an artist page to display the MusicBrainz name,
 the spelling from your files, or a custom name. The choice applies to artist
 lists, search, and credits in the library.

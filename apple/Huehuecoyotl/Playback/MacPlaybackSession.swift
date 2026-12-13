@@ -103,6 +103,12 @@ final class MacPlaybackSession: ObservableObject {
         return UInt64(progress.position * 1_000)
     }
 
+    var durationMs: UInt64? {
+        guard let progress = currentProgress(), progress.duration.isFinite,
+              progress.duration > 0, progress.duration < Double(Int64.max) / 1_000 else { return nil }
+        return UInt64(progress.duration * 1_000)
+    }
+
     var playbackFailure: String? {
         if let failure = music?.status.failure { return failure }
         if let message = mkv?.status.error { return message }

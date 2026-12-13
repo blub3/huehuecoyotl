@@ -28,72 +28,66 @@ struct ArtistDetailView: View {
 
     private func releases(_ artist: MusicArtist) -> some View {
         let groups = Dictionary(grouping: artist.albums, by: \.releaseType)
-        return List {
-            HStack(alignment: .top, spacing: 18) {
-                LibraryArtwork(path: artist.image, symbol: "person.crop.circle", width: 112, height: 112)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(artist.title)
-                        .font(.largeTitle.bold())
-                        .accessibilityAddTraits(.isHeader)
-                    Button("Edit Artist Name…") { library.editArtistName(artist) }
-                    if !artist.biography.isEmpty {
-                        Text(artist.biography).foregroundStyle(.secondary).textSelection(.enabled)
-                    }
+        return GalleryPage {
+            HStack(alignment: .center, spacing: 19) {
+                LibraryArtwork(path: artist.image, symbol: "person.crop.circle", width: 132, height: 132)
+                    .clipShape(Circle())
+                VStack(alignment: .leading, spacing: 9) {
+                    Text(artist.title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                     if !artist.albums.isEmpty {
-                        HStack {
-                            Button {
-                                library.playMusic(itemID: artist.id, session: session)
-                            } label: {
+                        Text("\(artist.albums.count) releases").foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        if !artist.albums.isEmpty {
+                            Button { library.playMusic(itemID: artist.id, session: session) } label: {
                                 Label("Play Artist", systemImage: "play.fill")
                             }
                             .buttonStyle(.borderedProminent)
                             .disabled(library.isPreparingMusicPlayback)
-                            Button("Edit Tags…") { library.editMusicTags(artist.id) }
+                        }
+                        Menu {
+                            Button("Edit Artist Name…") { library.editArtistName(artist) }
+                            if !artist.albums.isEmpty { Button("Edit Tags…") { library.editMusicTags(artist.id) } }
+                            MusicMatchActions(library: library, itemID: artist.id, kind: .artist, title: artist.title)
+                            Button("Merge with…") { library.beginArtistMerge(itemID: artist.id, name: artist.title) }
+                        } label: { Label("More Actions", systemImage: "ellipsis.circle") }
+                        .fixedSize()
+                    }
+                }
+            }
+            if !artist.biography.isEmpty {
+                Text(artist.biography).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            if !artist.albums.isEmpty {
+                VStack(alignment: .leading, spacing: 16) {
+                    GalleryHeading(title: "Discography")
+                    ForEach(MusicArtist.Release.Kind.allCases, id: \.self) { kind in
+                        if let albums = groups[kind] {
+                            releaseSection(kind.label, releases: albums)
                         }
                     }
-                    MusicMatchActions(library: library, itemID: artist.id, kind: .artist, title: artist.title)
-                    Button("Merge with…") { library.beginArtistMerge(itemID: artist.id, name: artist.title) }
                 }
             }
-            .padding(.vertical, 12)
-
-            ForEach(MusicArtist.Release.Kind.allCases, id: \.self) { kind in
-                if let albums = groups[kind] {
-                    releaseSection(kind.label, releases: albums)
-                }
-            }
-            if !artist.appearsOn.isEmpty {
-                releaseSection("Appears On", releases: artist.appearsOn)
-            }
+            if !artist.appearsOn.isEmpty { releaseSection("Appears On", releases: artist.appearsOn) }
         }
     }
 
     private func releaseSection(_ label: LocalizedStringKey, releases: [MusicArtist.Release]) -> some View {
-        Section(label) {
-            ForEach(releases) { album in
-                Button {
-                    showAlbum(album.id)
-                } label: {
-                    HStack(spacing: 12) {
-                        LibraryArtwork(path: album.poster, symbol: "music.note", width: 50, height: 50)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(album.title).font(.headline)
-                            if let year = album.year {
-                                Text(verbatim: String(year)).foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 9) {
+            Text(label).font(.headline).accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 125, maximum: 205), spacing: 14, alignment: .top)],
+                      alignment: .leading, spacing: 16) {
+                ForEach(releases) { album in
+                    Button { showAlbum(album.id) } label: {
+                        GalleryTile(title: album.title, subtitle: album.year.map(String.init) ?? "",
+                                    artwork: album.poster, symbol: "music.note", shape: .square)
                     }
-                    .contentShape(Rectangle())
-                    .padding(.vertical, 4)
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
         }
     }
+
 }
 
 private extension MusicArtist.Release.Kind {

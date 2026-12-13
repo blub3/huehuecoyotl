@@ -14,6 +14,7 @@ struct LibraryWindow: View {
     @State private var queueFromPlayer = false
     @State private var selectedTitleID: Int64?
     @State private var selectedEpisodeID: Int64?
+    @State private var relatedEpisodes: [LibraryItem] = []
     @State private var preferredSeason: Int64?
     @State private var musicSection: MediaLibrary.Collection = .album
     @State private var bookSection: MediaLibrary.Collection = .audiobook
@@ -31,6 +32,7 @@ struct LibraryWindow: View {
     private struct CatalogDetailPage: Equatable {
         let id: Int64
         let kind: MediaLibrary.DetailKind
+        var trackID: Int64? = nil
     }
 
     private var showsPlayer: Bool { utility == .player }
@@ -261,13 +263,15 @@ struct LibraryWindow: View {
             OfflineDownloadsView(library: library, session: session)
         } else if let page = catalogDetails.last {
             catalogDetail(page)
-                .id(page.id)
+                .id(page.trackID ?? page.id)
                 .toolbar { backButton }
         } else if let itemID = selectedEpisodeID ?? selectedTitleID {
             LibraryDetailView(library: library, itemID: itemID, preferredSeason: $preferredSeason,
                               play: { library.play(itemID: $0, session: session) },
                               showEpisode: { showEpisode($0) },
-                              fixMatch: { library.beginMatching($0) })
+                              fixMatch: { library.beginMatching($0) },
+                              playFile: { library.play(itemID: $0, session: session, fileID: $1) },
+                              relatedEpisodes: relatedEpisodes)
                 .id(itemID)
                 .toolbar { backButton }
         } else {
@@ -312,35 +316,57 @@ struct LibraryWindow: View {
     }
 
     private func miniPlayer(title: String) -> some View {
-        HStack(spacing: 13) {
+        let book = library.nowPlayingBook
+        let track = library.nowPlayingMusic
+        let recent = library.recent.first { $0.title == title }
+        let artwork = book?.poster ?? track?.poster ?? recent?.poster ?? ""
+        let symbol = book != nil ? "headphones" : (track == nil ? "play.rectangle" : "music.note")
+        return HStack(spacing: 12) {
             Button { utility = .player } label: {
-                Label(title, systemImage: library.nowPlayingBook != nil ? "headphones" : (library.nowPlayingMusic == nil ? "play.rectangle" : "music.note"))
-                    .lineLimit(1)
-            }
-            .buttonStyle(.borderless)
-            .help("Now Playing")
-            Spacer()
-            TimelineView(.periodic(from: .now, by: 1)) { _ in
-                let fraction = if let book = library.nowPlayingBook, book.durationMs > 0 {
-                    min(1, Double(library.bookPosition(session: session)) / Double(book.durationMs))
-                } else {
-                    session.playbackFraction
+                HStack(spacing: 8) {
+                    LibraryArtwork(path: artwork, symbol: symbol, width: 36, height: 36)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).font(.headline).lineLimit(1)
+                        if let track, !track.artists.isEmpty {
+                            Text(track.artists).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
                 }
-                ProgressView(value: fraction)
-                    .frame(maxWidth: 240)
-                    .accessibilityLabel("Playback progress")
+            }
+            .buttonStyle(.plain)
+            .help("Now Playing")
+            Spacer(minLength: 3)
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let duration = book?.durationMs ?? session.durationMs ?? 0
+                let position = book == nil ? (session.positionMs ?? 0) : library.bookPosition(session: session)
                 Button {
-                    if library.nowPlayingBook != nil { library.toggleBookPlayback(session: session) }
+                    if book != nil { library.toggleBookPlayback(session: session) }
                     else if session.music?.status.ended == true { library.resumeMusicQueue(session: session) }
                     else { session.togglePlayback() }
                 } label: {
                     Label(session.isPlaying ? "Pause" : "Play", systemImage: session.isPlaying ? "pause.fill" : "play.fill")
                         .labelStyle(.iconOnly)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.borderedProminent)
+                if track != nil && library.canPlayNextMusic {
+                    Button { library.playNextMusic(session: session) } label: {
+                        Label("Next Track", systemImage: "forward.end.fill").labelStyle(.iconOnly)
+                    }
+                    .buttonStyle(.borderless)
+                }
+                if duration > 0 {
+                    MusicDuration(milliseconds: Int64(min(position, duration)))
+                    Slider(value: Binding(get: { Double(min(position, duration)) }, set: { value in
+                        if book == nil { session.seek(to: UInt64(value)) }
+                        else { library.seekBook(to: UInt64(value), session: session) }
+                    }), in: 0...Double(duration)) { Text("Playback position") }
+                    .labelsHidden()
+                    .frame(minWidth: 55, maxWidth: 170)
+                    MusicDuration(milliseconds: Int64(duration))
+                }
             }
-            if library.nowPlayingBook == nil {
-                Button { openQueue(library.nowPlayingMusic == nil ? .queue : .musicQueue) } label: {
+            if book == nil {
+                Button { openQueue(track == nil ? .queue : .musicQueue) } label: {
                     Label("Show Queue", systemImage: "list.bullet").labelStyle(.iconOnly)
                 }
                 .buttonStyle(.borderless)
@@ -355,6 +381,7 @@ struct LibraryWindow: View {
     private func resetDetails() {
         selectedTitleID = nil
         selectedEpisodeID = nil
+        relatedEpisodes = []
         preferredSeason = nil
         catalogDetails.removeAll()
         library.showDetails(nil)
@@ -370,8 +397,10 @@ struct LibraryWindow: View {
             ArtistDetailView(library: library, session: session, itemID: page.id,
                              showAlbum: { showCatalogDetailPage($0, kind: .album) })
         } else {
-            AlbumDetailView(library: library, session: session, itemID: page.id,
-                            openArtist: { showCatalogDetailPage($0, kind: .artist) })
+            AlbumDetailView(library: library, session: session, itemID: page.id, trackID: page.trackID,
+                            openArtist: { showCatalogDetailPage($0, kind: .artist) },
+                            openAlbum: { showCatalogDetailPage($0, kind: .album) },
+                            openTrack: { showCatalogDetailPage($0, kind: .album, trackID: $1) })
         }
     }
 
@@ -381,55 +410,38 @@ struct LibraryWindow: View {
     }
 
     private var home: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("Home").font(.largeTitle.bold())
-                if let featured = library.recent.first {
-                    featuredPlayback(featured)
-                    if library.recent.count > 1 {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Continue Watching").font(.headline)
-                            ForEach(library.recent.dropFirst()) { recent in
-                                Button { library.play(recent, session: session) } label: {
-                                    Label(recent.title, systemImage: "play.circle")
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                                .buttonStyle(.borderless)
-                                .contextMenu { recentActions(recent) }
-                            }
+        let groups: [MediaLibrary.Collection] = [.movie, .show, .album, .audiobook]
+        let added = (0..<2).flatMap { index in
+            groups.compactMap { kind -> LibraryItem? in
+                guard let items = library.homeItems[kind], items.indices.contains(index) else { return nil }
+                return items[index]
+            }
+        }
+        return GalleryPage {
+            if let featured = library.recent.first {
+                featuredPlayback(featured)
+            } else if let featured = added.first {
+                featuredTitle(featured)
+            }
+            continuePlaying(excluding: library.recent.first?.id)
+            if !added.isEmpty {
+                GalleryShelf(title: "Recently Added") {
+                    ForEach(added) { item in
+                        Button { showCatalogItem(item) } label: {
+                            GalleryTile(title: item.title, subtitle: item.gallerySubtitle, artwork: item.poster,
+                                        symbol: item.gallerySymbol, saved: item.saved)
+                                .frame(width: 174)
                         }
+                        .buttonStyle(.plain)
                     }
                 }
-                let added = [MediaLibrary.Collection.movie, .show, .album].compactMap { library.homeItems[$0] }
-                if !added.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Recently Added").font(.headline)
-                        HStack(alignment: .top, spacing: 12) {
-                            ForEach(added) { item in
-                                Button { showCatalogItem(item) } label: {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        LibraryArtwork(path: item.poster, symbol: item.kind == .album ? "music.note" : "film",
-                                                       width: 120, height: 110)
-                                        Text(item.title).font(.headline).lineLimit(1)
-                                        Text(item.kind == .album ? "Album" : item.kind == .show ? "Show" : "Movie")
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                } else if library.recent.isEmpty {
-                    VStack(alignment: .leading, spacing: 9) {
-                        Text("Add your first source").font(.headline)
-                        Text("Choose a folder on this Mac or connect to a network share.").foregroundStyle(.secondary)
-                        Button("Open Sources Settings…", action: openSettings).buttonStyle(.borderedProminent)
-                    }
+            } else if library.recent.isEmpty {
+                VStack(alignment: .leading, spacing: 9) {
+                    GalleryHeading(title: "Add your first source")
+                    Text("Choose a folder on this Mac or connect to a network share.").foregroundStyle(.secondary)
+                    Button("Open Sources Settings…", action: openSettings).buttonStyle(.borderedProminent)
                 }
             }
-            .padding(23)
-            .frame(maxWidth: 850, alignment: .leading)
         }
         .navigationTitle("Home")
         .task { library.refreshHome() }
@@ -441,28 +453,78 @@ struct LibraryWindow: View {
     }
 
     private func featuredPlayback(_ item: RecentVideo) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Continue Watching").font(.callout.weight(.medium))
-            Text(item.title).font(.system(.largeTitle, design: .serif).weight(.semibold))
-            if item.durationMs > item.positionMs {
-                let minutes = (item.durationMs - item.positionMs) / 60_000
-                Text(minutes < 1 ? "Less than a minute left" : "\(minutes) min left").font(.callout)
+        GalleryHero(title: item.title, artwork: item.backdrop.isEmpty ? item.poster : item.backdrop, symbol: "film") {
+            if let remaining = remainingTime(position: item.positionMs, duration: item.durationMs) {
+                Text(remaining).foregroundStyle(.white.opacity(0.86))
             }
-            Button { library.play(item, session: session) } label: { Label("Resume", systemImage: "play.fill") }
-                .buttonStyle(.borderedProminent)
-                .tint(.white.opacity(0.94))
-                .foregroundStyle(Color(red: 0.1, green: 0.23, blue: 0.19))
+            HStack {
+                Button { library.play(item, session: session) } label: { Label("Resume", systemImage: "play.fill") }
+                    .buttonStyle(.borderedProminent)
+                Button("Details") { showTitle(item.id) }
+            }
         }
-        .foregroundStyle(.white)
-        .padding(22)
-        .frame(maxWidth: .infinity, minHeight: 150, alignment: .bottomLeading)
-        .background(
-            LinearGradient(colors: [Color(red: 0.06, green: 0.17, blue: 0.17),
-                                    Color(red: 0.19, green: 0.34, blue: 0.29)],
-                           startPoint: .bottomLeading, endPoint: .topTrailing),
-            in: RoundedRectangle(cornerRadius: 12)
-        )
         .contextMenu { recentActions(item) }
+    }
+
+    private func featuredTitle(_ item: LibraryItem) -> some View {
+        GalleryHero(title: item.title, artwork: item.poster, symbol: item.gallerySymbol) {
+            if !item.gallerySubtitle.isEmpty { Text(item.gallerySubtitle).foregroundStyle(.white.opacity(0.86)) }
+            if !item.overview.isEmpty { Text(item.overview).lineLimit(3).frame(maxWidth: 560, alignment: .leading) }
+            HStack {
+                if item.onDisk && [.movie, .show].contains(item.kind) {
+                    Button { library.play(itemID: item.id, session: session) } label: { Label("Play", systemImage: "play.fill") }
+                        .buttonStyle(.borderedProminent)
+                }
+                Button("Details") { showCatalogItem(item) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func continuePlaying(excluding featuredID: Int64?) -> some View {
+        let videos = library.recent.filter { $0.id != featuredID }
+        let track = library.musicQueue.flatMap { queue in queue.entries.first { $0.index == queue.position } }
+        let book = library.homeListening
+        if !videos.isEmpty || track != nil || book != nil {
+            GalleryShelf(title: "Continue Playing") {
+                ForEach(videos) { item in
+                    Button { library.play(item, session: session) } label: {
+                        GalleryTile(title: item.title, subtitle: remainingTime(position: item.positionMs, duration: item.durationMs) ?? "",
+                                    artwork: item.poster, symbol: "film",
+                                    progress: item.durationMs > 0 ? Double(item.positionMs) / Double(item.durationMs) : 0)
+                            .frame(width: 208)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu { recentActions(item) }
+                }
+                if let track {
+                    Button {
+                        if library.nowPlayingMusic == nil { library.resumeMusicQueue(session: session) }
+                        utility = .player
+                    } label: {
+                        GalleryTile(title: track.title, subtitle: track.artists, artwork: track.poster, symbol: "music.note")
+                            .frame(width: 208)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(library.nowPlayingMusic == nil && !library.canResumeMusicQueue)
+                }
+                if let book {
+                    Button { library.playBook(book.id, session: session) } label: {
+                        GalleryTile(title: book.title, subtitle: book.gallerySubtitle, artwork: book.poster,
+                                    symbol: "headphones", progress: book.progress, saved: book.saved)
+                            .frame(width: 208)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu { Button("Details") { showCatalogItem(book) } }
+                }
+            }
+        }
+    }
+
+    private func remainingTime(position: UInt64, duration: UInt64) -> String? {
+        guard duration > position else { return nil }
+        let minutes = (duration - position) / 60_000
+        return minutes == 0 ? String(localized: "Less than a minute left") : String(localized: "\(minutes) min left")
     }
 
     @ViewBuilder
@@ -480,6 +542,7 @@ struct LibraryWindow: View {
             preferredSeason = nil
         }
         selectedEpisodeID = nil
+        relatedEpisodes = []
         library.showDetails(itemID)
     }
 
@@ -491,7 +554,8 @@ struct LibraryWindow: View {
         case .album: showCatalogDetailPage(item.id, kind: .album)
         case .artist: showCatalogDetailPage(item.id, kind: .artist)
         case .track:
-            if utility == .search { library.playMusic(itemID: item.id, session: session) }
+            if let album = item.parentId { showCatalogDetailPage(album, kind: .album, trackID: item.id) }
+            else if utility == .search { library.playMusic(itemID: item.id, session: session) }
             else { library.playTracks(startingAt: item.id, session: session) }
         default: showTitle(item.id)
         }
@@ -508,8 +572,8 @@ struct LibraryWindow: View {
         showCatalogDetailPage(itemID, kind: kind)
     }
 
-    private func showCatalogDetailPage(_ id: Int64, kind: MediaLibrary.DetailKind) {
-        let page = CatalogDetailPage(id: id, kind: kind)
+    private func showCatalogDetailPage(_ id: Int64, kind: MediaLibrary.DetailKind, trackID: Int64? = nil) {
+        let page = CatalogDetailPage(id: id, kind: kind, trackID: trackID)
         if let position = catalogDetails.firstIndex(of: page) {
             catalogDetails.removeSubrange(catalogDetails.index(after: position)..<catalogDetails.endIndex)
         } else {
@@ -519,6 +583,7 @@ struct LibraryWindow: View {
     }
 
     private func showEpisode(_ item: LibraryItem) {
+        if selectedEpisodeID == nil { relatedEpisodes = library.episodes }
         selectedEpisodeID = item.id
         library.showDetails(item.id)
     }
@@ -529,6 +594,7 @@ struct LibraryWindow: View {
             library.showDetails(catalogDetails.last?.id, kind: catalogDetails.last?.kind ?? .video)
         } else if selectedEpisodeID != nil {
             selectedEpisodeID = nil
+            relatedEpisodes = []
             library.showDetails(selectedTitleID)
         } else {
             selectedTitleID = nil

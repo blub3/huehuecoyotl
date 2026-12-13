@@ -11,22 +11,19 @@ struct AudiobookDetailView: View {
     var body: some View {
         Group {
             if let book = library.book {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 22) {
-                        bookHeader(book)
-                        if !book.description.isEmpty {
-                            Text(book.description).textSelection(.enabled)
-                        }
-                        if !book.chapters.isEmpty {
-                            Divider()
-                            AudiobookChapters(chapters: book.chapters, current: nil) { position in
-                                library.playBook(book.id, position: position, session: session)
-                            }
-                            .disabled(book.drm || library.isPreparingPlayback)
-                        }
+                GalleryPage {
+                    bookHeader(book)
+                    if !book.description.isEmpty {
+                        Text(book.description).textSelection(.enabled)
                     }
-                    .frame(maxWidth: 850, alignment: .leading)
-                    .padding(24)
+                    if !book.chapters.isEmpty {
+                        let position = UInt64(max(0, book.positionMs))
+                        let chapter = book.finished || position == 0 ? nil : book.chapters.last { $0.startMs <= position }
+                        AudiobookChapters(chapters: book.chapters, current: chapter?.startMs) { position in
+                            library.playBook(book.id, position: position, session: session)
+                        }
+                        .disabled(book.drm || library.isPreparingPlayback)
+                    }
                 }
                 .navigationTitle(book.title)
                 .sheet(isPresented: $showsMatch, onDismiss: { library.resetBookMatch() }) {
@@ -88,11 +85,11 @@ struct AudiobookDetailView: View {
                     Button {
                         library.playBook(book.id, session: session)
                     } label: {
-                        Label(book.positionMs > 0 && !book.finished ? "Resume" : "Play", systemImage: "play.fill")
+                        Label(book.positionMs > 0 && !book.finished ? "Resume Listening" : "Play Audiobook", systemImage: "play.fill")
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(book.drm || library.isPreparingPlayback)
-                    Menu("More") {
+                    Menu {
                         if book.positionMs > 0 && !book.finished && !book.drm {
                             Button("Start Over") { library.playBook(book.id, position: 0, session: session) }
                                 .disabled(library.isPreparingPlayback)
@@ -103,7 +100,8 @@ struct AudiobookDetailView: View {
                         Button("Search Open Library…") { showsMatch = true }
                         SaveAsButton(library: library, file: nil, itemID: book.id,
                                      groupPickerTitle: String(localized: "Copy Audiobook Files Into"))
-                    }
+                    } label: { Label("More Actions", systemImage: "ellipsis.circle") }
+                    .fixedSize()
                 }
                 OfflineGroupControl(library: library, itemID: book.id, title: book.title, kind: .audiobook)
             }
@@ -111,31 +109,28 @@ struct AudiobookDetailView: View {
     }
 
     private func groupView(_ group: AudiobookGroup) -> some View {
-        List {
-            if let image = group.image, !image.isEmpty {
-                LibraryArtwork(path: image, symbol: "person.crop.circle", width: 88, height: 88)
+        GalleryPage {
+            HStack(spacing: 17) {
+                if let image = group.image, !image.isEmpty {
+                    LibraryArtwork(path: image, symbol: "person.crop.circle", width: 96, height: 96)
+                }
+                Text(group.title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
             }
             if let biography = group.biography, !biography.isEmpty {
-                Section("About") { Text(biography).textSelection(.enabled) }
+                Text(biography).textSelection(.enabled)
             }
-            Section("Books") {
-                ForEach(group.books) { book in
-                    Button { showBook(book.id) } label: {
-                        HStack(spacing: 12) {
-                            LibraryArtwork(path: book.poster, symbol: "headphones", width: 42, height: 54)
-                            Text(book.title)
-                            Spacer()
-                            MusicDuration(milliseconds: book.durationMs)
-                                .foregroundStyle(.secondary)
-                            if book.finished {
-                                Image(systemName: "checkmark.circle.fill").accessibilityLabel("Finished")
-                            }
-                            Image(systemName: "chevron.right").accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 10) {
+                GalleryHeading(title: "Books")
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 140, maximum: 205), spacing: 14, alignment: .top)],
+                          alignment: .leading, spacing: 16) {
+                    ForEach(group.books) { book in
+                        Button { showBook(book.id) } label: {
+                            GalleryTile(title: book.title, subtitle: "", artwork: book.poster,
+                                        symbol: "headphones", shape: .portrait,
+                                        completed: book.finished ? "Finished" : nil)
                         }
-                        .contentShape(Rectangle())
-                        .padding(.vertical, 3)
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }
@@ -216,12 +211,15 @@ private struct AudiobookChapters: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Chapters").font(.headline)
+            GalleryHeading(title: "Chapters")
             ForEach(Array(chapters.enumerated()), id: \.offset) { index, chapter in
+                Divider()
                 Button {
                     seek(chapter.startMs)
                 } label: {
                     HStack {
+                        Text((index + 1).formatted()).monospacedDigit().foregroundStyle(.secondary)
+                            .frame(width: 25, alignment: .trailing)
                         if current == chapter.startMs {
                             Image(systemName: "speaker.wave.2.fill").accessibilityLabel("Current chapter")
                         }

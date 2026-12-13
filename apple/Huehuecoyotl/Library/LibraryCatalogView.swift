@@ -138,14 +138,15 @@ struct LibraryCatalogView: View {
             }
         } else {
             VStack(spacing: 0) {
-                List(library.items) { item in
-                    if item.kind == .track {
-                        trackRow(item)
+                GalleryPage {
+                    GalleryHeading(title: library.collection.title)
+                    if library.collection == .track {
+                        trackRows(library.items)
                     } else {
-                        catalogRow(item)
+                        catalogGrid(library.items)
                     }
                 }
-                    .id(library.offset)
+                .id(library.offset)
                 if library.total > library.pageSize {
                     Divider()
                     HStack {
@@ -220,14 +221,13 @@ struct LibraryCatalogView: View {
                 Text("No matches for “\(terms)”").font(.title2)
             }
         } else {
-            List {
+            GalleryPage {
                 ForEach(sections, id: \.self) { section in
                     if let matches = library.searchResults[section], !matches.isEmpty {
-                        Section(section.title) {
-                            ForEach(matches) { item in
-                                if section == .track { trackRow(item) }
-                                else { catalogRow(item) }
-                            }
+                        VStack(alignment: .leading, spacing: 10) {
+                            GalleryHeading(title: section.title)
+                            if section == .track { trackRows(matches) }
+                            else { catalogGrid(matches) }
                         }
                     }
                 }
@@ -235,55 +235,28 @@ struct LibraryCatalogView: View {
         }
     }
 
-    private func catalogRow(_ item: LibraryItem) -> some View {
-        Button {
-            showItem(item)
-        } label: {
-            HStack(spacing: 12) {
-                let music = item.kind == .album || item.kind == .artist
-                let symbol = switch item.kind {
-                case .album: "music.note"
-                case .artist: "person.crop.circle"
-                case .show: "tv"
-                case .audiobook: "headphones"
-                case .bookSeries: "books.vertical"
-                case .person: "person.crop.circle"
-                default: "film"
-                }
-                LibraryArtwork(path: item.poster, symbol: symbol, width: music ? 54 : 42, height: music ? 54 : 63)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.title).font(.headline)
-                    if !item.subtitle.isEmpty {
-                        Text(item.subtitle).foregroundStyle(.secondary)
-                    }
-                    if let year = item.year {
-                        Text(verbatim: String(year)).foregroundStyle(.secondary)
-                    }
-                    if item.kind == .artist {
-                        HStack(spacing: 8) {
-                            Text(item.albums == 1 ? "1 album" : "\(item.albums) albums")
-                            if item.hiresAlbums > 0 { Text("\(item.hiresAlbums) Hi-Res") }
-                        }
-                        .foregroundStyle(.secondary)
-                    }
-                }
-                Spacer()
-                if item.saved {
-                    Image(systemName: "arrow.down.circle.fill")
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel("Saved Offline")
-                        .help("Saved Offline")
-                }
-                if item.isWatched {
-                    Label(item.kind == .audiobook ? "Finished" : "Watched", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.secondary)
-                }
-                Image(systemName: "chevron.right")
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
+    private func catalogGrid(_ items: [LibraryItem]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 135, maximum: 220), spacing: 14, alignment: .top)],
+                  alignment: .leading, spacing: 16) {
+            ForEach(items) { item in catalogTile(item) }
+        }
+    }
+
+    private func trackRows(_ items: [LibraryItem]) -> some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(items) { item in
+                Divider()
+                trackRow(item)
             }
-            .contentShape(Rectangle())
-            .padding(.vertical, 4)
+        }
+    }
+
+    private func catalogTile(_ item: LibraryItem) -> some View {
+        Button { showItem(item) } label: {
+            GalleryTile(title: item.title, subtitle: item.gallerySubtitle, artwork: item.poster,
+                        symbol: item.gallerySymbol, shape: item.galleryShape,
+                        progress: item.progress, saved: item.saved,
+                        completed: item.isWatched ? (item.kind == .audiobook ? "Finished" : "Watched") : nil)
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -318,32 +291,33 @@ struct LibraryCatalogView: View {
     }
 
     private func trackRow(_ item: LibraryItem) -> some View {
-        Button {
-            showItem(item)
-        } label: {
-            HStack(spacing: 12) {
-                LibraryArtwork(path: item.poster, symbol: "music.note", width: 44, height: 44)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.title).font(.headline)
-                    let credit = [item.artist, item.subtitle].filter { !$0.isEmpty }.joined(separator: " · ")
-                    if !credit.isEmpty { Text(credit).foregroundStyle(.secondary) }
+        HStack(spacing: 10) {
+            Button { showItem(item) } label: {
+                HStack(spacing: 10) {
+                    LibraryArtwork(path: item.poster, symbol: "music.note", width: 40, height: 40)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.title).font(.headline)
+                        let credit = [item.artist, item.subtitle].filter { !$0.isEmpty }.joined(separator: " · ")
+                        if !credit.isEmpty { Text(credit).foregroundStyle(.secondary) }
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 4) {
+                        MusicDuration(milliseconds: item.durationMs)
+                        if !item.format.isEmpty { Text(item.format).font(.callout).foregroundStyle(.secondary) }
+                    }
                 }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 4) {
-                    MusicDuration(milliseconds: item.durationMs)
-                    let plays = item.plays == 1 ? String(localized: "1 play") : String(localized: "\(item.plays) plays")
-                    let format = [item.format, item.plays > 0 ? plays : ""]
-                        .filter { !$0.isEmpty }.joined(separator: " · ")
-                    if !format.isEmpty { Text(format).font(.callout).foregroundStyle(.secondary) }
-                }
-                Image(systemName: "play.fill").accessibilityHidden(true)
+                .contentShape(Rectangle())
             }
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityHint("Show track details")
+            Button {
+                if searchAll { library.playMusic(itemID: item.id, session: session) }
+                else { library.playTracks(startingAt: item.id, session: session) }
+            } label: { Label("Play \(item.title)", systemImage: "play.fill").labelStyle(.iconOnly) }
+            .buttonStyle(.borderless)
+            .disabled(!item.onDisk || library.isLoadingPage || library.isPreparingMusicPlayback)
         }
-        .buttonStyle(.plain)
-        .accessibilityHint("Play from this track")
-        .disabled(!item.onDisk || library.isLoadingPage || library.isPreparingMusicPlayback)
+        .padding(.vertical, 7)
         .contextMenu {
             if item.onDisk {
                 MusicEnqueueActions(library: library, session: session, itemID: item.id)
