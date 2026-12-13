@@ -64,7 +64,10 @@ struct MusicPlaylistEntry: Decodable, Identifiable, Equatable {
 struct MusicPlaylistsView: View {
     @ObservedObject var library: MediaLibrary
     @ObservedObject var session: MacPlaybackSession
-    let showAlbum: (Int64) -> Void
+    let showAlbum: (Int64, Int64?) -> Void
+    let openPlaylist: (MusicPlaylistCard) -> Void
+    @Binding var createsPlaylist: Bool
+    @Environment(\.libraryScrollPosition) private var scrollPosition
     @State private var showsNameEditor = false
     @State private var confirmsDeletion = false
     @State private var editing: MusicPlaylistCard?
@@ -85,16 +88,21 @@ struct MusicPlaylistsView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else if let lists = library.musicPlaylists {
-                List {
-                    Section("Personal Playlists") {
-                        if lists.mine.isEmpty {
-                            Button("Create a Playlist…") { editName(nil) }
-                                .disabled(library.isChangingPlaylist)
+                ScrollViewReader { proxy in
+                    List {
+                        Section("Personal Playlists") {
+                            if lists.mine.isEmpty {
+                                Button("Create a Playlist…") { editName(nil) }
+                                    .disabled(library.isChangingPlaylist)
+                            }
+                            ForEach(lists.mine, id: \.key) { cardRow($0).id($0.key) }
                         }
-                        ForEach(lists.mine, id: \.key) { cardRow($0) }
+                        Section("Smart Playlists") {
+                            ForEach(lists.smart, id: \.key) { cardRow($0).id($0.key) }
+                        }
                     }
-                    Section("Smart Playlists") {
-                        ForEach(lists.smart, id: \.key) { cardRow($0) }
+                    .onAppear {
+                        if let key = scrollPosition?.playlistKey { proxy.scrollTo(key, anchor: .center) }
                     }
                 }
             } else if library.playlistError == nil {
@@ -103,20 +111,11 @@ struct MusicPlaylistsView: View {
             }
         }
         .navigationTitle(library.musicPlaylist?.card.title ?? String(localized: "Music"))
-        .toolbar {
-            if library.playlistKey != nil {
-                Button {
-                    library.showMusicPlaylist(nil)
-                } label: {
-                    Label("Back to Playlists", systemImage: "chevron.left")
-                }
-            }
-            Button {
+        .onChange(of: createsPlaylist) { create in
+            if create {
+                createsPlaylist = false
                 editName(nil)
-            } label: {
-                Label("New Playlist", systemImage: "plus")
             }
-            .disabled(library.isChangingPlaylist)
         }
         .alert(editing == nil ? "New Playlist" : "Rename Playlist", isPresented: $showsNameEditor) {
             TextField("Playlist Name", text: $name)
@@ -146,7 +145,8 @@ struct MusicPlaylistsView: View {
 
     private func cardRow(_ card: MusicPlaylistCard) -> some View {
         Button {
-            library.showMusicPlaylist(card)
+            scrollPosition?.playlistKey = card.key
+            openPlaylist(card)
         } label: {
             HStack(spacing: 12) {
                 LibraryArtwork(path: card.covers.first ?? "", symbol: card.isPersonal ? "music.note.list" : "sparkles",
@@ -174,59 +174,64 @@ struct MusicPlaylistsView: View {
 
     private func detail(_ playlist: MusicPlaylist) -> some View {
         let card = playlist.card
-        return List {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(card.title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                if let rule = card.rule { Text(rule).foregroundStyle(.secondary) }
-                HStack {
-                    Text(card.count == 1 ? "1 track" : "\(card.count) tracks")
-                    if card.durationMs > 0 { MusicDuration(milliseconds: card.durationMs) }
-                }
-                .foregroundStyle(.secondary)
-                HStack {
-                    Button {
-                        library.playMusicPlaylist(card, session: session)
-                    } label: {
-                        Label("Play", systemImage: "play.fill")
+        return ScrollViewReader { proxy in
+            List {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(card.title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                    if let rule = card.rule { Text(rule).foregroundStyle(.secondary) }
+                    HStack {
+                        Text(card.count == 1 ? "1 track" : "\(card.count) tracks")
+                        if card.durationMs > 0 { MusicDuration(milliseconds: card.durationMs) }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(playlist.entries.isEmpty || library.isPreparingMusicPlayback)
-                    Button {
-                        library.playMusicPlaylist(card, shuffle: true, session: session)
-                    } label: {
-                        Label("Shuffle", systemImage: "shuffle")
-                    }
-                    .disabled(playlist.entries.isEmpty || library.isPreparingMusicPlayback)
-                    Button {
-                        library.saveMusicPlaylist(card)
-                    } label: {
-                        Label("Save Offline", systemImage: "arrow.down.circle")
-                    }
-                    .disabled(playlist.entries.isEmpty || library.isSavingPlaylist)
-                    if card.isPersonal {
-                        Menu("Manage") {
-                            Button("Rename…") { editName(card) }
-                            Button("Delete Playlist…", role: .destructive) { confirmsDeletion = true }
-                        }
-                        .disabled(library.isChangingPlaylist)
-                    }
-                }
-                if let notice = library.playlistNotice { Text(notice).foregroundStyle(.secondary) }
-            }
-            .padding(.vertical, 14)
-            if playlist.entries.isEmpty {
-                Text(card.isPersonal ? "Use Add to Playlist on an album or track." : "No tracks match this playlist yet.")
                     .foregroundStyle(.secondary)
+                    HStack {
+                        Button {
+                            library.playMusicPlaylist(card, session: session)
+                        } label: {
+                            Label("Play", systemImage: "play.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(playlist.entries.isEmpty || library.isPreparingMusicPlayback)
+                        Button {
+                            library.playMusicPlaylist(card, shuffle: true, session: session)
+                        } label: {
+                            Label("Shuffle", systemImage: "shuffle")
+                        }
+                        .disabled(playlist.entries.isEmpty || library.isPreparingMusicPlayback)
+                        Button {
+                            library.saveMusicPlaylist(card)
+                        } label: {
+                            Label("Save Offline", systemImage: "arrow.down.circle")
+                        }
+                        .disabled(playlist.entries.isEmpty || library.isSavingPlaylist)
+                        if card.isPersonal {
+                            Menu("Manage") {
+                                Button("Rename…") { editName(card) }
+                                Button("Delete Playlist…", role: .destructive) { confirmsDeletion = true }
+                            }
+                            .disabled(library.isChangingPlaylist)
+                        }
+                    }
+                    if let notice = library.playlistNotice { Text(notice).foregroundStyle(.secondary) }
+                }
+                .padding(.vertical, 14)
+                if playlist.entries.isEmpty {
+                    Text(card.isPersonal ? "Use Add to Playlist on an album or track." : "No tracks match this playlist yet.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(playlist.entries) { entry in
+                    songRow(entry, in: playlist).id(entry.position)
+                }
+                .onMove { offsets, insertion in
+                    guard offsets.count == 1, let from = offsets.first else { return }
+                    let destination = insertion > from ? insertion - 1 : insertion
+                    library.movePlaylistTrack(playlist.entries[from], to: destination)
+                }
+                .moveDisabled(!card.isPersonal || library.isChangingPlaylist)
             }
-            ForEach(playlist.entries) { entry in
-                songRow(entry, in: playlist)
+            .onAppear {
+                if let entry = scrollPosition?.playlistEntry { proxy.scrollTo(entry, anchor: .center) }
             }
-            .onMove { offsets, insertion in
-                guard offsets.count == 1, let from = offsets.first else { return }
-                let destination = insertion > from ? insertion - 1 : insertion
-                library.movePlaylistTrack(playlist.entries[from], to: destination)
-            }
-            .moveDisabled(!card.isPersonal || library.isChangingPlaylist)
         }
     }
 
@@ -252,7 +257,10 @@ struct MusicPlaylistsView: View {
         .contextMenu {
             MusicEnqueueActions(library: library, session: session, itemID: entry.itemId)
             if entry.albumId > 0 {
-                Button("Show Album") { showAlbum(entry.albumId) }
+                Button("Show Album") {
+                    scrollPosition?.playlistEntry = entry.position
+                    showAlbum(entry.albumId, entry.itemId)
+                }
             }
             MusicMatchActions(library: library, itemID: entry.itemId, kind: .track, title: entry.title, artist: entry.artist)
             if playlist.card.isPersonal {

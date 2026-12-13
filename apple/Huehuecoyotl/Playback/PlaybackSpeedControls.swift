@@ -47,6 +47,7 @@ struct PlaybackSpeedCommands: Commands {
     var body: some Commands {
         CommandMenu("Playback") {
             PlaybackSpeedCommandItems(session: session)
+            LibraryPlaybackMenuItems()
         }
     }
 }

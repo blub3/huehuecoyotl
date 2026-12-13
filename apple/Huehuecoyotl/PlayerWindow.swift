@@ -8,10 +8,9 @@ struct PlayerWindow: View {
     @ObservedObject var session: MacPlaybackSession
     @ObservedObject var library: MediaLibrary
     let visible: Bool
+    let subtitleRequest: UUID
     let openFile: () -> Void
     let openURL: () -> Void
-    let showQueue: () -> Void
-    let close: () -> Void
     @State private var showsSubtitlePicker = false
     @State private var subtitleTarget: UUID?
     @State private var subtitleImportError: String?
@@ -40,50 +39,8 @@ struct PlayerWindow: View {
         }
         .frame(minWidth: 480, maxWidth: .infinity, minHeight: 320, maxHeight: .infinity)
         .navigationTitle(visible ? (session.source?.title ?? "Huehuecoyotl") : "")
-        .toolbar {
-            if visible, session.source != nil {
-                Button(action: openFile) {
-                    Label("Open File…", systemImage: "folder")
-                }
-                Button(action: openURL) {
-                    Label("Open URL…", systemImage: "link")
-                }
-                if session.canAttachSubtitleToNativeVideo {
-                    Button {
-                        openSubtitle()
-                    } label: {
-                        Label("Add Subtitle File…", systemImage: "captions.bubble")
-                    }
-                }
-                if library.nowPlayingMusic != nil {
-                    MusicQueueModeControls(library: library, session: session)
-                    Button {
-                        library.playNextMusic(session: session)
-                    } label: {
-                        Label("Next Track", systemImage: "forward.end.fill")
-                    }
-                    .disabled(!library.canPlayNextMusic)
-                    Button(action: showQueue) {
-                        Label("Music Queue", systemImage: "music.note.list")
-                    }
-                } else if library.nowPlayingBook == nil {
-                    if library.canPlayNext {
-                        Button {
-                            library.playNext(session: session)
-                        } label: {
-                            Label("Play Next", systemImage: "forward.end.fill")
-                        }
-                    }
-                    Button {
-                        showQueue()
-                    } label: {
-                        Label("Playback Queue", systemImage: "list.bullet")
-                    }
-                }
-                Button(action: close) {
-                    Label("Close Media", systemImage: "eject")
-                }
-            }
+        .onChange(of: subtitleRequest) { _ in
+            if visible, session.canAttachSubtitleToNativeVideo { openSubtitle() }
         }
         .fileImporter(isPresented: $showsSubtitlePicker, allowedContentTypes: Self.subtitleTypes) { result in
             guard subtitleTarget == session.mediaID else { return }

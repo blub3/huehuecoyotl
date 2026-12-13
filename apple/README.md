@@ -25,7 +25,7 @@ within the player's supported range. Changing speed while paused keeps playback
 paused and sets the speed for when it resumes.
 
 Use **Play Next** or **Add to Queue** on a library video to add it to the
-**Playback Queue**. Open it from the toolbar or mini player to play, reorder, or
+**Playback Queue**. Open it from the Playback menu or mini player to play, reorder, or
 remove upcoming entries. Select the title in the mini player to return to Now
 Playing. The app remembers upcoming entries across launches.
 After a video finishes, queued entries play first. With **Automatically Play Next
@@ -38,12 +38,18 @@ the same Rust core and SQLite catalog to scan movie and show folders. In
 show from the corresponding library view to play a local file supported by AVKit or libmpv.
 The app remembers read-only access to the folders you choose.
 
-Use **Search Library** in the toolbar to find movies, shows, and music, or use the
-toolbar search field in **Movies** or **Shows** to search within that collection.
-Each word can be a prefix. In a collection, combine search with **All**,
-**Unwatched**, or **Saved Offline**, and sort by **A–Z**, **Recently Added**, or
-**Year**. A show is unwatched while it has a regular episode in the catalog
-that you have yet to watch.
+Use **Search Library** in the toolbar or press **⌘F**. Choose **Library**, a media
+type, or **This Collection** from the search suggestions. Search includes
+episodes and music playlists. Choose **Show All Results** to open the full
+results in the library. Press Escape to dismiss suggestions, or use the clear
+button to start another search.
+
+The row below the toolbar names your previous page. Select it or press **⌘←**
+outside a text field to go back. Press **⌘→** to go forward. Open **View** for
+sorting and filters and **Playback** for queue and player actions. In a video
+collection, combine search with **All**, **Unwatched**, or **Saved Offline** and
+sort by **A–Z**, **Recently Added**, or **Year**. A show is unwatched while it has
+a regular episode in the catalog that you have yet to watch.
 
 In **Settings → Sources**, choose **Add Source…** and select **Music** as the
 folder’s media type. Browse, search, or sort albums, then open an album to
@@ -127,7 +133,7 @@ entries, and play counts before merging. Artists with different MusicBrainz
 matches are blocked. **Undo Merge** is available for 30 seconds after merging.
 
 Control-click a track, album, or artist to **Play Next** or **Add to Queue**.
-Open **Music Queue** from the toolbar or Now Playing to drag tracks into a
+Open **Music Queue** from the Playback menu or Now Playing to drag tracks into a
 new order, move them from the context menu, play from a specific track, or
 remove entries. The queue is saved across launches. Use **Resume Queue** to
 pick up playback.

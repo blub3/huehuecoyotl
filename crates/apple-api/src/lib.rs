@@ -1424,6 +1424,7 @@ enum ProgressState {
 enum BrowseKind {
     Movie,
     Show,
+    Episode,
     Album,
     Artist,
     Track,
@@ -1438,6 +1439,7 @@ impl BrowseKind {
         match self {
             Self::Movie => "movie",
             Self::Show => "show",
+            Self::Episode => "episode",
             Self::Album => "album",
             Self::Artist => "artist",
             Self::Track => "track",
@@ -2150,6 +2152,16 @@ mod tests {
         library.send(json!({"type": "search", "id": 28, "kind": "show", "text": "nort ligh"}));
         let found = library.event(|event| event["request_id"] == 28);
         assert_eq!(found["items"][0]["id"], show_page["items"][0]["id"]);
+        library.send(json!({"type": "search", "id": 100, "kind": "episode", "text": "Episode"}));
+        let episode_matches = library.event(|event| event["request_id"] == 100);
+        assert_eq!(episode_matches["total"], 3);
+        assert!(
+            episode_matches["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| { item["kind"] == "episode" && item["subtitle"] == "Northern Lights" })
+        );
         library.send(json!({
             "type": "browse", "id": 29, "kind": "movie", "offset": 0,
             "sort": "year", "filter": "unwatched", "text": "night gar"

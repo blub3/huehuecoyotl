@@ -78,11 +78,7 @@ struct PlaybackQueueView: View {
             Toggle("Automatically Play Next Episode", isOn: $library.autoplayNextEpisode)
         }
         .navigationTitle("Playback Queue")
-        .toolbar {
-            if !library.playbackQueue.isEmpty {
-                Button("Clear Queue") { library.clearPlaybackQueue() }
-            }
-        }
+
     }
 
     private func row(_ entry: PlaybackQueueEntry, symbol: String) -> some View {

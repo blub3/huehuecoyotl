@@ -241,6 +241,34 @@ UPDATE item SET files_title = title WHERE kind = 'artist';
     // 20 (3.1, issue #206): passwords for archives (the passwords themselves are in the system
     // keystore), and the one that opened each archive.
     Migration::Sql(crate::archives::PASSWORDS_SCHEMA),
+    // 21: index episode titles for scoped search, including existing catalogs.
+    Migration::Sql(
+        r#"
+INSERT INTO item_fts(rowid, title, original_title, overview)
+SELECT id, title, original_title, overview
+FROM item
+WHERE kind = 'episode' AND NOT EXISTS (SELECT 1 FROM item_fts WHERE rowid = item.id);
+
+CREATE TRIGGER episode_search_insert AFTER INSERT ON item WHEN NEW.kind = 'episode'
+BEGIN
+    INSERT INTO item_fts(rowid, title, original_title, overview)
+    VALUES (NEW.id, NEW.title, NEW.original_title, NEW.overview);
+END;
+
+CREATE TRIGGER episode_search_update AFTER UPDATE OF kind, title, original_title, overview ON item
+WHEN NEW.kind = 'episode' OR OLD.kind = 'episode'
+BEGIN
+    DELETE FROM item_fts WHERE rowid = OLD.id;
+    INSERT INTO item_fts(rowid, title, original_title, overview)
+    SELECT NEW.id, NEW.title, NEW.original_title, NEW.overview WHERE NEW.kind = 'episode';
+END;
+
+CREATE TRIGGER episode_search_delete AFTER DELETE ON item WHEN OLD.kind = 'episode'
+BEGIN
+    DELETE FROM item_fts WHERE rowid = OLD.id;
+END;
+"#,
+    ),
 ];
 
 /// The old and new kind constraint of `item`.

@@ -65,6 +65,7 @@ struct HuehuecoyotlApp: App {
                     .keyboardShortcut("l")
             }
             PlaybackSpeedCommands(session: session)
+            LibraryCommands()
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…") { openWindow(id: "settings") }.keyboardShortcut(",")
             }

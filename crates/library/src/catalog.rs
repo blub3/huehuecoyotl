@@ -505,6 +505,8 @@ const SUMMARY_COLS: &str = concat!("i.id, i.kind, i.title, i.year, i.season_no, 
       ELSE EXISTS (SELECT 1 FROM file f WHERE f.item_id = i.id) END,
     i.runtime_min, ", saved_sql!(), ",
     CASE WHEN i.kind IN ('album','track') THEN (SELECT p2.title FROM item p2 WHERE p2.id = i.parent_id)
+         WHEN i.kind = 'episode' THEN (SELECT show.title FROM item season
+           JOIN item show ON show.id = season.parent_id WHERE season.id = i.parent_id)
          WHEN i.kind = 'audiobook' THEN coalesce((SELECT p2.title FROM book_credit bc JOIN item p2 ON p2.id = bc.person_id
            WHERE bc.book_id = i.id AND bc.role = 'author' ORDER BY bc.position LIMIT 1), '')
          ELSE '' END,
@@ -920,7 +922,8 @@ pub fn search(c: &Connection, text: &str, kind: &str, limit: u32) -> Result<Vec<
     let mut st = c.prepare(&format!(
         "SELECT {SUMMARY_COLS} FROM item_fts JOIN item i ON i.id = item_fts.rowid
          LEFT JOIN playstate p ON p.item_id = i.id AND p.profile_id = {DEFAULT_PROFILE}
-         WHERE item_fts MATCH ?1 AND {VISIBLE} AND (?3 = '' OR i.kind = ?3) ORDER BY rank LIMIT ?2"
+         WHERE item_fts MATCH ?1 AND {VISIBLE} AND (i.kind = ?3 OR (?3 = '' AND i.kind <> 'episode'))
+         ORDER BY rank LIMIT ?2"
     ))?;
     let rows = st.query_map(params![fts, limit, kind], summary)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1378,7 +1381,8 @@ pub fn split_file(c: &Connection, file_id: i64, title: &str, year: Option<u16>) 
     )?;
     let id = c.last_insert_rowid();
     c.execute(
-        "INSERT INTO item_fts(rowid, title) VALUES (?1, ?2)",
+        "INSERT INTO item_fts(rowid, title)
+         SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM item_fts WHERE rowid = ?1)",
         params![id, title],
     )?;
     c.execute(
@@ -2304,6 +2308,39 @@ mod tests {
         crate::queries::set_watched(&c, 121, true).unwrap();
         crate::queries::set_watched(&c, 100, true).unwrap();
         assert_eq!(next(&c), (111, true));
+    }
+
+    #[test]
+    fn episode_search_tracks_title_updates_and_requires_library_files() {
+        let mut c = Connection::open_in_memory().unwrap();
+        crate::migrate(&mut c).unwrap();
+        c.execute_batch(
+            "INSERT INTO source(id, kind, name) VALUES (2,'folder','Fixture');
+             INSERT INTO item(id, kind, title) VALUES (21,'show','Signal Coast');
+             INSERT INTO item(id, kind, title, parent_id, season_no)
+               VALUES (22,'season','Season 2',21,2);
+             INSERT INTO item(id, kind, title, parent_id, season_no, episode_no)
+               VALUES (23,'episode','Night Signal',22,2,3),
+                      (24,'episode','Night Beacon',22,2,4);
+             INSERT INTO file(id, source_id, path, item_id)
+               VALUES (25,2,'episode.mkv',23);",
+        )
+        .unwrap();
+
+        let hits = search(&c, "night sig", "episode", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, 23);
+        assert_eq!(hits[0].subtitle, "Signal Coast");
+        assert_eq!(hits[0].season_no, Some(2));
+        assert!(search(&c, "Night", "", 10).unwrap().is_empty());
+
+        c.execute("UPDATE item SET title = 'Harbor Light' WHERE id = 23", [])
+            .unwrap();
+        assert!(search(&c, "Night", "episode", 10).unwrap().is_empty());
+        assert_eq!(search(&c, "Harbor", "episode", 10).unwrap()[0].id, 23);
+
+        c.execute("DELETE FROM item WHERE id = 23", []).unwrap();
+        assert!(search(&c, "Harbor", "episode", 10).unwrap().is_empty());
     }
 
     #[test]

@@ -4,6 +4,7 @@ struct LibraryDetailView: View {
     @ObservedObject var library: MediaLibrary
     let itemID: Int64
     @Binding var preferredSeason: Int64?
+    var restoredEpisodeOffset = 0
     let play: (Int64) -> Void
     let showEpisode: (LibraryItem) -> Void
     let fixMatch: (LibraryItem) -> Void
@@ -228,7 +229,7 @@ struct LibraryDetailView: View {
         }
         .task(id: season?.id) {
             preferredSeason = season?.id
-            library.selectSeason(season?.id)
+            library.selectSeason(season?.id, episodeOffset: restoredEpisodeOffset)
         }
     }
 

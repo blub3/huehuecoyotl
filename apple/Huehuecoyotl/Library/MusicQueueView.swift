@@ -3,7 +3,6 @@ import SwiftUI
 struct MusicQueueView: View {
     @ObservedObject var library: MediaLibrary
     @ObservedObject var session: MacPlaybackSession
-    @State private var confirmsClear = false
 
     var body: some View {
         Group {
@@ -25,29 +24,7 @@ struct MusicQueueView: View {
             }
         }
         .navigationTitle("Music Queue")
-        .toolbar {
-            MusicQueueModeControls(library: library, session: session)
-            if library.canResumeMusicQueue {
-                Button {
-                    library.resumeMusicQueue(session: session)
-                } label: {
-                    Label("Resume Queue", systemImage: "play.fill")
-                }
-            }
-            if let queue = library.musicQueue, queue.count > 0 {
-                Button {
-                    confirmsClear = true
-                } label: {
-                    Label("Clear Music Queue", systemImage: "trash")
-                }
-                .disabled(library.isChangingMusicQueue)
-            }
-        }
-        .confirmationDialog("Clear the music queue?", isPresented: $confirmsClear, titleVisibility: .visible) {
-            Button("Clear Queue", role: .destructive) {
-                library.clearMusicQueue(session: session)
-            }
-        }
+
     }
 
     private func queueList(_ queue: MusicQueue) -> some View {

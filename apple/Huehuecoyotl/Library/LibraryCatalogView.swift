@@ -3,82 +3,79 @@ import SwiftUI
 struct LibraryCatalogView: View {
     @ObservedObject var library: MediaLibrary
     @ObservedObject var session: MacPlaybackSession
-    let searchAll: Bool
+    struct SearchResults {
+        let query: String
+        let groups: [LibrarySearchGroup]
+        let loading: Bool
+    }
+
+    var search: SearchResults? = nil
     let showItem: (LibraryItem) -> Void
     let showSources: () -> Void
     let selectSection: (MediaLibrary.Collection) -> Void
-    let showAlbum: (Int64) -> Void
+    let showAlbum: (Int64, Int64?) -> Void
+    let openPlaylist: (MusicPlaylistCard) -> Void
+    @Binding var createsPlaylist: Bool
 
     var body: some View {
         Group {
-            if searchAll {
-                searchResults
-                    .navigationTitle("Search")
-                    .searchable(text: Binding(get: { library.searchText }, set: { library.search($0) }),
-                                placement: .toolbar, prompt: "Search the library")
-            } else if library.collection == .playlist {
-                VStack(spacing: 0) {
-                    mediaSections
-                    MusicPlaylistsView(library: library, session: session, showAlbum: showAlbum)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
+            if let search {
+                searchPage(search).navigationTitle("Search Results")
             } else {
-                VStack(spacing: 0) {
-                    if library.collection.isMusic || library.collection.isAudiobook { mediaSections }
-                    collection
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                    .navigationTitle(catalogTitle)
-                    .searchable(text: option(\.text), placement: .toolbar,
-                                prompt: Text(library.collection.searchPrompt))
-                    .toolbar {
-                        if library.collection.isMusic || library.collection.isAudiobook {
-                            Button(action: showSources) {
-                                Label("Sources Settings", systemImage: "folder.badge.plus")
-                            }
-                            .disabled(library.isChangingSource)
-                        }
-                        if library.collection == .track {
-                            Button {
-                                library.playTracks(session: session)
-                            } label: {
-                                Label("Play Tracks", systemImage: "play.fill")
-                            }
-                            .disabled(library.items.isEmpty || library.isLoadingPage || library.isPreparingMusicPlayback)
-                        }
-                        if library.collection.sorts.count > 1 {
-                            Menu {
-                                Picker("Sort", selection: option(\.sort)) {
-                                    ForEach(library.collection.sorts, id: \.self) { sort in
-                                        Text(sort.label(for: library.collection)).tag(sort)
-                                    }
-                                }
-                            } label: {
-                                Label(library.options.sort.label(for: library.collection), systemImage: "arrow.up.arrow.down")
-                            }
-                            .help("Sort library")
-                        }
-                        if !library.collection.filters.isEmpty {
-                            musicFilterMenu
-                        } else if !library.collection.statusFilters.isEmpty {
-                            Menu {
-                                Picker("Filter", selection: option(\.filter)) {
-                                    ForEach(library.collection.statusFilters, id: \.self) { filter in
-                                        Text(filter.label).tag(filter)
-                                    }
-                                }
-                            } label: {
-                                Label(library.options.filter.label, systemImage: "line.3.horizontal.decrease.circle")
-                            }
-                            .help("Filter library")
-                        }
-                    }
+                browsePage.navigationTitle(library.collection == .playlist ?
+                    (library.musicPlaylist?.card.title ?? String(localized: "Music")) : String(localized: catalogTitle))
             }
         }
         .frame(minWidth: 480, maxWidth: .infinity, minHeight: 320, maxHeight: .infinity)
     }
 
-    private var catalogTitle: LocalizedStringKey {
+    private var browsePage: some View {
+        VStack(spacing: 0) {
+            if library.collection.isMusic || library.collection.isAudiobook { mediaSections }
+            if library.collection == .playlist {
+                MusicPlaylistsView(library: library, session: session, showAlbum: showAlbum,
+                                   openPlaylist: openPlaylist, createsPlaylist: $createsPlaylist)
+            } else {
+                collection
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func searchPage(_ search: SearchResults) -> some View {
+        if search.groups.isEmpty {
+            if search.loading {
+                ProgressView("Searching…")
+            } else if search.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Label("Search the library", systemImage: "magnifyingglass").foregroundStyle(.secondary)
+            } else {
+                Text("No matches for “\(search.query)”").font(.title2)
+            }
+        } else {
+            GalleryPage {
+                ForEach(search.groups) { group in
+                    VStack(alignment: .leading, spacing: 10) {
+                        GalleryHeading(title: "\(group.kind.searchGroupTitle)")
+                        if group.kind == .playlist {
+                            ForEach(group.hits) { hit in
+                                if case .playlist(let card) = hit {
+                                    LibrarySearchResultRow(hit: hit) { openPlaylist(card) }
+                                }
+                            }
+                        } else {
+                            let items: [LibraryItem] = group.hits.compactMap { hit in
+                                if case .item(let item) = hit { item } else { nil }
+                            }
+                            if group.kind == .track { trackRows(items) }
+                            else { catalogGrid(items) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var catalogTitle: LocalizedStringResource {
         if library.collection.isMusic { return "Music" }
         if library.collection.isAudiobook { return "Audiobooks" }
         return library.collection.title
@@ -87,45 +84,15 @@ struct LibraryCatalogView: View {
     private var mediaSections: some View {
         let sections = library.collection.isMusic
             ? MediaLibrary.Collection.musicSections : MediaLibrary.Collection.audiobookSections
-        return Picker(catalogTitle, selection: Binding(get: { library.collection }, set: selectSection)) {
+        return Picker(selection: Binding(get: { library.collection }, set: selectSection)) {
             ForEach(sections, id: \.self) { section in
                 Text(section.title).tag(section)
             }
-        }
+        } label: { Text(catalogTitle) }
         .pickerStyle(.segmented)
         .labelsHidden()
         .frame(maxWidth: 340)
         .padding(.vertical, 10)
-    }
-
-    private var musicFilterMenu: some View {
-        Menu {
-            ForEach(library.collection.filters, id: \.self) { filter in
-                Toggle(filter.label, isOn: Binding(
-                    get: { library.options.musicFilters.contains(filter) },
-                    set: { enabled in
-                        var options = library.options
-                        if enabled { options.musicFilters.insert(filter) }
-                        else { options.musicFilters.remove(filter) }
-                        library.setOptions(options)
-                    }
-                ))
-            }
-        } label: {
-            Label("Filter", systemImage: library.options.musicFilters.isEmpty
-                  ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
-        }
-        .help("Filter library")
-    }
-
-    private func option<Value>(_ keyPath: WritableKeyPath<CatalogOptions, Value>) -> Binding<Value> {
-        Binding {
-            library.options[keyPath: keyPath]
-        } set: { value in
-            var options = library.options
-            options[keyPath: keyPath] = value
-            library.setOptions(options)
-        }
     }
 
     @ViewBuilder
@@ -139,7 +106,7 @@ struct LibraryCatalogView: View {
         } else {
             VStack(spacing: 0) {
                 GalleryPage {
-                    GalleryHeading(title: library.collection.title)
+                    GalleryHeading(title: "\(library.collection.title)")
                     if library.collection == .track {
                         trackRows(library.items)
                     } else {
@@ -185,6 +152,7 @@ struct LibraryCatalogView: View {
                 switch library.collection {
                 case .movie: title = "No movies found"
                 case .show: title = "No shows found"
+                case .episode: title = "No episodes found"
                 case .album: title = "No albums found"
                 case .artist: title = "No artists found"
                 case .track: title = "No tracks found"
@@ -208,33 +176,6 @@ struct LibraryCatalogView: View {
     }
 
     @ViewBuilder
-    private var searchResults: some View {
-        let terms = library.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sections: [MediaLibrary.Collection] = [.movie, .show, .album, .artist, .track, .audiobook, .bookSeries]
-        if terms.isEmpty {
-            Label("Search the library", systemImage: "magnifyingglass")
-                .foregroundStyle(.secondary)
-        } else if sections.allSatisfy({ library.searchResults[$0]?.isEmpty != false }) {
-            if library.isSearching {
-                ProgressView("Searching…")
-            } else {
-                Text("No matches for “\(terms)”").font(.title2)
-            }
-        } else {
-            GalleryPage {
-                ForEach(sections, id: \.self) { section in
-                    if let matches = library.searchResults[section], !matches.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            GalleryHeading(title: section.title)
-                            if section == .track { trackRows(matches) }
-                            else { catalogGrid(matches) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     private func catalogGrid(_ items: [LibraryItem]) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 135, maximum: 220), spacing: 14, alignment: .top)],
                   alignment: .leading, spacing: 16) {
@@ -311,7 +252,7 @@ struct LibraryCatalogView: View {
             .buttonStyle(.plain)
             .accessibilityHint("Show track details")
             Button {
-                if searchAll { library.playMusic(itemID: item.id, session: session) }
+                if search != nil { library.playMusic(itemID: item.id, session: session) }
                 else { library.playTracks(startingAt: item.id, session: session) }
             } label: { Label("Play \(item.title)", systemImage: "play.fill").labelStyle(.iconOnly) }
             .buttonStyle(.borderless)
@@ -323,14 +264,14 @@ struct LibraryCatalogView: View {
                 MusicEnqueueActions(library: library, session: session, itemID: item.id)
             }
             if let albumID = item.parentId {
-                Button("Show Album") { showAlbum(albumID) }
+                Button("Show Album") { showAlbum(albumID, item.id) }
             }
             MusicMatchActions(library: library, itemID: item.id, kind: .track, title: item.title, artist: item.artist)
         }
     }
 }
 
-private extension CatalogSort {
+extension CatalogSort {
     func label(for collection: MediaLibrary.Collection) -> LocalizedStringKey {
         switch self {
         case .title: return collection == .track ? "Title" : "A–Z"
@@ -345,7 +286,7 @@ private extension CatalogSort {
     }
 }
 
-private extension MusicFilter {
+extension MusicFilter {
     var label: LocalizedStringKey {
         switch self {
         case .credited: return "Include Track Artists"
@@ -356,7 +297,7 @@ private extension MusicFilter {
     }
 }
 
-private extension CatalogFilter {
+extension CatalogFilter {
     var label: LocalizedStringKey {
         switch self {
         case .all: return "All"

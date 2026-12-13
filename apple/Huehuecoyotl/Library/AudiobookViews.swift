@@ -3,7 +3,6 @@ import SwiftUI
 struct AudiobookDetailView: View {
     @ObservedObject var library: MediaLibrary
     @ObservedObject var session: MacPlaybackSession
-    let isSeries: Bool
     let showBook: (Int64) -> Void
     let showGroup: (Int64, Bool) -> Void
     @State private var showsMatch = false
@@ -135,16 +134,7 @@ struct AudiobookDetailView: View {
             }
         }
         .navigationTitle(group.title)
-        .toolbar {
-            if isSeries && group.books.contains(where: { !$0.finished }) {
-                Button {
-                    library.continueSeries(group.id)
-                } label: {
-                    Label("Continue Series", systemImage: "play.fill")
-                }
-                .disabled(library.isPreparingPlayback)
-            }
-        }
+
     }
 }
 

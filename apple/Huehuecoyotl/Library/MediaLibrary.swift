@@ -32,7 +32,7 @@ struct CatalogOptions: Equatable {
 @MainActor
 final class MediaLibrary: ObservableObject {
     enum Collection: String {
-        case movie, show, album, artist, track, playlist, audiobook, author, narrator
+        case movie, show, episode, album, artist, track, playlist, audiobook, author, narrator
         case bookSeries = "book_series"
 
         static let musicSections: [Self] = [.album, .artist, .track, .playlist]
@@ -51,7 +51,7 @@ final class MediaLibrary: ObservableObject {
         var sorts: [CatalogSort] {
             switch self {
             case .movie, .show, .album, .audiobook: return [.title, .added, .year]
-            case .artist, .author, .narrator, .bookSeries, .playlist: return [.title]
+            case .artist, .author, .narrator, .bookSeries, .playlist, .episode: return [.title]
             case .track: return [.title, .artist, .album, .duration, .quality, .plays]
             }
         }
@@ -64,10 +64,11 @@ final class MediaLibrary: ObservableObject {
             }
         }
 
-        var title: LocalizedStringKey {
+        var title: LocalizedStringResource {
             switch self {
             case .movie: return "Movies"
             case .show: return "Shows"
+            case .episode: return "Episodes"
             case .album: return "Albums"
             case .artist: return "Artists"
             case .track: return "Tracks"
@@ -79,10 +80,23 @@ final class MediaLibrary: ObservableObject {
             }
         }
 
+        static let globalSearchSections: [Self] = [.artist, .album, .track, .movie, .show, .episode,
+                                                   .playlist, .audiobook, .bookSeries]
+
+        var searchGroupTitle: LocalizedStringResource {
+            switch self {
+            case .track: "Songs"
+            case .show: "TV Shows"
+            case .audiobook: "Audiobooks"
+            default: title
+            }
+        }
+
         var searchPrompt: LocalizedStringKey {
             switch self {
             case .movie: return "Search movies"
             case .show: return "Search shows"
+            case .episode: return "Search episodes"
             case .album: return "Search albums"
             case .artist: return "Search artists"
             case .track: return "Search tracks"
@@ -142,6 +156,7 @@ final class MediaLibrary: ObservableObject {
     @Published private var playlistMutation: PlaylistMutation?
     @Published private var playlistSaveRequest: UInt64?
     private var playlistListRequest: UInt64?
+    var isLoadingPlaylistSearch: Bool { playlistListRequest != nil }
     private var playlistDetailRequest: UInt64?
     private var playlistRefresh: Task<Void, Never>?
 
@@ -343,6 +358,7 @@ final class MediaLibrary: ObservableObject {
     private var browseDebounce: Task<Void, Never>?
     private var searchDebounce: Task<Void, Never>?
     private var searchRequests: [UInt64: Collection] = [:]
+    private var searchKind: Collection?
     private var homeRequests: [UInt64: Collection] = [:]
     private var homeListeningRequest: UInt64?
     private var needsSearchRefresh = false
@@ -371,6 +387,7 @@ final class MediaLibrary: ObservableObject {
     private var albumVersionID: Int64?
     private var needsDetailRefresh = false
     private var seasonID: Int64?
+    var selectedSeasonID: Int64? { seasonID }
     private var episodeRequest: UInt64?
     private var needsEpisodeRefresh = false
     private var inspectedEpisodeID: Int64?
@@ -826,11 +843,12 @@ final class MediaLibrary: ObservableObject {
                                      sort: options.sort, filter: options.queryFilter, text: options.terms))
     }
 
-    func search(_ text: String) {
+    func search(_ text: String, kind: Collection? = nil) {
         let previous = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         searchText = text
         let terms = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard terms != previous else { return }
+        guard terms != previous || searchKind != kind else { return }
+        searchKind = kind
         searchDebounce?.cancel()
         searchDebounce = nil
         searchRequests.removeAll()
@@ -856,11 +874,14 @@ final class MediaLibrary: ObservableObject {
         }
         isSearching = true
         searchRequests.removeAll()
-        for collection in [Collection.movie, .show, .album, .artist, .track, .audiobook, .bookSeries] {
+        let sections = searchKind.map { [$0] } ?? Collection.globalSearchSections
+        if sections.contains(.playlist) && musicPlaylists == nil { refreshMusicPlaylists() }
+        for collection in sections where collection != .playlist {
             let id = nextID()
             searchRequests[id] = collection
             bridge.submit(.init(type: .search, id: id, kind: collection.rawValue, text: terms))
         }
+        finishSearchRequest()
     }
 
     private func finishSearchRequest() {
@@ -902,7 +923,7 @@ final class MediaLibrary: ObservableObject {
         refreshDetail()
     }
 
-    func selectSeason(_ id: Int64?) {
+    func selectSeason(_ id: Int64?, episodeOffset restoredOffset: Int = 0) {
         guard seasonID != id else { return }
         if let id, detail?.seasons.contains(where: { $0.id == id }) != true { return }
         seasonID = id
@@ -914,7 +935,7 @@ final class MediaLibrary: ObservableObject {
         episodeRequest = nil
         episodeError = nil
         refreshOfflineGroups()
-        requestEpisodes(at: 0)
+        requestEpisodes(at: restoredOffset)
     }
 
     func requestEpisodes(at offset: Int) {
@@ -2835,8 +2856,12 @@ extension MediaLibrary {
     }
 
     func showMusicPlaylist(_ card: MusicPlaylistCard?) {
-        guard playlistKey != card?.key else { return }
-        playlistKey = card?.key
+        showMusicPlaylist(key: card?.key)
+    }
+
+    func showMusicPlaylist(key: String?) {
+        guard playlistKey != key else { return }
+        playlistKey = key
         musicPlaylist = nil
         playlistDetailRequest = nil
         playlistError = nil

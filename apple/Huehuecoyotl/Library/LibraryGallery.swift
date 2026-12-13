@@ -2,6 +2,7 @@ import SwiftUI
 
 struct GalleryPage<Content: View>: View {
     @ViewBuilder let content: () -> Content
+    @Environment(\.libraryScrollPosition) private var scrollPosition
 
     var body: some View {
         ScrollView {
@@ -9,6 +10,7 @@ struct GalleryPage<Content: View>: View {
                 .frame(maxWidth: 1050, alignment: .leading)
                 .padding(22)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
+                .background { LibraryScrollRestoration(position: scrollPosition) }
         }
         .background(Color(nsColor: .windowBackgroundColor))
     }

@@ -241,7 +241,7 @@ impl Core {
         });
     }
 
-    /// `kind`: movie, show, artist, album or track; "" for all.
+    /// Filter by item kind, or pass an empty kind for the default library-wide search.
     pub fn search(&self, request_id: u64, text: &str, kind: &str) {
         let (text, kind) = (text.to_string(), kind.to_string());
         self.spawn(request_id, move |inner| async move {
