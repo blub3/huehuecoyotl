@@ -415,9 +415,25 @@ struct ArtistArtworkWindow: View {
     }
 
     private var saveButton: some View {
-        Button("Save Image As…", action: savePicture)
-            .disabled(isWorking || selected?.exportable != true)
-            .help(selected?.exportable == false ? "The artwork source does not confirm export rights." : "Save the available image without applying the page’s effects")
+        let restriction = selected.flatMap { picture -> String? in
+            guard !picture.exportable else { return nil }
+            if let source = picture.sourceLabel {
+                return String(localized: "\(source) hasn’t confirmed export rights for this image.")
+            }
+            return String(localized: "Export rights haven’t been confirmed for this image.")
+        }
+        return HStack(spacing: 8) {
+            if let restriction {
+                Text(restriction)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button("Save Image As…", action: savePicture)
+                .fixedSize()
+                .disabled(isWorking || selected?.exportable != true)
+                .help(restriction ?? String(localized: "Save the available image without applying the page’s effects"))
+        }
     }
 
     private func backgroundButtons(_ collection: ArtistArtworkCollection) -> some View {
