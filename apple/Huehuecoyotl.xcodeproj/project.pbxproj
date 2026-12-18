@@ -21,6 +21,7 @@
 		A0010000000000000000000D /* MKVPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000013 /* MKVPlayer.swift */; };
 		A0010000000000000000000E /* MacPlaybackSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000014 /* MacPlaybackSession.swift */; };
 		A0010000000000000000000F /* LibraryArtwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000016 /* LibraryArtwork.swift */; };
+		A0010000000000000000003A /* ArtistArtwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000003E /* ArtistArtwork.swift */; };
 		A00100000000000000000010 /* LibraryDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000017 /* LibraryDetailView.swift */; };
 		A00100000000000000000011 /* LibrarySettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000018 /* LibrarySettings.swift */; };
 		A00100000000000000000012 /* tmdb-blue-short.png in Resources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000019 /* tmdb-blue-short.png */; };
@@ -90,6 +91,7 @@
 		A00200000000000000000014 /* MacPlaybackSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPlaybackSession.swift; sourceTree = "<group>"; };
 		A00200000000000000000015 /* build-mpv.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "build-mpv.sh"; sourceTree = "<group>"; };
 		A00200000000000000000016 /* LibraryArtwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryArtwork.swift; sourceTree = "<group>"; };
+		A0020000000000000000003E /* ArtistArtwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtistArtwork.swift; sourceTree = "<group>"; };
 		A00200000000000000000017 /* LibraryDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryDetailView.swift; sourceTree = "<group>"; };
 		A00200000000000000000018 /* LibrarySettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySettings.swift; sourceTree = "<group>"; };
 		A00200000000000000000019 /* tmdb-blue-short.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "tmdb-blue-short.png"; path = "../assets/tmdb/tmdb-blue-short.png"; sourceTree = SOURCE_ROOT; };
@@ -201,6 +203,7 @@
 				A00200000000000000000034 /* MediaInformationView.swift */,
 				A0020000000000000000000F /* AppleCore.h */,
 				A00200000000000000000016 /* LibraryArtwork.swift */,
+				A0020000000000000000003E /* ArtistArtwork.swift */,
 				A00200000000000000000017 /* LibraryDetailView.swift */,
 				A00200000000000000000018 /* LibrarySettings.swift */,
 				A00200000000000000000027 /* SourcesSettings.swift */,
@@ -357,6 +360,7 @@
 				A0010000000000000000000D /* MKVPlayer.swift in Sources */,
 				A0010000000000000000000E /* MacPlaybackSession.swift in Sources */,
 				A0010000000000000000000F /* LibraryArtwork.swift in Sources */,
+				A0010000000000000000003A /* ArtistArtwork.swift in Sources */,
 				A00100000000000000000010 /* LibraryDetailView.swift in Sources */,
 				A00100000000000000000011 /* LibrarySettings.swift in Sources */,
 				A00100000000000000000020 /* SourcesSettings.swift in Sources */,

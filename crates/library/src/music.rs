@@ -1000,6 +1000,7 @@ pub struct AlbumCard {
 pub struct ArtistDetail {
     pub id: i64,
     pub title: String,
+    pub artwork_subject: String,
     /// From an optional provider (issue #12); "" otherwise: the artist's image, a background
     /// and a logo (local paths), and the biography in the UI language or English.
     pub image: String,
@@ -1069,14 +1070,7 @@ const CARD_COLS: &str = "a.id, a.title, a.year, coalesce(m.release_type, ''), co
     (SELECT count(*) FROM item t WHERE t.parent_id = a.id)";
 
 pub fn artist_detail(c: &Connection, artist: i64) -> Result<Option<ArtistDetail>> {
-    let title: Option<String> = c
-        .query_row(
-            "SELECT coalesce(title, '') FROM item WHERE id = ?1 AND kind = 'artist'",
-            [artist],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let Some(title) = title else {
+    let Some((title, artwork_subject)) = crate::artist_artwork::identity(c, artist)? else {
         return Ok(None);
     };
     let order = ["album", "ep", "single", "compilation", "other"];
@@ -1107,6 +1101,7 @@ pub fn artist_detail(c: &Connection, artist: i64) -> Result<Option<ArtistDetail>
     Ok(Some(ArtistDetail {
         id: artist,
         title,
+        artwork_subject,
         image: art(c, artist, "poster")?,
         background: art(c, artist, "backdrop")?,
         logo: art(c, artist, "logo")?,

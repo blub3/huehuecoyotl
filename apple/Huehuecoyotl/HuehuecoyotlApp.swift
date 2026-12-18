@@ -76,6 +76,13 @@ struct HuehuecoyotlApp: App {
                 .task { appDelegate.library.start(session: session) }
         }
         .defaultSize(width: 780, height: 525)
+
+        WindowGroup("Artist Artwork", id: "artist-artwork", for: Int64.self) { $artist in
+            if let artist {
+                ArtistArtworkWindow(library: appDelegate.library, session: session, artistID: artist)
+            }
+        }
+        .defaultSize(width: 820, height: 615)
     }
 
     private func openFile(_ url: URL) {

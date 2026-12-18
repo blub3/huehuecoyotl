@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use serde_json::Value;
 
-use crate::music::{AlbumArt, ArtistExtras, MusicProvider};
+use crate::music::{AlbumArt, ArtistExtras, GalleryArtwork, MusicProvider};
 use crate::musicbrainz::{Limiter, user_agent};
 use crate::{MetaError, Result};
 
@@ -114,6 +114,31 @@ fn best(v: &Value, kind: &str, lang: Option<&str>) -> Option<String> {
 
 /// A `/music/{artist}` answer.
 pub fn parse_artist(v: &Value, language: &str) -> ArtistExtras {
+    fn images(
+        v: &Value,
+        field: &str,
+        kind: &'static str,
+        group: Option<&str>,
+    ) -> Vec<GalleryArtwork> {
+        let Some(entries) = v[field].as_array() else {
+            return Vec::new();
+        };
+        let mut entries: Vec<_> = entries.iter().collect();
+        entries.sort_by_key(|image| std::cmp::Reverse(likes(image)));
+        entries
+            .into_iter()
+            .filter_map(|image| {
+                let url = image["url"].as_str()?;
+                Some(GalleryArtwork {
+                    kind,
+                    url: url.into(),
+                    release_group: group.map(str::to_owned),
+                    exportable: false,
+                })
+            })
+            .collect()
+    }
+
     let mut albums: Vec<(String, AlbumArt)> = v
         .get("albums")
         .and_then(Value::as_object)
@@ -133,6 +158,22 @@ pub fn parse_artist(v: &Value, language: &str) -> ArtistExtras {
         })
         .unwrap_or_default();
     albums.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut gallery = [
+        ("artistbackground", "background"),
+        ("artistthumb", "portrait"),
+        ("musicbanner", "banner"),
+        ("hdmusiclogo", "logo"),
+        ("musiclogo", "logo"),
+    ]
+    .into_iter()
+    .flat_map(|(field, kind)| images(v, field, kind, None))
+    .collect::<Vec<_>>();
+    if let Some(albums) = v["albums"].as_object() {
+        for (group, album) in albums {
+            gallery.extend(images(album, "albumcover", "cover", Some(group)));
+            gallery.extend(images(album, "cdart", "disc", Some(group)));
+        }
+    }
     ArtistExtras {
         image: best(v, "artistthumb", None),
         background: best(v, "artistbackground", None),
@@ -140,6 +181,7 @@ pub fn parse_artist(v: &Value, language: &str) -> ArtistExtras {
             .or_else(|| best(v, "musiclogo", Some(language))),
         biographies: vec![],
         albums,
+        gallery,
     }
 }
 
@@ -173,9 +215,7 @@ impl MusicProvider for FanartTv {
         if !res.status().is_success() {
             return Err(MetaError::NotFound);
         }
-        res.bytes()
-            .await
-            .map_err(|e| MetaError::Network(e.without_url().to_string()))
+        crate::music::bounded_artwork(res).await
     }
 
     async fn validate(&self) -> Result<()> {

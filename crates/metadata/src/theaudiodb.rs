@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use serde_json::Value;
 
-use crate::music::{AlbumArt, ArtistExtras, MusicProvider};
+use crate::music::{AlbumArt, ArtistExtras, GalleryArtwork, MusicProvider};
 use crate::musicbrainz::{Limiter, user_agent};
 use crate::{MetaError, Result};
 
@@ -109,12 +109,38 @@ pub fn parse_artist(a: &Value) -> ArtistExtras {
             bios.push((code.to_string(), t));
         }
     }
+    let exportable = text(a, "strCreativeCommons").is_some_and(|license| {
+        matches!(license.to_ascii_lowercase().as_str(), "yes" | "1" | "true")
+    });
+    let gallery = [
+        ("strArtistFanart", "background"),
+        ("strArtistFanart2", "background"),
+        ("strArtistFanart3", "background"),
+        ("strArtistFanart4", "background"),
+        ("strArtistWideThumb", "background"),
+        ("strArtistThumb", "portrait"),
+        ("strArtistBanner", "banner"),
+        ("strArtistLogo", "logo"),
+        ("strArtistCutout", "promotional"),
+        ("strArtistClearart", "promotional"),
+    ]
+    .into_iter()
+    .filter_map(|(field, kind)| {
+        Some(GalleryArtwork {
+            kind,
+            url: text(a, field)?,
+            release_group: None,
+            exportable,
+        })
+    })
+    .collect();
     ArtistExtras {
         image: text(a, "strArtistThumb"),
         background: text(a, "strArtistFanart").or_else(|| text(a, "strArtistWideThumb")),
         logo: text(a, "strArtistLogo"),
         biographies: bios,
         albums: vec![],
+        gallery,
     }
 }
 
@@ -155,9 +181,7 @@ impl MusicProvider for TheAudioDb {
         if !res.status().is_success() {
             return Err(MetaError::NotFound);
         }
-        res.bytes()
-            .await
-            .map_err(|e| MetaError::Network(e.without_url().to_string()))
+        crate::music::bounded_artwork(res).await
     }
 
     async fn validate(&self) -> Result<()> {

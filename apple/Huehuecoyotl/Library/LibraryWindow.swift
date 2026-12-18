@@ -262,8 +262,8 @@ struct LibraryWindow: View {
     private var fullscreenMusic: some View {
         if let track = library.nowPlayingMusic, let music = session.music {
             if listeningPresentation.stage == .ambient {
-                ListeningAmbient(track: track, visuals: library.listeningVisuals,
-                                 style: listeningPresentation.style, wake: listeningPresentation.wake)
+                ListeningAmbient(library: library, track: track, visuals: library.listeningVisuals,
+                                 presentation: listeningPresentation)
                     .task(id: library.nowPlayingMusicTicket) { library.loadListeningRoom() }
             } else {
                 listeningRoom(track, playback: music, fullscreen: true)

@@ -41,7 +41,7 @@ struct LibraryArtwork: View {
         }
     }
 
-    private static func thumbnail(path: String, maxPixelSize: Int) async -> CGImage? {
+    static func thumbnail(path: String, maxPixelSize: Int) async -> CGImage? {
         await Task<CGImage?, Never>.detached(priority: .utility) {
             let readOptions = [kCGImageSourceShouldCache: false] as CFDictionary
             guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, readOptions) else {

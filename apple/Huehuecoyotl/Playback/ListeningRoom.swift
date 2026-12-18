@@ -111,12 +111,24 @@ struct ListeningRoom: View {
                                 Text(style.title).tag(style)
                             }
                         }
-                        Picker("Switch After", selection: $presentation.idleSeconds) {
+                        Picker("Enter Ambient After", selection: $presentation.idleSeconds) {
                             Text("Never").tag(0)
                             ForEach([5, 15, 30, 60], id: \.self) { seconds in
                                 Text(Duration.seconds(seconds).formatted(.units(allowed: [.minutes, .seconds], width: .wide)))
                                     .tag(seconds)
                             }
+                        }
+                        if presentation.style == .artist {
+                            Picker("Change Background Every", selection: $presentation.rotationSeconds) {
+                                ForEach(ListeningRoomPresentation.rotationIntervals, id: \.self) { seconds in
+                                    Text(Duration.seconds(seconds).formatted(.units(allowed: [.minutes, .seconds], width: .wide)))
+                                        .tag(seconds)
+                                }
+                                Text("Keep one picture").tag(0)
+                            }
+                            Toggle("Shuffle artwork", isOn: $presentation.shufflesArtwork)
+                            Toggle("Include album artwork", isOn: $presentation.includesAlbumArtwork)
+                            Toggle("Start with artist page background", isOn: $presentation.startsWithArtistBackground)
                         }
                         Button("Preview Ambient") {
                             showsPresentation = false
@@ -125,7 +137,7 @@ struct ListeningRoom: View {
                         }
                     }
                     .padding(14)
-                    .frame(width: 286)
+                    .frame(width: 344)
                 }
             } else {
                 Button { presentation.enterFullscreen() } label: {
@@ -636,30 +648,56 @@ private struct ListeningLyrics: View {
 }
 
 struct ListeningAmbient: View {
+    @ObservedObject var library: MediaLibrary
     let track: MusicTicket.Metadata
     let visuals: MusicPresentation?
-    let style: ListeningAmbientStyle
-    let wake: () -> Void
+    @ObservedObject var presentation: ListeningRoomPresentation
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
+    @State private var displayed: AmbientFrame?
+    @State private var incoming: AmbientFrame?
+
+    struct Rotation: Equatable {
+        let artist: Int64
+        let fallbackArtist: String?
+        let style: ListeningAmbientStyle
+        let seconds: Int
+        let shuffle: Bool
+        let covers: Bool
+        let preferred: Bool
+        let reduceMotion: Bool
+    }
+
+    private struct AmbientFrame {
+        let image: CGImage
+        let tint: String?
+        var fillsScreen: Bool { Double(image.width) / Double(image.height) >= 1.35 }
+    }
+
+    private var rotation: Rotation {
+        let fallbackArtist = track.artistId > 0 ? nil : (track.artists.isEmpty ? track.album : track.artists)
+        return .init(artist: track.artistId, fallbackArtist: fallbackArtist,
+              style: presentation.style, seconds: presentation.rotationSeconds,
+              shuffle: presentation.shufflesArtwork, covers: presentation.includesAlbumArtwork,
+              preferred: presentation.startsWithArtistBackground, reduceMotion: reduceMotion)
+    }
 
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
-            let portrait = style == .artist ? (visuals?.artistPhoto ?? "") : ""
-            let hasPortrait = !portrait.isEmpty && FileManager.default.fileExists(atPath: portrait)
-            let coverSize = min(size.width * (hasPortrait ? 0.17 : 0.55),
-                                size.height * (hasPortrait ? 0.23 : 0.57))
-            ZStack(alignment: hasPortrait ? .bottomLeading : .center) {
+            let hasPhoto = displayed != nil || incoming != nil
+            let coverSize = min(size.width * (hasPhoto ? 0.17 : 0.55),
+                                size.height * (hasPhoto ? 0.23 : 0.57))
+            ZStack(alignment: hasPhoto ? .bottomLeading : .center) {
                 ListeningRoomBackground(tint: listeningTint(visuals?.color))
-                if hasPortrait {
-                    LibraryArtwork(path: portrait, symbol: "person.crop.circle", width: size.width,
-                                   height: size.height, showsPlaceholder: false)
-                    LinearGradient(colors: [.black.opacity(0.80), .black.opacity(0.18), .clear],
-                                   startPoint: .bottomLeading, endPoint: .topTrailing)
+                if let displayed { backdrop(displayed, size: size) }
+                if let incoming {
+                    backdrop(incoming, size: size).transition(.opacity).zIndex(1)
                 }
                 TimelineView(.periodic(from: .now, by: 60)) { context in
                     let phase = Int(context.date.timeIntervalSinceReferenceDate / 60) % 4
-                    VStack(alignment: hasPortrait ? .leading : .center, spacing: 14) {
+                    VStack(alignment: hasPhoto ? .leading : .center, spacing: 14) {
                         LibraryArtwork(path: track.artwork, symbol: "music.note", width: coverSize, height: coverSize)
                             .shadow(color: .black.opacity(0.42), radius: 22, y: 12)
                         Text(track.title)
@@ -674,25 +712,141 @@ struct ListeningAmbient: View {
                                 .lineLimit(2)
                         }
                     }
-                    .multilineTextAlignment(hasPortrait ? .leading : .center)
+                    .multilineTextAlignment(hasPhoto ? .leading : .center)
                     .padding(size.width * 0.07)
                     .offset(x: reduceMotion ? 0 : Double(phase) * 2 - 3,
                             y: reduceMotion ? 0 : Double(phase % 2) * 4 - 2)
                     .animation(reduceMotion ? nil : .easeInOut(duration: 2), value: phase)
                 }
-                Button(action: wake) {
+                .zIndex(2)
+                Button {
+                    presentation.wake()
+                } label: {
                     Rectangle().fill(.clear).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Wake Playback Controls")
                 .accessibilityIdentifier("listening-ambient-wake")
                 .keyboardShortcut(.escape, modifiers: [])
+                .zIndex(3)
             }
             .clipped()
+            .task(id: rotation) {
+                let pixels = Int(min(2560, max(600, max(size.width, size.height) * displayScale)))
+                await rotate(rotation, pixels: pixels)
+            }
         }
         .foregroundStyle(Color.white)
         .environment(\.colorScheme, .dark)
         .accessibilityIdentifier("listening-ambient")
+    }
+
+    private func backdrop(_ frame: AmbientFrame, size: CGSize) -> some View {
+        ZStack(alignment: .trailing) {
+            ListeningRoomBackground(tint: listeningTint(frame.tint))
+            Image(decorative: frame.image, scale: 1)
+                .resizable()
+                .aspectRatio(contentMode: frame.fillsScreen ? .fill : .fit)
+                .frame(width: frame.fillsScreen ? size.width : size.width * 0.64,
+                       height: frame.fillsScreen ? size.height : size.height * 0.87)
+                .clipped()
+                .padding(.trailing, frame.fillsScreen ? 0 : size.width * 0.05)
+            LinearGradient(colors: [.black.opacity(0.82), .black.opacity(0.18), .clear],
+                           startPoint: .bottomLeading, endPoint: .topTrailing)
+        }
+        .frame(width: size.width, height: size.height)
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+
+    private func rotate(_ config: Rotation, pixels: Int) async {
+        if let incoming {
+            displayed = incoming
+            self.incoming = nil
+        }
+        guard config.style == .artist else { displayed = nil; return }
+        let collection = config.artist > 0 ? try? await library.loadArtistArtwork(config.artist) : nil
+        guard !Task.isCancelled else { return }
+        let pictures = collection?.ambientPictures(includeCovers: config.covers, usePreferred: config.preferred,
+                                                  shuffle: config.shuffle) ?? []
+        if pictures.isEmpty {
+            let path = visuals?.artistPhoto ?? ""
+            let fallback = path.isEmpty && config.covers ? track.artwork : path
+            let image = await decode(fallback, pixels: pixels)
+            guard !Task.isCancelled else { return }
+            if let image { await show(image, reduceMotion: config.reduceMotion) }
+            else { displayed = nil }
+            return
+        }
+
+        let clock = ContinuousClock()
+        var candidates = pictures
+        var index = 0
+        var shownAt: ContinuousClock.Instant?
+        while !Task.isCancelled, !candidates.isEmpty {
+            let item = candidates[index]
+            let resolved: ArtistArtworkPicture?
+            if let collection {
+                resolved = try? await library.prepareArtistPicture(item, in: collection)
+            } else {
+                resolved = item
+            }
+            let frame = await decode(resolved?.path ?? "", pixels: pixels)
+            guard !Task.isCancelled else { return }
+            guard let frame else {
+                candidates.remove(at: index)
+                if candidates.isEmpty {
+                    if shownAt == nil { displayed = nil }
+                    return
+                }
+                index %= candidates.count
+                continue
+            }
+            // Decode the next image before its deadline, holding the current one through any delay.
+            if let shownAt {
+                if candidates.count < 2 { return }
+                try? await clock.sleep(until: shownAt.advanced(by: .seconds(config.seconds)))
+                guard !Task.isCancelled else { return }
+            }
+            shownAt = clock.now
+            await show(frame, reduceMotion: config.reduceMotion)
+            if config.seconds == 0 || candidates.count == 1 { return }
+            index = (index + 1) % candidates.count
+        }
+    }
+
+    private func show(_ frame: AmbientFrame, reduceMotion: Bool) async {
+        guard !Task.isCancelled else { return }
+        if displayed == nil || reduceMotion {
+            displayed = frame
+            return
+        }
+        withAnimation(.easeInOut(duration: 1.25)) { incoming = frame }
+        try? await Task.sleep(nanoseconds: 1_250_000_000)
+        guard !Task.isCancelled else { return }
+        withTransaction(Transaction(animation: nil)) {
+            displayed = frame
+            incoming = nil
+        }
+    }
+
+    private func decode(_ path: String, pixels: Int) async -> AmbientFrame? {
+        guard !path.isEmpty, !Task.isCancelled,
+              let image = await LibraryArtwork.thumbnail(path: path, maxPixelSize: pixels)
+        else { return nil }
+        return await Task.detached(priority: .utility) {
+            var bytes = [UInt8](repeating: 0, count: 4)
+            let tint = bytes.withUnsafeMutableBytes { buffer -> String? in
+                guard let context = CGContext(data: buffer.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                              bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                else { return nil }
+                context.interpolationQuality = .medium
+                context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                return String(format: "#%02x%02x%02x", Int(buffer[0]) / 2, Int(buffer[1]) / 2, Int(buffer[2]) / 2)
+            }
+            return AmbientFrame(image: image, tint: tint)
+        }.value
     }
 }
 

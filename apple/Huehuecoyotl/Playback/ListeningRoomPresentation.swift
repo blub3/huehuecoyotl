@@ -16,6 +16,7 @@ enum ListeningAmbientStyle: String, CaseIterable {
 @MainActor
 final class ListeningRoomPresentation: ObservableObject {
     enum Stage: Equatable { case windowed, fullscreen, ambient }
+    static let rotationIntervals = [5, 15, 30, 60, 120, 300, 600, 900]
 
     @Published private(set) var stage: Stage = .windowed
     @Published var style: ListeningAmbientStyle {
@@ -26,6 +27,18 @@ final class ListeningRoomPresentation: ObservableObject {
             defaults.set(idleSeconds, forKey: "ListeningRoomAmbientDelay")
             recordInteraction()
         }
+    }
+    @Published var rotationSeconds: Int {
+        didSet { defaults.set(rotationSeconds, forKey: "ListeningRoomRotationInterval") }
+    }
+    @Published var shufflesArtwork: Bool {
+        didSet { defaults.set(shufflesArtwork, forKey: "ListeningRoomShuffleArtwork") }
+    }
+    @Published var includesAlbumArtwork: Bool {
+        didSet { defaults.set(includesAlbumArtwork, forKey: "ListeningRoomIncludeAlbumArtwork") }
+    }
+    @Published var startsWithArtistBackground: Bool {
+        didSet { defaults.set(startsWithArtistBackground, forKey: "ListeningRoomPreferredBackgroundFirst") }
     }
 
     private let defaults: UserDefaults
@@ -45,6 +58,11 @@ final class ListeningRoomPresentation: ObservableObject {
             .flatMap(ListeningAmbientStyle.init(rawValue:)) ?? .gallery
         let savedDelay = defaults.object(forKey: "ListeningRoomAmbientDelay") as? Int ?? 15
         idleSeconds = [0, 5, 15, 30, 60].contains(savedDelay) ? savedDelay : 15
+        let savedRotation = defaults.object(forKey: "ListeningRoomRotationInterval") as? Int ?? 300
+        rotationSeconds = (savedRotation == 0 || Self.rotationIntervals.contains(savedRotation)) ? savedRotation : 300
+        shufflesArtwork = defaults.bool(forKey: "ListeningRoomShuffleArtwork")
+        includesAlbumArtwork = defaults.object(forKey: "ListeningRoomIncludeAlbumArtwork") as? Bool ?? true
+        startsWithArtistBackground = defaults.object(forKey: "ListeningRoomPreferredBackgroundFirst") as? Bool ?? true
     }
 
     func attach(to window: NSWindow?) {

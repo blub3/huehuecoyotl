@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use huehuecoyotl_library::{jobs, music};
+use huehuecoyotl_library::{catalog, jobs, music};
 use huehuecoyotl_metadata::MetaError;
 use huehuecoyotl_metadata::music::{Decision, MusicProvider, Release, decide};
 use huehuecoyotl_scanner::music::Cover;
@@ -318,6 +318,45 @@ impl Core {
                 _ => None,
             };
             let response = if cover {
+                if let Some(bytes) = &data {
+                    // A reverse already opened in Sleeve Desk is also available offline in the gallery.
+                    if let Ok(Some(album)) = inner
+                        .lib
+                        .read(move |c| {
+                            use huehuecoyotl_library::rusqlite::OptionalExtension;
+                            Ok(c.query_row(
+                                "SELECT parent_id FROM item t WHERE id = ?1 AND kind = 'track'
+                                    AND NOT EXISTS (SELECT 1 FROM artwork w
+                                        WHERE w.item_id = t.parent_id AND w.role = 'back')",
+                                [track],
+                                |r| r.get::<_, Option<i64>>(0),
+                            )
+                            .optional()?
+                            .flatten())
+                        })
+                        .await
+                    {
+                        let directory = crate::artist_artwork::picture_cache(&inner);
+                        let image = bytes.clone();
+                        if let Ok(Ok(picture)) = tokio::task::spawn_blocking(move || {
+                            let mut picture =
+                                huehuecoyotl_library::artist_artwork::Picture::default();
+                            crate::artist_artwork::store_bytes(&directory, &image, &mut picture)?;
+                            Ok::<_, String>(picture)
+                        })
+                        .await
+                            && let (Some(path), Some(w), Some(h)) =
+                                (picture.path, picture.width, picture.height)
+                        {
+                            let _ = inner
+                                .lib
+                                .write(move |c| {
+                                    catalog::set_artwork_tier(c, album, "back", &path, w, h)
+                                })
+                                .await;
+                        }
+                    }
+                }
                 json!({"bytes": data.map(|bytes| bytes.to_vec())})
             } else {
                 json!({"lyrics": data.and_then(|bytes| String::from_utf8(bytes.to_vec()).ok())})

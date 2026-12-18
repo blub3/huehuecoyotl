@@ -6,6 +6,7 @@
 //! cancelled; errors carry an [`ErrorKind`]; panics never escape a task.
 
 mod archives;
+mod artist_artwork;
 mod books;
 mod books_matching;
 /// Issue #66: chapter navigation on a book's timeline, for the player (pure).
@@ -425,6 +426,7 @@ struct Inner {
     /// Issue #12: TheAudioDB and Fanart.tv, when the user entered keys.
     extras: RwLock<extras::Extras>,
     extras_loaded: tokio::sync::OnceCell<()>,
+    artwork_download: tokio::sync::Mutex<()>,
 }
 
 impl Inner {
@@ -661,6 +663,7 @@ impl Core {
             counted: Mutex::default(),
             extras: RwLock::default(),
             extras_loaded: tokio::sync::OnceCell::new(),
+            artwork_download: tokio::sync::Mutex::new(()),
         });
         // mpv's demuxer threads open coyotl:// URLs through this (SPEC 5.3).
         let weak = Arc::downgrade(&inner);

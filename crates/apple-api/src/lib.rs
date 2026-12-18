@@ -96,6 +96,20 @@ impl EventReceiver {
                 request_id,
                 kind,
                 json,
+            } if kind == "artistArtwork" => match serde_json::from_str(&json) {
+                Ok(artwork) => Message::ArtistArtwork {
+                    request_id,
+                    artwork,
+                },
+                Err(_) => Message::Error {
+                    request_id,
+                    message: "Invalid artist artwork response.".into(),
+                },
+            },
+            Event::MusicDetail {
+                request_id,
+                kind,
+                json,
             } if matches!(kind.as_str(), "visuals" | "playbackSidecar") => {
                 let Ok(presentation) = serde_json::from_str(&json) else {
                     return;
@@ -492,6 +506,10 @@ enum Message {
     ArtistDetail {
         request_id: u64,
         artist: serde_json::Value,
+    },
+    ArtistArtwork {
+        request_id: u64,
+        artwork: serde_json::Value,
     },
     ArtistMerge {
         request_id: u64,
@@ -1014,6 +1032,29 @@ enum Request {
     ArtistDetail {
         id: u64,
         item_id: i64,
+    },
+    ArtistArtwork {
+        id: u64,
+        item_id: i64,
+        #[serde(default)]
+        refresh_artwork: bool,
+    },
+    PrepareArtistPicture {
+        id: u64,
+        item_id: i64,
+        artwork_subject: String,
+        picture_id: String,
+    },
+    SetArtistBackground {
+        id: u64,
+        item_id: i64,
+        artwork_subject: String,
+        background_mode: String,
+        picture_id: Option<String>,
+        focal_position: f64,
+    },
+    CancelRequest {
+        id: u64,
     },
     SetArtistName {
         id: u64,
@@ -1614,6 +1655,33 @@ impl Request {
                 version_id,
             } => core.album_detail(id, item_id, version_id.unwrap_or(0), "quality"),
             Self::ArtistDetail { id, item_id } => core.artist_detail(id, item_id),
+            Self::ArtistArtwork {
+                id,
+                item_id,
+                refresh_artwork,
+            } => core.artist_artwork(id, item_id, refresh_artwork),
+            Self::PrepareArtistPicture {
+                id,
+                item_id,
+                artwork_subject,
+                picture_id,
+            } => core.artist_artwork_picture(id, item_id, artwork_subject, picture_id),
+            Self::SetArtistBackground {
+                id,
+                item_id,
+                artwork_subject,
+                background_mode,
+                picture_id,
+                focal_position,
+            } => core.artist_background(
+                id,
+                item_id,
+                artwork_subject,
+                background_mode,
+                picture_id,
+                focal_position,
+            ),
+            Self::CancelRequest { id } => core.cancel(id),
             Self::SetArtistName {
                 id,
                 item_id,

@@ -166,6 +166,8 @@ struct MusicAlbumEdition: Decodable, Identifiable {
 struct MusicArtist: Decodable {
     let id: Int64
     let title: String
+    let artworkSubject: String?
+    let background: String?
     let image: String
     let biography: String
     let albums: [Release]
@@ -335,6 +337,7 @@ struct LibraryEvent: Decodable {
         case exportConflict = "export_conflict"
         case albumDetail = "album_detail"
         case artistDetail = "artist_detail"
+        case artistArtwork = "artist_artwork"
         case artistMerge = "artist_merge"
         case bookDetail = "book_detail"
         case continueSeries = "continue_series"
@@ -369,6 +372,7 @@ struct LibraryEvent: Decodable {
     let detail: VideoDetail?
     let album: MusicAlbum?
     let artist: MusicArtist?
+    let artwork: ArtistArtworkReply?
     let mergeReply: ArtistMergeReply?
     let online: Bool?
     let musicKeys: ArtistMetadataKeys?
@@ -425,6 +429,10 @@ struct LibraryRequest: Encodable {
         case exportItem = "export_item"
         case albumDetail = "album_detail"
         case artistDetail = "artist_detail"
+        case artistArtwork = "artist_artwork"
+        case prepareArtistPicture = "prepare_artist_picture"
+        case setArtistBackground = "set_artist_background"
+        case cancelRequest = "cancel_request"
         case setArtistName = "set_artist_name"
         case artistMergeCandidates = "artist_merge_candidates"
         case artistMergePreview = "artist_merge_preview"
@@ -553,6 +561,11 @@ struct LibraryRequest: Encodable {
     var limit: Int?
     var key: String?
     var provider: String?
+    var refreshArtwork: Bool?
+    var artworkSubject: String?
+    var pictureId: String?
+    var backgroundMode: String?
+    var focalPosition: Double?
     var online: Bool?
     var all: Bool?
     var includeLocked: Bool?

@@ -347,6 +347,9 @@ final class MediaLibrary: ObservableObject {
     }
 
     private var bridge: RustLibrary?
+    @Published private(set) var artistArtwork: [Int64: ArtistArtworkCollection] = [:]
+    private var artworkRequests: [UInt64: CheckedContinuation<ArtistArtworkReply, Error>] = [:]
+    private var artworkChanges: [Int64: UInt64] = [:]
     private var eventsTask: Task<Void, Never>?
     private var nextRequestID: UInt64 = 1
     private var sourceRequest: UInt64?
@@ -460,6 +463,7 @@ final class MediaLibrary: ObservableObject {
     }
 
     deinit {
+        for request in artworkRequests.values { request.resume(throwing: CancellationError()) }
         eventsTask?.cancel()
         browseDebounce?.cancel()
         searchDebounce?.cancel()
@@ -1943,6 +1947,13 @@ final class MediaLibrary: ObservableObject {
             if albumVersionID != nil { albumVersionID = album.versionId > 0 ? album.versionId : nil }
             isSwitchingAlbumFormat = false
             if needsDetailRefresh { refreshDetail() }
+        case .artistArtwork:
+            guard let id = event.requestId, let continuation = artworkRequests.removeValue(forKey: id) else { return }
+            if let artwork = event.artwork {
+                continuation.resume(returning: artwork)
+            } else {
+                continuation.resume(throwing: ArtistArtworkError.unavailable)
+            }
         case .artistDetail:
             guard let id = event.requestId, let artist = event.artist else { return }
             if artistNameEdit?.pending == id {
@@ -2236,6 +2247,10 @@ final class MediaLibrary: ObservableObject {
             if pendingOfflineGroupRefresh.remove(itemID) != nil { requestOfflineGroup(itemID) }
         case .error:
             guard let id = event.requestId else { return }
+            if let artwork = artworkRequests.removeValue(forKey: id) {
+                artwork.resume(throwing: ArtistArtworkError.message(event.message ?? String(localized: "Artwork is unavailable.")))
+                return
+            }
             if let kind = listeningRequests.first(where: { $0.value == id })?.key {
                 listeningRequests[kind] = nil
                 loadedListeningExtras.insert(kind)
@@ -3023,5 +3038,67 @@ extension MediaLibrary {
         }
         playlistError = message ?? String(localized: "Couldn’t load the playlist.")
         return true
+    }
+}
+
+extension MediaLibrary {
+    func loadArtistArtwork(_ artist: Int64, refresh: Bool = false) async throws -> ArtistArtworkCollection {
+        let change = artworkChanges[artist]
+        let reply = try await requestArtwork(.init(type: .artistArtwork, id: nextID(), itemId: artist, refreshArtwork: refresh))
+        guard let collection = reply.collection else { throw ArtistArtworkError.unavailable }
+        if change != artworkChanges[artist], let updated = artistArtwork[artist] { return updated }
+        artistArtwork[artist] = collection
+        return collection
+    }
+
+    func prepareArtistPicture(_ picture: ArtistArtworkPicture, in collection: ArtistArtworkCollection) async throws -> ArtistArtworkPicture {
+        if picture.path != nil { return picture }
+        let reply = try await requestArtwork(.init(type: .prepareArtistPicture, id: nextID(), itemId: collection.artistId,
+                                                    artworkSubject: collection.subject, pictureId: picture.id))
+        guard let resolved = reply.picture else { throw ArtistArtworkError.unavailable }
+        if var current = artistArtwork[collection.artistId], current.subject == collection.subject,
+           let index = current.pictures.firstIndex(where: { $0.id == resolved.id }) {
+            current.pictures[index] = resolved
+            artistArtwork[collection.artistId] = current
+        }
+        return resolved
+    }
+
+    func setArtistBackground(_ mode: ArtistArtworkChoice.Mode, picture: ArtistArtworkPicture?,
+                             position: Double, for collection: ArtistArtworkCollection) async throws {
+        let id = nextID()
+        let reply = try await requestArtwork(.init(type: .setArtistBackground, id: id, itemId: collection.artistId,
+                                                  artworkSubject: collection.subject, pictureId: picture?.id,
+                                                  backgroundMode: mode.rawValue, focalPosition: position))
+        guard let updated = reply.collection else { throw ArtistArtworkError.unavailable }
+        artworkChanges[collection.artistId] = id
+        artistArtwork[collection.artistId] = updated
+    }
+
+    private func requestArtwork(_ request: LibraryRequest) async throws -> ArtistArtworkReply {
+        guard let bridge, let id = request.id else { throw ArtistArtworkError.unavailable }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<ArtistArtworkReply, Error>) in
+                beginArtworkRequest(request, id: id, bridge: bridge, continuation: continuation)
+            }
+        } onCancel: {
+            Task { @MainActor [self] in cancelArtworkRequest(id) }
+        }
+    }
+
+    private func beginArtworkRequest(_ request: LibraryRequest, id: UInt64, bridge: RustLibrary,
+                                     continuation: CheckedContinuation<ArtistArtworkReply, Error>) {
+        guard !Task.isCancelled else {
+            continuation.resume(throwing: CancellationError())
+            return
+        }
+        artworkRequests[id] = continuation
+        bridge.submit(request)
+    }
+
+    private func cancelArtworkRequest(_ id: UInt64) {
+        guard let continuation = artworkRequests.removeValue(forKey: id) else { return }
+        bridge?.submit(.init(type: .cancelRequest, id: id))
+        continuation.resume(throwing: CancellationError())
     }
 }

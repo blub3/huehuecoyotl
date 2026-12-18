@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use huehuecoyotl_library::{jobs, music};
+use huehuecoyotl_library::{artist_artwork as gallery, jobs, music};
 use huehuecoyotl_metadata::MetaError;
 use huehuecoyotl_metadata::fanarttv::FanartTv;
 use huehuecoyotl_metadata::music::{ArtistExtras, MusicProvider};
@@ -252,6 +252,86 @@ async fn fetch(ps: &[Arc<dyn MusicProvider>], url: &str) -> Option<bytes::Bytes>
     None
 }
 
+pub(crate) async fn gallery_image(
+    inner: &Inner,
+    provider: &str,
+    url: &str,
+) -> Result<bytes::Bytes, crate::CoreError> {
+    let adapter = inner
+        .extras
+        .read()
+        .unwrap()
+        .providers
+        .iter()
+        .find(|(name, _)| *name == provider)
+        .map(|(_, p)| p.clone());
+    let Some(adapter) = adapter else {
+        return Err(crate::CoreError::new(
+            crate::ErrorKind::Unsupported,
+            "The artwork provider is unavailable.",
+        ));
+    };
+    adapter.image(url).await.map_err(|_| {
+        crate::CoreError::new(
+            crate::ErrorKind::NotFound,
+            "The artwork provider could not supply this image.",
+        )
+    })
+}
+
+async fn gallery_cover(
+    inner: &Arc<Inner>,
+    providers: &[Arc<dyn MusicProvider>],
+    originals: &[(String, gallery::Picture)],
+    subject: &str,
+    url: &str,
+) -> Option<(bytes::Bytes, Option<String>)> {
+    let Some((_, picture)) = originals.iter().find(|(origin, _)| origin == url) else {
+        return Some((fetch(providers, url).await?, None));
+    };
+    let mut picture = picture.clone();
+    let provider = picture.provider.clone()?;
+    let remote = picture.remote.clone()?;
+    let _guard = inner.artwork_download.lock().await;
+    let query = (provider.clone(), remote.clone());
+    if let Ok(Some(cached)) = inner
+        .lib
+        .read(move |c| gallery::cached_origin(c, &query.0, &query.1))
+        .await
+        && let Some(path) = cached.path
+        && let Ok(bytes) = tokio::fs::read(path).await
+    {
+        return Some((bytes.into(), Some(remote)));
+    }
+    let bytes = gallery_image(inner, &provider, &remote).await.ok()?;
+    let folder = crate::artist_artwork::picture_cache(inner);
+    let incoming = bytes.clone();
+    if let Ok(Ok(stored)) = tokio::task::spawn_blocking(move || {
+        crate::artist_artwork::store_bytes(&folder, &incoming, &mut picture)?;
+        Ok::<_, String>(picture)
+    })
+    .await
+    {
+        let subject = subject.to_owned();
+        let _ = inner
+            .lib
+            .write(move |c| gallery::add_picture(c, &subject, &stored))
+            .await;
+    }
+    Some((bytes, Some(remote)))
+}
+
+async fn mark_cover_origin(inner: &Inner, owner: i64, role: &'static str, origin: Option<String>) {
+    let Some(origin) = origin else { return };
+    let _ = inner.lib.write(move |c| {
+        c.execute(
+            "UPDATE artwork SET remote_path = ?3 WHERE item_id = ?1 AND role = ?2 AND local_path IS NOT NULL",
+            huehuecoyotl_library::rusqlite::params![owner, role, origin],
+        )?;
+        Ok(())
+    }).await;
+}
+
 /// Look an artist up at every provider with a key: image, background, logo and biography, and
 /// covers and disc art for the artist's albums.
 pub(crate) async fn lookup_artist(inner: &Arc<Inner>, artist: i64) -> Result<(), MetaError> {
@@ -276,28 +356,68 @@ pub(crate) async fn lookup_artist(inner: &Arc<Inner>, artist: i64) -> Result<(),
     }
     let ps: Vec<Arc<dyn MusicProvider>> = named.iter().map(|(_, p)| p.clone()).collect();
     let mut all = ArtistExtras::default();
+    let subject = format!("mb:{}", t.mbid.to_ascii_lowercase());
+    let mut originals = Vec::new();
     for (name, p) in &named {
         match p.artist_extras(&t.mbid).await {
-            Ok(Some(x)) => all.merge(x),
+            Ok(Some(x)) => {
+                for entry in &x.gallery {
+                    let album = entry.release_group.as_ref().and_then(|group| {
+                        t.albums.iter().find(|a| a.group.as_ref() == Some(group))
+                    });
+                    if (entry.release_group.is_none() || album.is_some())
+                        && let Some(picture) = crate::artist_artwork::picture_candidate(
+                            &subject,
+                            name,
+                            entry,
+                            album.map(|a| a.id),
+                        )
+                    {
+                        originals.push((entry.url.clone(), picture));
+                    }
+                }
+                all.merge(x);
+            }
             Ok(None) | Err(MetaError::NotFound) => {}
             Err(MetaError::Auth) => inner.extra_rejected(name),
             Err(e) => return Err(e),
         }
     }
+    if !originals.is_empty() {
+        let pictures = originals
+            .iter()
+            .map(|(_, picture)| picture.clone())
+            .collect::<Vec<_>>();
+        let identity = subject.clone();
+        let _ = inner
+            .lib
+            .write(move |c| {
+                let tx = c.transaction()?;
+                for picture in &pictures {
+                    gallery::add_picture(&tx, &identity, picture)?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await;
+    }
     if let Some(url) = &all.image
-        && let Some(b) = fetch(&ps, url).await
+        && let Some((b, origin)) = gallery_cover(inner, &ps, &originals, &subject, url).await
     {
         crate::worker::write_cover(inner, &inner.local, artist, Cover::Embedded(b.to_vec())).await;
+        mark_cover_origin(inner, artist, "poster", origin).await;
     }
     if let Some(url) = &all.background
-        && let Some(b) = fetch(&ps, url).await
+        && let Some((b, origin)) = gallery_cover(inner, &ps, &originals, &subject, url).await
     {
         write_backdrop(inner, artist, b).await;
+        mark_cover_origin(inner, artist, "backdrop", origin).await;
     }
     if let Some(url) = &all.logo
-        && let Some(b) = fetch(&ps, url).await
+        && let Some((b, origin)) = gallery_cover(inner, &ps, &originals, &subject, url).await
     {
         write_raw(inner, artist, "logo", b).await;
+        mark_cover_origin(inner, artist, "logo", origin).await;
     }
     // Albums: the art that came with the artist, else one lookup per album still without a
     // cover (only covers and disc art the album lacks; never over a cover it has).
@@ -322,17 +442,19 @@ pub(crate) async fn lookup_artist(inner: &Arc<Inner>, artist: i64) -> Result<(),
         }
         if !a.has_cover
             && let Some(url) = &art.cover
-            && let Some(b) = fetch(&ps, url).await
+            && let Some((b, origin)) = gallery_cover(inner, &ps, &originals, &subject, url).await
         {
             crate::worker::write_cover(inner, &inner.local, a.id, Cover::Embedded(b.to_vec()))
                 .await;
+            mark_cover_origin(inner, a.id, "poster", origin).await;
             inner.sink.post(Event::ItemChanged { item_id: a.id });
         }
         if !a.has_disc
             && let Some(url) = &art.disc
-            && let Some(b) = fetch(&ps, url).await
+            && let Some((b, origin)) = gallery_cover(inner, &ps, &originals, &subject, url).await
         {
             write_raw(inner, a.id, "disc", b).await;
+            mark_cover_origin(inner, a.id, "disc", origin).await;
         }
     }
     let bio = all.biography(&inner.language).map(str::to_string);
