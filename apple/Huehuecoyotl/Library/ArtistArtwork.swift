@@ -182,30 +182,34 @@ struct ArtistPageArtwork: ViewModifier {
             if let picture, let path = picture.path {
                 GeometryReader { geo in
                     let size = geo.size
-                    ZStack(alignment: .topLeading) {
-                        if let decoded {
-                            let ratio = CGFloat(decoded.width) / CGFloat(decoded.height)
-                            let width = max(size.width, ratio * size.height)
-                            let height = max(size.height, width / ratio)
-                            Image(decorative: decoded, scale: 1)
-                                .resizable()
-                                .frame(width: width, height: height)
-                                .offset(x: (size.width - width) * position, y: (size.height - height) * position)
+                    Color.clear
+                        .overlay(alignment: .topLeading) {
+                            if let decoded {
+                                let ratio = CGFloat(decoded.width) / CGFloat(decoded.height)
+                                let width = max(size.width, ratio * size.height)
+                                let height = width / ratio
+                                Image(decorative: decoded, scale: 1)
+                                    .resizable()
+                                    .frame(width: width, height: height)
+                                    .offset(x: (size.width - width) * position)
+                            }
                         }
-                        LinearGradient(stops: [
-                            .init(color: background, location: 0),
-                            .init(color: background.opacity(colorScheme == .dark ? 0.94 : 0.98), location: 0.36),
-                            .init(color: background.opacity(colorScheme == .dark ? 0.34 : 0.49), location: 0.70),
-                            .init(color: background.opacity(0.10), location: 1),
-                        ], startPoint: .leading, endPoint: .trailing)
-                        LinearGradient(stops: [
-                            .init(color: background.opacity(0), location: 0.25),
-                            .init(color: background.opacity(0.60), location: 0.72),
-                            .init(color: background, location: 1),
-                        ], startPoint: .top, endPoint: .bottom)
-                    }
-                    .frame(width: size.width, height: size.height, alignment: .topLeading)
-                    .clipped()
+                        .clipped()
+                        .overlay {
+                            LinearGradient(stops: [
+                                .init(color: background, location: 0),
+                                .init(color: background.opacity(colorScheme == .dark ? 0.94 : 0.98), location: 0.36),
+                                .init(color: background.opacity(colorScheme == .dark ? 0.34 : 0.49), location: 0.70),
+                                .init(color: background.opacity(0.10), location: 1),
+                            ], startPoint: .leading, endPoint: .trailing)
+                        }
+                        .overlay {
+                            LinearGradient(stops: [
+                                .init(color: background.opacity(0), location: 0.25),
+                                .init(color: background.opacity(0.60), location: 0.72),
+                                .init(color: background, location: 1),
+                            ], startPoint: .top, endPoint: .bottom)
+                        }
                 }
                 .padding(.horizontal, -22)
                 .padding(.top, -22)
@@ -487,7 +491,7 @@ struct ArtistArtworkWindow: View {
                 Button { closePreview() } label: { Label("Artwork Gallery", systemImage: "chevron.left") }
                     .buttonStyle(.link)
                 Spacer()
-                Slider(value: $position, in: 0...1) { Text("Image Position") }
+                Slider(value: $position, in: 0...1) { Text("Horizontal Position") }
                     .frame(maxWidth: 190)
             }
             .padding(14)
