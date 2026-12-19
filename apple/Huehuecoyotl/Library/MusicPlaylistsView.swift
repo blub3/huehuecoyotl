@@ -219,8 +219,9 @@ struct MusicPlaylistsView: View {
                     Text(card.isPersonal ? "Use Add to Playlist on an album or track." : "No tracks match this playlist yet.")
                         .foregroundStyle(.secondary)
                 }
+                let currentPosition = library.currentEntry(in: playlist)
                 ForEach(playlist.entries) { entry in
-                    songRow(entry, in: playlist).id(entry.position)
+                    songRow(entry, in: playlist, current: entry.position == currentPosition).id(entry.position)
                 }
                 .onMove { offsets, insertion in
                     guard offsets.count == 1, let from = offsets.first else { return }
@@ -235,29 +236,21 @@ struct MusicPlaylistsView: View {
         }
     }
 
-    private func songRow(_ entry: MusicPlaylistEntry, in playlist: MusicPlaylist) -> some View {
-        Button {
-            library.playMusicPlaylist(playlist.card, from: entry.position, session: session)
-        } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(entry.title).font(.headline)
-                    let credits = [entry.artist, entry.album].filter { !$0.isEmpty }.joined(separator: " · ")
-                    if !credits.isEmpty { Text(credits).foregroundStyle(.secondary) }
-                }
-                Spacer()
-                if !entry.format.isEmpty { Text(entry.format).foregroundStyle(.secondary) }
-                MusicDuration(milliseconds: entry.durationMs)
-            }
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(library.isPreparingMusicPlayback)
-        .contextMenu {
+    private func songRow(_ entry: MusicPlaylistEntry, in playlist: MusicPlaylist, current: Bool) -> some View {
+        let credits = [entry.artist, entry.album].filter { !$0.isEmpty }.joined(separator: " · ")
+        return MusicTrackRow(identifier: "playlist-\(entry.position)", title: entry.title, subtitle: credits,
+                             durationMs: entry.durationMs, format: entry.format,
+                             playback: current ? .init(status: session.music?.status) : nil,
+                             canPlay: !library.isPreparingMusicPlayback && !library.isChangingPlaylist) {
+            library.playMusicPlaylist(playlist.card, selected: entry, session: session)
+        } actions: {
             MusicEnqueueActions(library: library, session: session, itemID: entry.itemId)
             if entry.albumId > 0 {
                 Button("Show Album") {
+                    scrollPosition?.playlistEntry = entry.position
+                    showAlbum(entry.albumId, nil)
+                }
+                Button("Track Details…") {
                     scrollPosition?.playlistEntry = entry.position
                     showAlbum(entry.albumId, entry.itemId)
                 }

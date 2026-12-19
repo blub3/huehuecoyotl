@@ -232,39 +232,26 @@ struct LibraryCatalogView: View {
     }
 
     private func trackRow(_ item: LibraryItem) -> some View {
-        HStack(spacing: 10) {
-            Button { showItem(item) } label: {
-                HStack(spacing: 10) {
-                    LibraryArtwork(path: item.poster, symbol: "music.note", width: 40, height: 40)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(item.title).font(.headline)
-                        let credit = [item.artist, item.subtitle].filter { !$0.isEmpty }.joined(separator: " · ")
-                        if !credit.isEmpty { Text(credit).foregroundStyle(.secondary) }
-                    }
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 4) {
-                        MusicDuration(milliseconds: item.durationMs)
-                        if !item.format.isEmpty { Text(item.format).font(.callout).foregroundStyle(.secondary) }
-                    }
-                }
-                .contentShape(Rectangle())
+        let credit = [item.artist, item.subtitle].filter { !$0.isEmpty }.joined(separator: " · ")
+        let current = library.nowPlayingMusic?.id == item.id
+        return MusicTrackRow(identifier: search == nil ? "catalog-\(item.id)" : "search-\(item.id)",
+                             title: item.title, subtitle: credit, artwork: item.poster,
+                             durationMs: item.durationMs, format: item.format,
+                             playback: current ? .init(status: session.music?.status) : nil,
+                             canPlay: item.onDisk && search?.loading != true &&
+                                (search != nil || !library.isLoadingPage) && !library.isPreparingMusicPlayback) {
+            if search != nil {
+                library.playMusic(itemID: item.id, startingAt: item.id, session: session, presentsPlayer: false)
+            } else {
+                library.playTracks(startingAt: item.id, session: session, presentsPlayer: false)
             }
-            .buttonStyle(.plain)
-            .accessibilityHint("Show track details")
-            Button {
-                if search != nil { library.playMusic(itemID: item.id, session: session) }
-                else { library.playTracks(startingAt: item.id, session: session) }
-            } label: { Label("Play \(item.title)", systemImage: "play.fill").labelStyle(.iconOnly) }
-            .buttonStyle(.borderless)
-            .disabled(!item.onDisk || library.isLoadingPage || library.isPreparingMusicPlayback)
-        }
-        .padding(.vertical, 7)
-        .contextMenu {
+        } actions: {
             if item.onDisk {
                 MusicEnqueueActions(library: library, session: session, itemID: item.id)
             }
             if let albumID = item.parentId {
-                Button("Show Album") { showAlbum(albumID, item.id) }
+                Button("Show Album") { showAlbum(albumID, nil) }
+                Button("Track Details…") { showItem(item) }
             }
             MusicMatchActions(library: library, itemID: item.id, kind: .track, title: item.title, artist: item.artist)
         }

@@ -172,52 +172,40 @@ struct AlbumDetailView: View {
     }
 
     private func trackRow(_ track: MusicTrack, album: MusicAlbum) -> some View {
-        HStack(spacing: 10) {
-            Button {
-                if let openTrack { openTrack(album.id, track.id) }
-                else { play(album, from: track.id) }
-            } label: {
-                HStack(spacing: 12) {
-                    Text(track.number > 0 ? track.number.formatted() : "—").monospacedDigit()
-                        .foregroundStyle(.secondary).frame(width: 24, alignment: .trailing)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(track.title).fontWeight(track.id == trackID ? .semibold : .regular)
-                        if !track.artists.isEmpty, track.artists != album.artist {
-                            Text(track.artists).font(.callout).foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer()
-                    MusicDuration(milliseconds: track.durationMs)
-                }
-                .contentShape(Rectangle())
+        let current = library.nowPlayingMusic?.id == track.id && library.nowPlayingMusicFileID == track.fileId
+        return MusicTrackRow(identifier: "album-\(track.id)", title: track.title,
+                             subtitle: track.artists == album.artist ? "" : track.artists, number: track.number,
+                             durationMs: track.durationMs,
+                             playback: current ? .init(status: session.music?.status) : nil,
+                             highlighted: track.id == trackID, canPlay: track.fileId > 0 && canPlay(album)) {
+            guard track.fileId > 0, canPlay(album) else { return }
+            library.playMusic(itemID: album.id, startingAt: track.id, versionID: album.versionId,
+                              fileID: track.fileId, session: session, presentsPlayer: false)
+        } actions: {
+            if let openTrack, track.id != trackID {
+                Button("Track Details…") { openTrack(album.id, track.id) }
             }
-            .buttonStyle(.plain)
-            .disabled(openTrack == nil && (track.fileId == 0 || !canPlay(album)))
-            .accessibilityHint(openTrack == nil ? "Play from this track" : "Show track details")
-            if openTrack != nil {
-                Button { play(album, from: track.id) } label: {
-                    Label("Play \(track.title)", systemImage: "play.fill").labelStyle(.iconOnly)
-                }
-                .buttonStyle(.borderless)
-                .disabled(track.fileId == 0 || !canPlay(album))
-            }
-            trackMenu(track, album: album)
+            trackActions(track, album: album)
         }
-        .padding(.vertical, 7)
     }
 
     private func trackMenu(_ track: MusicTrack, album: MusicAlbum) -> some View {
         Menu {
-            if album.playable && track.fileId > 0 && !library.isSwitchingAlbumFormat {
-                MusicEnqueueActions(library: library, session: session, itemID: track.id, versionID: album.versionId)
-                Divider()
-            }
-            MusicMatchActions(library: library, itemID: track.id, kind: .track, title: track.title, artist: track.artists)
+            trackActions(track, album: album)
         } label: {
             Label("Track Actions", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
+    }
+
+    @ViewBuilder
+    private func trackActions(_ track: MusicTrack, album: MusicAlbum) -> some View {
+        if album.playable && track.fileId > 0 && !library.isSwitchingAlbumFormat {
+            MusicEnqueueActions(library: library, session: session, itemID: track.id, versionID: album.versionId)
+            Divider()
+        }
+        MusicMatchActions(library: library, itemID: track.id, kind: .track, title: track.title, artist: track.artists)
     }
 
     private func otherEditions(_ album: MusicAlbum) -> some View {

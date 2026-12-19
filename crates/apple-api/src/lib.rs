@@ -1192,6 +1192,8 @@ enum Request {
         position: u32,
         #[serde(default)]
         shuffle: bool,
+        start_track_id: Option<i64>,
+        file_id: Option<i64>,
     },
     PlaylistSave {
         id: u64,
@@ -1204,6 +1206,7 @@ enum Request {
         start_track_id: i64,
         #[serde(default)]
         version_id: i64,
+        file_id: Option<i64>,
     },
     PlayTracks {
         id: u64,
@@ -1772,22 +1775,28 @@ impl Request {
                 key,
                 position,
                 shuffle,
-            } => core.queue_play_playlist(id, &key, position, shuffle),
+                start_track_id,
+                file_id,
+            } => {
+                if let Some(track) = start_track_id {
+                    core.queue_play_playlist_entry(id, &key, position, (track, file_id));
+                } else {
+                    core.queue_play_playlist(id, &key, position, shuffle);
+                }
+            }
             Self::PlaylistSave { id, key } => core.playlist_save(id, &key),
             Self::PlayMusic {
                 id,
                 item_id,
                 start_track_id,
                 version_id,
+                file_id,
             } => {
-                core.queue_play(
-                    id,
-                    vec![item_id],
-                    start_track_id,
-                    false,
-                    version_id,
-                    "quality",
-                );
+                if start_track_id > 0 {
+                    core.queue_play_track_row(id, item_id, start_track_id, version_id, file_id);
+                } else {
+                    core.queue_play(id, vec![item_id], 0, false, version_id, "quality");
+                }
             }
             Self::PlayTracks {
                 id,

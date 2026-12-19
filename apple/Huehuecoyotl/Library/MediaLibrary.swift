@@ -329,6 +329,7 @@ final class MediaLibrary: ObservableObject {
     private struct MusicPlayback {
         let mediaID: UUID
         let ticket: MusicTicket
+        let playlistKey: String?
         var ended = false
     }
 
@@ -337,6 +338,7 @@ final class MediaLibrary: ObservableObject {
         let opensPlayer: Bool
         let presentsPlayer: Bool
         let automatic: Bool
+        let playlistKey: String?
         var cancelled = false
     }
 
@@ -419,6 +421,28 @@ final class MediaLibrary: ObservableObject {
     var isPreparingMusicPlayback: Bool { isPreparingPlayback || isChangingMusicQueue }
     var nowPlayingMusic: MusicTicket.Metadata? { musicPlayback?.ticket.entry }
     var nowPlayingMusicTicket: UInt64? { musicPlayback?.ticket.ticket }
+    var nowPlayingMusicFileID: Int64? { musicPlayback?.ticket.fileId }
+
+    func currentEntry(in playlist: MusicPlaylist) -> Int? {
+        guard let playing = musicPlayback, !playing.ended else { return nil }
+        let matches = playlist.entries.filter {
+            $0.itemId == playing.ticket.entry.id && ($0.fileId == nil || $0.fileId == playing.ticket.fileId)
+        }
+        if matches.count == 1 { return matches.first?.position }
+
+        guard playing.playlistKey == playlist.card.key, let queue = musicQueue,
+              !queue.shuffle, queue.count == playlist.card.count,
+              matches.contains(where: { $0.position == queue.position }),
+              queue.entries.contains(where: { $0.index == queue.position }),
+              queue.entries.allSatisfy({ entry in
+                  playlist.entries.indices.contains(entry.index) &&
+                      playlist.entries[entry.index].position == entry.index &&
+                      playlist.entries[entry.index].itemId == entry.trackId &&
+                      (playlist.entries[entry.index].fileId ?? 0) == entry.fileId
+              }) else { return nil }
+        return queue.position
+    }
+
     var canPlayNextMusic: Bool {
         !isPreparingMusicPlayback && musicPlayback != nil && musicQueue?.canStepForward == true
     }
@@ -1467,16 +1491,16 @@ final class MediaLibrary: ObservableObject {
     }
 
     func playMusic(itemID: Int64, startingAt trackID: Int64? = nil, versionID: Int64? = nil,
-                   session: MacPlaybackSession) {
-        guard let bridge, let id = beginMusicRequest(session: session, opensPlayer: true, presentsPlayer: true)
+                   fileID: Int64? = nil, session: MacPlaybackSession, presentsPlayer: Bool = true) {
+        guard let bridge, let id = beginMusicRequest(session: session, opensPlayer: true, presentsPlayer: presentsPlayer)
         else { return }
         bridge.submit(.init(type: .playMusic, id: id, itemId: itemID,
-                            startTrackId: trackID, versionId: versionID))
+                            startTrackId: trackID, versionId: versionID, fileId: fileID))
     }
 
-    func playTracks(startingAt trackID: Int64? = nil, session: MacPlaybackSession) {
+    func playTracks(startingAt trackID: Int64? = nil, session: MacPlaybackSession, presentsPlayer: Bool = true) {
         guard collection == .track, !isLoadingPage, !items.isEmpty, let bridge,
-              let id = beginMusicRequest(session: session, opensPlayer: true, presentsPlayer: true) else { return }
+              let id = beginMusicRequest(session: session, opensPlayer: true, presentsPlayer: presentsPlayer) else { return }
         bridge.submit(.init(type: .playTracks, id: id, startTrackId: trackID, sort: options.sort,
                             filter: options.queryFilter, text: options.terms))
     }
@@ -1510,7 +1534,7 @@ final class MediaLibrary: ObservableObject {
 
     func jumpToMusic(_ entry: MusicQueueEntry, session: MacPlaybackSession) {
         guard let bridge, containsMusicEntry(entry),
-              let id = beginMusicRequest(session: session, opensPlayer: true) else { return }
+              let id = beginMusicRequest(session: session, opensPlayer: true, playlistKey: musicPlayback?.playlistKey) else { return }
         bridge.submit(.init(type: .jumpMusic, id: id, position: entry.index))
     }
 
@@ -1533,12 +1557,14 @@ final class MediaLibrary: ObservableObject {
     func resumeMusicQueue(session: MacPlaybackSession) {
         guard let bridge, canResumeMusicQueue else { return }
         let afterEnd = musicPlayback?.ended == true
-        guard let id = beginMusicRequest(session: session, opensPlayer: true) else { return }
+        guard let id = beginMusicRequest(session: session, opensPlayer: true,
+                                         playlistKey: musicPlayback?.playlistKey) else { return }
         bridge.submit(.init(type: .resumeMusic, id: id, afterEnd: afterEnd))
     }
 
     private func beginMusicRequest(session: MacPlaybackSession, opensPlayer: Bool = false,
-                                   presentsPlayer: Bool = false, automatic: Bool = false) -> UInt64? {
+                                   presentsPlayer: Bool = false, automatic: Bool = false,
+                                   playlistKey: String? = nil) -> UInt64? {
         guard bridge != nil, musicRequest == nil else { return nil }
         if opensPlayer && !automatic {
             cancelPendingPlayback()
@@ -1546,7 +1572,7 @@ final class MediaLibrary: ObservableObject {
         }
         let id = nextID()
         musicRequest = MusicRequest(id: id, opensPlayer: opensPlayer, presentsPlayer: presentsPlayer,
-                                    automatic: automatic)
+                                    automatic: automatic, playlistKey: playlistKey)
         if !opensPlayer, let music = session.music {
             waitingForMusicSuccessor = id
             music.discardFollowing()
@@ -1556,7 +1582,7 @@ final class MediaLibrary: ObservableObject {
 
     func playNextMusic(session: MacPlaybackSession) {
         guard canPlayNextMusic, musicPlayback?.mediaID == session.mediaID, let bridge,
-              let id = beginMusicRequest(session: session, opensPlayer: true) else { return }
+              let id = beginMusicRequest(session: session, opensPlayer: true, playlistKey: musicPlayback?.playlistKey) else { return }
         bridge.submit(.init(type: .stepMusic, id: id))
     }
 
@@ -1566,7 +1592,7 @@ final class MediaLibrary: ObservableObject {
         if music.status.position >= 3, !music.status.ended {
             music.seek(to: 0)
         } else if musicQueue.position > 0,
-                  let id = beginMusicRequest(session: session, opensPlayer: true) {
+                  let id = beginMusicRequest(session: session, opensPlayer: true, playlistKey: musicPlayback?.playlistKey) {
             bridge.submit(.init(type: .stepMusic, id: id, previous: true))
         }
     }
@@ -1620,7 +1646,8 @@ final class MediaLibrary: ObservableObject {
     private func advanceMusicIfReady(session: MacPlaybackSession) {
         guard let bridge, let musicPlayback, musicPlayback.ended, musicPlayback.mediaID == session.mediaID,
               musicQueue?.hasFollowing == true, playbackRequest == nil,
-              let id = beginMusicRequest(session: session, opensPlayer: true, automatic: true) else { return }
+              let id = beginMusicRequest(session: session, opensPlayer: true, automatic: true,
+                                         playlistKey: musicPlayback.playlistKey) else { return }
         bridge.submit(.init(type: .finishMusic, id: id, ticket: musicPlayback.ticket.ticket))
     }
 
@@ -1776,7 +1803,8 @@ final class MediaLibrary: ObservableObject {
         session.close()
     }
 
-    private func openMusic(_ track: MusicTicket, next: MusicTicket?, startAt: UInt64, session: MacPlaybackSession) {
+    private func openMusic(_ track: MusicTicket, next: MusicTicket?, startAt: UInt64,
+                           playlistKey: String?, session: MacPlaybackSession) {
         guard let bridge else {
             release(track.ticket)
             if let next { release(next.ticket) }
@@ -1786,10 +1814,10 @@ final class MediaLibrary: ObservableObject {
         session.openMusic(track: track, next: next, startAt: startAt, library: bridge) { [weak self] mediaID, track in
             guard let self, self.musicPlayback != nil else { return }
             self.resetListeningRoom(keepAlbum: self.nowPlayingMusic?.albumId == track.entry.albumId)
-            self.musicPlayback = MusicPlayback(mediaID: mediaID, ticket: track)
+            self.musicPlayback = MusicPlayback(mediaID: mediaID, ticket: track, playlistKey: playlistKey)
             bridge.submit(.init(type: .advanceMusic, id: nil, ticket: track.ticket))
         }
-        musicPlayback = MusicPlayback(mediaID: session.mediaID, ticket: track)
+        musicPlayback = MusicPlayback(mediaID: session.mediaID, ticket: track, playlistKey: playlistKey)
         if let failure = session.playbackFailure { errorMessage = failure }
     }
 
@@ -1807,7 +1835,8 @@ final class MediaLibrary: ObservableObject {
                 if let next = tickets.next { release(next.ticket) }
                 return
             }
-            openMusic(track, next: tickets.next, startAt: tickets.startMs ?? 0, session: session)
+            openMusic(track, next: tickets.next, startAt: tickets.startMs ?? 0,
+                      playlistKey: request.playlistKey, session: session)
             didOpenPlayback(presentsPlayer: request.presentsPlayer)
         case .next:
             if let waitingForMusicSuccessor, waitingForMusicSuccessor != tickets.requestId {
@@ -2981,10 +3010,13 @@ extension MediaLibrary {
     }
 
     func playMusicPlaylist(_ card: MusicPlaylistCard, from position: Int = 0, shuffle: Bool = false,
-                           session: MacPlaybackSession) {
-        guard (0..<card.count).contains(position), let bridge,
-              let id = beginMusicRequest(session: session, opensPlayer: true, presentsPlayer: true) else { return }
-        bridge.submit(.init(type: .playlistPlay, id: id, position: position, shuffle: shuffle, key: card.key))
+                           selected: MusicPlaylistEntry? = nil, session: MacPlaybackSession) {
+        let start = selected?.position ?? position
+        guard (0..<card.count).contains(start), let bridge,
+              let id = beginMusicRequest(session: session, opensPlayer: true, presentsPlayer: selected == nil,
+                                         playlistKey: card.key) else { return }
+        bridge.submit(.init(type: .playlistPlay, id: id, startTrackId: selected?.itemId,
+                            position: start, shuffle: shuffle, fileId: selected?.fileId, key: card.key))
     }
 
     func saveMusicPlaylist(_ card: MusicPlaylistCard) {

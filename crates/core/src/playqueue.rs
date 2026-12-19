@@ -41,6 +41,7 @@ pub(crate) enum Op {
         key: String,
         start: usize,
         shuffle: bool,
+        selected: Option<queue::Track>,
     },
     /// Songs with their files, as they are (a playlist's).
     PlayTracks {
@@ -55,6 +56,7 @@ pub(crate) enum Op {
         text: String,
         start_item: i64,
         shuffle: bool,
+        require_start: bool,
     },
     Play {
         items: Vec<i64>,
@@ -62,6 +64,8 @@ pub(crate) enum Op {
         shuffle: bool,
         version: i64,
         preference: String,
+        require_start: bool,
+        selected_file: Option<i64>,
     },
     Insert {
         items: Vec<i64>,
@@ -223,6 +227,7 @@ async fn run(inner: &Arc<Inner>, st: &mut QueueState, op: Op, request_id: u64) -
             text,
             start_item,
             shuffle,
+            require_start,
         } => {
             let items = inner
                 .lib
@@ -244,12 +249,15 @@ async fn run(inner: &Arc<Inner>, st: &mut QueueState, op: Op, request_id: u64) -
                 shuffle,
                 version: 0,
                 preference: "quality".into(),
+                require_start,
+                selected_file: None,
             }
         }
         Op::PlayPlaylist {
             key,
             start,
             shuffle,
+            selected,
         } => {
             let now = now_ms();
             let tracks = inner
@@ -260,6 +268,12 @@ async fn run(inner: &Arc<Inner>, st: &mut QueueState, op: Op, request_id: u64) -
                 return Err(CoreError::new(
                     ErrorKind::NotFound,
                     "This playlist is empty.",
+                ));
+            }
+            if selected.is_some_and(|entry| tracks.get(start) != Some(&entry)) {
+                return Err(CoreError::new(
+                    ErrorKind::NotFound,
+                    "The selected playlist entry has changed.",
                 ));
             }
             Op::PlayTracks {
@@ -296,13 +310,23 @@ async fn run(inner: &Arc<Inner>, st: &mut QueueState, op: Op, request_id: u64) -
             shuffle,
             version,
             preference,
+            require_start,
+            selected_file,
         } => {
             let tracks = expand(items, version, preference).await?;
             if tracks.is_empty() {
                 return Err(CoreError::new(ErrorKind::NotFound, "nothing to play"));
             }
-            let start = match tracks.iter().position(|t| t.0 == start_item) {
+            let start = match tracks.iter().position(|&(id, file)| {
+                id == start_item && selected_file.is_none_or(|selected| file == Some(selected))
+            }) {
                 Some(i) => i,
+                None if require_start => {
+                    return Err(CoreError::new(
+                        ErrorKind::NotFound,
+                        "The selected track is no longer available.",
+                    ));
+                }
                 None if shuffle => (seed() % tracks.len() as u64) as usize,
                 None => 0,
             };
@@ -500,9 +524,35 @@ impl Core {
                 shuffle,
                 version,
                 preference: preference.to_string(),
+                require_start: false,
+                selected_file: None,
             },
         );
     }
+
+    /// Play a selected macOS track row. A stale selection must never start another track.
+    pub fn queue_play_track_row(
+        &self,
+        request_id: u64,
+        item: i64,
+        track: i64,
+        version: i64,
+        file: Option<i64>,
+    ) {
+        self.queue_op(
+            request_id,
+            Op::Play {
+                items: vec![item],
+                start_item: track,
+                shuffle: false,
+                version,
+                preference: "quality".into(),
+                require_start: true,
+                selected_file: file,
+            },
+        );
+    }
+
     /// Issue #80: play what `browse_items` would list for these arguments, from `start_item`
     /// (0: the first, or a random one with shuffle).
     pub fn queue_play_query(
@@ -522,6 +572,7 @@ impl Core {
                 text: String::new(),
                 start_item,
                 shuffle,
+                require_start: false,
             },
         );
     }
@@ -543,6 +594,7 @@ impl Core {
                 text,
                 start_item,
                 shuffle: false,
+                require_start: start_item > 0,
             },
         );
     }
