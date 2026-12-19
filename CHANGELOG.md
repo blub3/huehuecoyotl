@@ -50,6 +50,7 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 - Show a single Library back control in macOS Now Playing for music.
 - Play tracks directly from macOS library rows, with a current-track indicator and independent More Actions.
 - Show the original stone-carved Huehuecoyotl artwork in the macOS sidebar when there is room.
+- Package macOS test builds in a Carved Stone drag-and-drop DMG with a custom volume icon.
 
 ## 3.1.0 – 2026-12-05 (Linux and Windows)
 

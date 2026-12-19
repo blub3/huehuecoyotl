@@ -260,6 +260,9 @@ Press **⌘O** to pick a file, use Finder’s **Open With** for registered forma
 or press **⌘L** to enter a media URL. The player opens selected media for reading,
 and remembered media-source bookmarks grant read-only access.
 The development bundle and build products live under the repository’s ignored `build/` directory.
+Build and validate a fresh Carved Stone DMG after each completed macOS milestone.
+See the [macOS DMG workflow](../packaging/macos/README.md) for the build command,
+installation, and distribution signing.
 
 Try an H.264/AAC MP4 or an MP3 first. Container and codec support follows the OS and
 hardware. The first library views list movies and shows from local folders, drives,
