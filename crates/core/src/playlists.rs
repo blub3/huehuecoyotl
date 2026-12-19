@@ -179,6 +179,26 @@ impl Core {
                 key: key.to_string(),
                 start: start as usize,
                 shuffle,
+                selected: None,
+            },
+        );
+    }
+
+    /// Play the selected occurrence only if the playlist still has the same entry there.
+    pub fn queue_play_playlist_entry(
+        &self,
+        request_id: u64,
+        key: &str,
+        position: u32,
+        entry: queue::Track,
+    ) {
+        self.queue_op(
+            request_id,
+            Op::PlayPlaylist {
+                key: key.to_string(),
+                start: position as usize,
+                shuffle: false,
+                selected: Some(entry),
             },
         );
     }

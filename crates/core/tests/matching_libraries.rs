@@ -61,7 +61,9 @@ fn answer(rx: &Receiver<Event>, id: u64) -> Event {
     let deadline = Instant::now() + Duration::from_secs(20);
     while let Ok(e) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         match &e {
-            Event::MusicDetail { request_id, .. } | Event::Error { request_id, .. }
+            Event::MusicDetail { request_id, .. }
+            | Event::MusicOnline { request_id, .. }
+            | Event::Error { request_id, .. }
                 if *request_id == id =>
             {
                 return e;
@@ -244,6 +246,8 @@ struct Mb {
     calls: Mutex<Vec<String>>,
     /// "Odd" is found once this is set.
     found: AtomicBool,
+    pending_odd: Mutex<Option<(Arc<tokio::sync::Semaphore>, bool)>>,
+    pending_release: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
 }
 
 fn release(id: &str, title: &str, artist: &str) -> Release {
@@ -275,7 +279,13 @@ fn release(id: &str, title: &str, artist: &str) -> Release {
 #[async_trait]
 impl MusicProvider for Mb {
     async fn release(&self, id: &str) -> Result<Release> {
+        let pending = self.pending_release.lock().unwrap().clone();
         self.calls.lock().unwrap().push(format!("release {id}"));
+        if id == "odd-release"
+            && let Some(gate) = pending
+        {
+            let _permit = gate.acquire().await.unwrap();
+        }
         Ok(if id == "odd-release" {
             release(id, "Odd", "Band")
         } else {
@@ -288,7 +298,18 @@ impl MusicProvider for Mb {
         title: &str,
         tracks: Option<u32>,
     ) -> Result<Vec<ReleaseHit>> {
+        let pending = self.pending_odd.lock().unwrap().clone();
         self.calls.lock().unwrap().push(format!("search {title}"));
+        if title == "Odd"
+            && let Some((gate, fail)) = pending
+        {
+            let _permit = gate.acquire().await.unwrap();
+            if fail {
+                return Err(huehuecoyotl_metadata::MetaError::Network(
+                    "fixture lookup failed".into(),
+                ));
+            }
+        }
         let hit = |id: &str| ReleaseHit {
             id: id.into(),
             title: title.into(),
@@ -320,6 +341,132 @@ impl MusicProvider for Mb {
             vec![]
         })
     }
+}
+
+#[test]
+fn music_review_lists_saved_suggestions_and_rejects_an_outdated_choice() {
+    use huehuecoyotl_library::music::{Candidate, set_review};
+
+    let d = tempfile::tempdir().unwrap();
+    let (core, rx) = open(d.path());
+    let mb = Arc::new(Mb::default());
+    core.set_music_provider(mb.clone());
+    let mut db = Connection::open(d.path().join("library.db")).unwrap();
+    db.execute_batch(
+        "INSERT INTO item(id, kind, title, sort_title) VALUES
+           (10, 'album', 'Odd', 'odd'), (11, 'album', 'Second', 'second'),
+           (12, 'movie', 'Film', 'film'), (13, 'album', 'Manual', 'manual');
+         UPDATE item SET match_state = 'needs_review' WHERE id IN (12, 13);
+         UPDATE item SET locked = 1 WHERE id = 13;",
+    )
+    .unwrap();
+    let candidate = |id: &str, score| Candidate {
+        id: id.into(),
+        title: "Edition".into(),
+        artist: "Band".into(),
+        tracks: Some(1),
+        score,
+        ..Default::default()
+    };
+    let suggestions = [
+        candidate("other-release", 0.7),
+        candidate("odd-release", 0.9),
+    ];
+    set_review(&mut db, 10, &suggestions).unwrap();
+    set_review(&mut db, 11, &[]).unwrap();
+    let queue = |id| {
+        core.music_review(id);
+        let Event::MusicDetail { kind, json, .. } = answer(&rx, id) else {
+            panic!("expected a music review queue");
+        };
+        assert_eq!(kind, "musicReview");
+        serde_json::from_str::<Value>(&json).unwrap()
+    };
+
+    core.set_music_online(100, false);
+    assert!(matches!(
+        answer(&rx, 100),
+        Event::MusicOnline { online: false, .. }
+    ));
+    let original = queue(101);
+    assert_eq!(original.as_array().unwrap().len(), 2);
+    assert_eq!(original[0]["id"], 10);
+    assert_eq!(original[0]["search"]["candidates"][0]["id"], "odd-release");
+    assert_eq!(
+        original[0]["search"]["candidates"][0]["savedDetails"],
+        "Band · 1 tracks"
+    );
+    assert!(
+        original[1]["search"]["candidates"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(mb.calls.lock().unwrap().is_empty());
+    core.set_music_online(102, true);
+    assert!(matches!(
+        answer(&rx, 102),
+        Event::MusicOnline { online: true, .. }
+    ));
+
+    let choose = |request, item, id, revision| {
+        core.match_choose(
+            request,
+            item,
+            &serde_json::json!({"id": id, "reviewRevision": revision}).to_string(),
+        );
+    };
+    set_review(&mut db, 10, &suggestions).unwrap();
+    choose(
+        103,
+        10,
+        "odd-release",
+        original[0]["revision"].as_i64().unwrap(),
+    );
+    assert!(matches!(answer(&rx, 103), Event::Error { .. }));
+
+    let fresh = queue(104);
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *mb.pending_release.lock().unwrap() = Some(gate.clone());
+    choose(
+        105,
+        10,
+        "odd-release",
+        fresh[0]["revision"].as_i64().unwrap(),
+    );
+    poll("album review lookup started", || {
+        mb.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|call| call == "release odd-release")
+            .then_some(())
+    });
+    // Another edit completes while the stale selection is waiting for MusicBrainz.
+    core.match_choose(106, 10, r#"{"id":"manual-release"}"#);
+    assert!(matches!(answer(&rx, 106), Event::MusicDetail { .. }));
+    gate.add_permits(1);
+    assert!(matches!(answer(&rx, 105), Event::Error { .. }));
+    let pending = queue(107);
+    assert_eq!(pending.as_array().unwrap().len(), 1);
+    assert_eq!(pending[0]["id"], 11);
+
+    // The fallback search can supply a release that was absent from the saved list.
+    choose(
+        108,
+        11,
+        "searched-release",
+        pending[0]["revision"].as_i64().unwrap(),
+    );
+    assert!(matches!(answer(&rx, 108), Event::MusicDetail { .. }));
+    assert!(queue(109).as_array().unwrap().is_empty());
+    assert_eq!(
+        huehuecoyotl_library::matching::external(&db, 10, "musicbrainz", "release")
+            .unwrap()
+            .as_deref(),
+        Some("manual-release")
+    );
+    assert!(huehuecoyotl_library::matching::locked(&db, 11).unwrap());
 }
 
 #[test]
@@ -363,9 +510,13 @@ fn music_runs_skip_chosen_albums_and_send_nothing_offline() {
         )?;
         let odd = query::<String>(
             &db,
-            "SELECT match_state FROM item WHERE kind = 'album' AND title = 'Odd'",
+            "SELECT match_state FROM item WHERE kind = 'album' AND title = 'Odd' AND meta_fetched_at IS NOT NULL",
         )?;
-        (named == "matched" && odd == "unmatched").then_some(())
+        let jobs = query::<i64>(
+            &db,
+            "SELECT count(*) FROM job WHERE kind = 'music_match' AND state IN ('queued', 'running')",
+        )?;
+        (named == "matched" && odd == "unmatched" && jobs == 0).then_some(())
     });
     // The user chose Named's match.
     Connection::open(&db)
@@ -399,6 +550,118 @@ fn music_runs_skip_chosen_albums_and_send_nothing_offline() {
     assert!(
         !calls.iter().any(|c| c.contains("Named")),
         "the chosen album is not asked for: {calls:?}"
+    );
+
+    // Let the last successful job finish its bookkeeping before starting another run.
+    poll("first run drained", || {
+        query::<i64>(&db, "SELECT count(*) FROM job WHERE kind = 'rematch_music'")
+            .filter(|&n| n == 0)
+    });
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *mb.pending_odd.lock().unwrap() = Some((gate.clone(), true));
+    mb.calls.lock().unwrap().clear();
+    next += 1;
+    core.rematch_library(next, "music", true, false);
+    answer(&rx, next);
+    poll("lookup started", || {
+        mb.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|call| call == "search Odd")
+            .then_some(())
+    });
+    next += 1;
+    core.rematch_library(next, "music", true, true);
+    assert!(matches!(answer(&rx, next), Event::Error { .. }));
+    next += 1;
+    core.rematch_stop(next, "music");
+    answer(&rx, next);
+    let stopped = finished_run(&core, &rx, "music", &mut next);
+    assert_eq!(stopped["run"]["state"], "stopped");
+    assert_eq!(stopped["inFlight"], true);
+    next += 1;
+    core.rematch_library(next, "music", true, true);
+    assert!(matches!(answer(&rx, next), Event::Error { .. }));
+    *mb.pending_odd.lock().unwrap() = None;
+    gate.add_permits(1);
+    poll("stopped lookup removed without retry", || {
+        query::<i64>(&db, "SELECT count(*) FROM job WHERE kind = 'rematch_music'")
+            .filter(|&n| n == 0)
+    });
+    assert_eq!(
+        finished_run(&core, &rx, "music", &mut next)["inFlight"],
+        false
+    );
+
+    // Explicitly including manual matches allows a confident correction in a new run.
+    Connection::open(&db)
+        .unwrap()
+        .execute(
+            "UPDATE external_id SET value = value || '-previous' WHERE provider = 'musicbrainz'
+             AND kind IN ('release', 'release_group') AND item_id = (SELECT id FROM item WHERE title = 'Named' AND kind = 'album')",
+            [],
+        )
+        .unwrap();
+    next += 1;
+    core.rematch_library(next, "music", true, true);
+    answer(&rx, next);
+    let included = finished_run(&core, &rx, "music", &mut next);
+    assert_eq!(included["run"]["changed"], 1);
+    assert_eq!(
+        query::<i64>(
+            &db,
+            "SELECT locked FROM item WHERE kind = 'album' AND title = 'Named'"
+        ),
+        Some(0)
+    );
+
+    // A user can choose a match while the provider is still answering a protected run.
+    poll("included run drained", || {
+        query::<i64>(&db, "SELECT count(*) FROM job WHERE kind = 'rematch_music'")
+            .filter(|&n| n == 0)
+    });
+    let odd: i64 = query(
+        &db,
+        "SELECT id FROM item WHERE kind = 'album' AND title = 'Odd'",
+    )
+    .unwrap();
+    Connection::open(&db)
+        .unwrap()
+        .execute(
+            "UPDATE external_id SET value = value || '-previous' WHERE provider = 'musicbrainz'
+             AND kind IN ('release', 'release_group') AND item_id = ?1",
+            [odd],
+        )
+        .unwrap();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *mb.pending_odd.lock().unwrap() = Some((gate.clone(), false));
+    mb.calls.lock().unwrap().clear();
+    next += 1;
+    core.rematch_library(next, "music", true, false);
+    answer(&rx, next);
+    poll("protected lookup started", || {
+        mb.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|call| call == "search Odd")
+            .then_some(())
+    });
+    next += 1;
+    core.match_choose(next, odd, r#"{"id":"manual-odd","kind":"release"}"#);
+    assert!(matches!(answer(&rx, next), Event::MusicDetail { .. }));
+    *mb.pending_odd.lock().unwrap() = None;
+    gate.add_permits(1);
+    let protected = finished_run(&core, &rx, "music", &mut next);
+    assert_eq!(protected["run"]["changed"], 0);
+    assert_eq!(
+        query::<i64>(&db, &format!("SELECT locked FROM item WHERE id = {odd}")),
+        Some(1)
+    );
+    assert_eq!(
+        query::<String>(&db, &format!("SELECT value FROM external_id WHERE provider='musicbrainz' AND kind='release' AND item_id={odd}")).as_deref(),
+        Some("manual-odd")
     );
 
     // Online information off: refused, nothing sent.

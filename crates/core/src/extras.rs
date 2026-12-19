@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use huehuecoyotl_library::{jobs, music};
+use huehuecoyotl_library::{artist_artwork as gallery, jobs, music};
 use huehuecoyotl_metadata::MetaError;
 use huehuecoyotl_metadata::fanarttv::FanartTv;
 use huehuecoyotl_metadata::music::{ArtistExtras, MusicProvider};
@@ -34,7 +34,8 @@ pub(crate) fn display_name(name: &str) -> &'static str {
 }
 
 /// A provider's state in Settings: `none`, `keystore`, `session` (the keystore could not keep
-/// the key; it works until the app closes) or `rejected` (the service no longer accepts it).
+/// the key; it works until the app closes), `unavailable` (the keystore needs access),
+/// or `rejected` (the service no longer accepts it).
 #[derive(Default)]
 pub(crate) struct Extras {
     providers: Vec<(&'static str, Arc<dyn MusicProvider>)>,
@@ -69,6 +70,15 @@ fn static_name(name: &str) -> Option<&'static str> {
     PROVIDERS.iter().copied().find(|n| *n == name)
 }
 
+fn requested_provider(name: &str) -> Result<&'static str, crate::CoreError> {
+    static_name(name).ok_or_else(|| {
+        crate::CoreError::new(
+            crate::ErrorKind::Unsupported,
+            "Unknown artist metadata provider.",
+        )
+    })
+}
+
 fn make(inner: &Inner, name: &str, key: &str) -> Result<Arc<dyn MusicProvider>, MetaError> {
     let v = env!("CARGO_PKG_VERSION");
     let bases = inner.extras.read().unwrap().bases.clone();
@@ -96,19 +106,30 @@ impl Inner {
 
     /// At start-up: the stored keys (from the keystore; none with the keystore off).
     pub(crate) async fn load_music_keys(self: &Arc<Self>) {
-        for &name in PROVIDERS {
-            let r = credential(name);
-            let key = tokio::task::spawn_blocking(move || secrets::load_password(&r))
-                .await
-                .unwrap_or_default();
-            if key.trim().is_empty() {
-                continue;
-            }
-            match make(self, name, &key) {
-                Ok(p) => self.extras.write().unwrap().set(name, Some(p), "keystore"),
-                Err(e) => tracing::warn!(provider = name, "provider not available: {e}"),
-            }
-        }
+        self.extras_loaded
+            .get_or_init(|| async {
+                for &name in PROVIDERS {
+                    let reference = credential(name);
+                    let result = tokio::task::spawn_blocking(move || {
+                        secrets::load_password_with_access(
+                            &reference,
+                            secrets::KeychainAccess::Silent,
+                        )
+                    })
+                    .await;
+                    match result {
+                        Ok(Ok(key)) if key.trim().is_empty() => {}
+                        Ok(Ok(key)) => match make(self, name, &key) {
+                            Ok(p) => self.extras.write().unwrap().set(name, Some(p), "keystore"),
+                            Err(e) => {
+                                tracing::warn!(provider = name, "provider not available: {e}")
+                            }
+                        },
+                        _ => self.extras.write().unwrap().set(name, None, "unavailable"),
+                    }
+                }
+            })
+            .await;
     }
 
     /// A provider rejected its key during a lookup: it stops, and Settings says so.
@@ -231,6 +252,86 @@ async fn fetch(ps: &[Arc<dyn MusicProvider>], url: &str) -> Option<bytes::Bytes>
     None
 }
 
+pub(crate) async fn gallery_image(
+    inner: &Inner,
+    provider: &str,
+    url: &str,
+) -> Result<bytes::Bytes, crate::CoreError> {
+    let adapter = inner
+        .extras
+        .read()
+        .unwrap()
+        .providers
+        .iter()
+        .find(|(name, _)| *name == provider)
+        .map(|(_, p)| p.clone());
+    let Some(adapter) = adapter else {
+        return Err(crate::CoreError::new(
+            crate::ErrorKind::Unsupported,
+            "The artwork provider is unavailable.",
+        ));
+    };
+    adapter.image(url).await.map_err(|_| {
+        crate::CoreError::new(
+            crate::ErrorKind::NotFound,
+            "The artwork provider could not supply this image.",
+        )
+    })
+}
+
+async fn gallery_cover(
+    inner: &Arc<Inner>,
+    providers: &[Arc<dyn MusicProvider>],
+    originals: &[(String, gallery::Picture)],
+    subject: &str,
+    url: &str,
+) -> Option<(bytes::Bytes, Option<String>)> {
+    let Some((_, picture)) = originals.iter().find(|(origin, _)| origin == url) else {
+        return Some((fetch(providers, url).await?, None));
+    };
+    let mut picture = picture.clone();
+    let provider = picture.provider.clone()?;
+    let remote = picture.remote.clone()?;
+    let _guard = inner.artwork_download.lock().await;
+    let query = (provider.clone(), remote.clone());
+    if let Ok(Some(cached)) = inner
+        .lib
+        .read(move |c| gallery::cached_origin(c, &query.0, &query.1))
+        .await
+        && let Some(path) = cached.path
+        && let Ok(bytes) = tokio::fs::read(path).await
+    {
+        return Some((bytes.into(), Some(remote)));
+    }
+    let bytes = gallery_image(inner, &provider, &remote).await.ok()?;
+    let folder = crate::artist_artwork::picture_cache(inner);
+    let incoming = bytes.clone();
+    if let Ok(Ok(stored)) = tokio::task::spawn_blocking(move || {
+        crate::artist_artwork::store_bytes(&folder, &incoming, &mut picture)?;
+        Ok::<_, String>(picture)
+    })
+    .await
+    {
+        let subject = subject.to_owned();
+        let _ = inner
+            .lib
+            .write(move |c| gallery::add_picture(c, &subject, &stored))
+            .await;
+    }
+    Some((bytes, Some(remote)))
+}
+
+async fn mark_cover_origin(inner: &Inner, owner: i64, role: &'static str, origin: Option<String>) {
+    let Some(origin) = origin else { return };
+    let _ = inner.lib.write(move |c| {
+        c.execute(
+            "UPDATE artwork SET remote_path = ?3 WHERE item_id = ?1 AND role = ?2 AND local_path IS NOT NULL",
+            huehuecoyotl_library::rusqlite::params![owner, role, origin],
+        )?;
+        Ok(())
+    }).await;
+}
+
 /// Look an artist up at every provider with a key: image, background, logo and biography, and
 /// covers and disc art for the artist's albums.
 pub(crate) async fn lookup_artist(inner: &Arc<Inner>, artist: i64) -> Result<(), MetaError> {
@@ -255,28 +356,68 @@ pub(crate) async fn lookup_artist(inner: &Arc<Inner>, artist: i64) -> Result<(),
     }
     let ps: Vec<Arc<dyn MusicProvider>> = named.iter().map(|(_, p)| p.clone()).collect();
     let mut all = ArtistExtras::default();
+    let subject = format!("mb:{}", t.mbid.to_ascii_lowercase());
+    let mut originals = Vec::new();
     for (name, p) in &named {
         match p.artist_extras(&t.mbid).await {
-            Ok(Some(x)) => all.merge(x),
+            Ok(Some(x)) => {
+                for entry in &x.gallery {
+                    let album = entry.release_group.as_ref().and_then(|group| {
+                        t.albums.iter().find(|a| a.group.as_ref() == Some(group))
+                    });
+                    if (entry.release_group.is_none() || album.is_some())
+                        && let Some(picture) = crate::artist_artwork::picture_candidate(
+                            &subject,
+                            name,
+                            entry,
+                            album.map(|a| a.id),
+                        )
+                    {
+                        originals.push((entry.url.clone(), picture));
+                    }
+                }
+                all.merge(x);
+            }
             Ok(None) | Err(MetaError::NotFound) => {}
             Err(MetaError::Auth) => inner.extra_rejected(name),
             Err(e) => return Err(e),
         }
     }
+    if !originals.is_empty() {
+        let pictures = originals
+            .iter()
+            .map(|(_, picture)| picture.clone())
+            .collect::<Vec<_>>();
+        let identity = subject.clone();
+        let _ = inner
+            .lib
+            .write(move |c| {
+                let tx = c.transaction()?;
+                for picture in &pictures {
+                    gallery::add_picture(&tx, &identity, picture)?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await;
+    }
     if let Some(url) = &all.image
-        && let Some(b) = fetch(&ps, url).await
+        && let Some((b, origin)) = gallery_cover(inner, &ps, &originals, &subject, url).await
     {
         crate::worker::write_cover(inner, &inner.local, artist, Cover::Embedded(b.to_vec())).await;
+        mark_cover_origin(inner, artist, "poster", origin).await;
     }
     if let Some(url) = &all.background
-        && let Some(b) = fetch(&ps, url).await
+        && let Some((b, origin)) = gallery_cover(inner, &ps, &originals, &subject, url).await
     {
         write_backdrop(inner, artist, b).await;
+        mark_cover_origin(inner, artist, "backdrop", origin).await;
     }
     if let Some(url) = &all.logo
-        && let Some(b) = fetch(&ps, url).await
+        && let Some((b, origin)) = gallery_cover(inner, &ps, &originals, &subject, url).await
     {
         write_raw(inner, artist, "logo", b).await;
+        mark_cover_origin(inner, artist, "logo", origin).await;
     }
     // Albums: the art that came with the artist, else one lookup per album still without a
     // cover (only covers and disc art the album lacks; never over a cover it has).
@@ -301,17 +442,19 @@ pub(crate) async fn lookup_artist(inner: &Arc<Inner>, artist: i64) -> Result<(),
         }
         if !a.has_cover
             && let Some(url) = &art.cover
-            && let Some(b) = fetch(&ps, url).await
+            && let Some((b, origin)) = gallery_cover(inner, &ps, &originals, &subject, url).await
         {
             crate::worker::write_cover(inner, &inner.local, a.id, Cover::Embedded(b.to_vec()))
                 .await;
+            mark_cover_origin(inner, a.id, "poster", origin).await;
             inner.sink.post(Event::ItemChanged { item_id: a.id });
         }
         if !a.has_disc
             && let Some(url) = &art.disc
-            && let Some(b) = fetch(&ps, url).await
+            && let Some((b, origin)) = gallery_cover(inner, &ps, &originals, &subject, url).await
         {
             write_raw(inner, a.id, "disc", b).await;
+            mark_cover_origin(inner, a.id, "disc", origin).await;
         }
     }
     let bio = all.biography(&inner.language).map(str::to_string);
@@ -341,6 +484,44 @@ impl Core {
     /// Which optional music providers have a key (never the key itself).
     pub fn music_keys(&self, request_id: u64) {
         self.spawn(request_id, move |inner| async move {
+            inner.load_music_keys().await;
+            Ok(keys_event(&inner, request_id, ""))
+        });
+    }
+
+    /// Reopen a saved provider key when the user explicitly authorizes keystore access.
+    pub fn authorize_music_key(&self, request_id: u64, provider: &str) {
+        let provider = provider.to_string();
+        self.spawn(request_id, move |inner| async move {
+            let name = requested_provider(&provider)?;
+            inner.load_music_keys().await;
+            let reference = credential(name);
+            let result = tokio::task::spawn_blocking(move || {
+                secrets::load_password_with_access(
+                    &reference,
+                    secrets::KeychainAccess::UserRequested,
+                )
+            })
+            .await;
+            let Ok(Ok(key)) = result else {
+                return Ok(keys_event(
+                    &inner,
+                    request_id,
+                    "The saved key could not be opened.",
+                ));
+            };
+            if key.trim().is_empty() {
+                inner.extras.write().unwrap().set(name, None, "none");
+                return Ok(keys_event(
+                    &inner,
+                    request_id,
+                    "There is no saved key for this provider.",
+                ));
+            }
+            let p = make(&inner, name, &key)
+                .map_err(|e| crate::CoreError::new(crate::ErrorKind::Internal, e.to_string()))?;
+            inner.extras.write().unwrap().set(name, Some(p), "keystore");
+            enqueue_artists(&inner, &[]).await;
             Ok(keys_event(&inner, request_id, ""))
         });
     }
@@ -350,16 +531,21 @@ impl Core {
     pub fn set_music_key(&self, request_id: u64, provider: &str, key: &str) {
         let (provider, key) = (provider.to_string(), key.trim().to_string());
         self.spawn(request_id, move |inner| async move {
-            let Some(name) = static_name(&provider) else {
-                return Err(crate::CoreError::new(
-                    crate::ErrorKind::Unsupported,
-                    format!("unknown provider {provider}"),
-                ));
-            };
+            let name = requested_provider(&provider)?;
+            inner.load_music_keys().await;
             let shown = display_name(name);
             let r = credential(name);
             if key.is_empty() {
-                let _ = tokio::task::spawn_blocking(move || secrets::delete_password(&r)).await;
+                let result =
+                    tokio::task::spawn_blocking(move || secrets::remove_selected_password(&r))
+                        .await;
+                if !matches!(result, Ok(Ok(()))) {
+                    return Ok(keys_event(
+                        &inner,
+                        request_id,
+                        "The saved key could not be removed.",
+                    ));
+                }
                 inner.extras.write().unwrap().set(name, None, "none");
                 return Ok(keys_event(&inner, request_id, ""));
             }
@@ -378,9 +564,15 @@ impl Core {
             if let Some(m) = message {
                 return Ok(keys_event(&inner, request_id, &m));
             }
-            let stored = tokio::task::spawn_blocking(move || secrets::store_password(&r, &key))
-                .await
-                .unwrap_or_else(|_| Err("internal error".into()));
+            let stored = tokio::task::spawn_blocking(move || {
+                secrets::store_password_with_access(
+                    &r,
+                    &key,
+                    secrets::KeychainAccess::UserRequested,
+                )
+            })
+            .await
+            .unwrap_or_else(|_| Err("internal error".into()));
             let (state, message) = match stored {
                 Ok(()) => ("keystore", String::new()),
                 Err(warn) => ("session", warn),

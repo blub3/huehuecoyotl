@@ -5,10 +5,11 @@
 
 use std::sync::Arc;
 
-use huehuecoyotl_library::{jobs, music};
+use huehuecoyotl_library::{catalog, jobs, music};
 use huehuecoyotl_metadata::MetaError;
 use huehuecoyotl_metadata::music::{Decision, MusicProvider, Release, decide};
 use huehuecoyotl_scanner::music::Cover;
+use huehuecoyotl_vfs::VPath;
 use serde_json::json;
 
 use crate::{Core, Event, Inner};
@@ -167,16 +168,22 @@ pub(crate) async fn match_album(inner: &Arc<Inner>, mut album: i64) -> Result<()
             let f = facts(&r);
             // Issue #147: other copies of this release join this album (the oldest remains);
             // other editions of its group stay albums of their own.
-            let (kept, followed) = inner
+            let matched = inner
                 .lib
                 .write(move |c| {
+                    if huehuecoyotl_library::matching::locked(c, album)? {
+                        return Ok(None);
+                    }
                     let followed = music::apply_release(c, album, &f)?;
                     let kept = huehuecoyotl_library::versions::merge_same_release(c, album)?;
                     crate::music_matching::move_via(c, album, kept)?;
-                    Ok((kept, followed))
+                    Ok(Some((kept, followed)))
                 })
                 .await
                 .map_err(db)?;
+            let Some((kept, followed)) = matched else {
+                return Ok(());
+            };
             album = kept;
             release = Some(r);
             // Issue #12: the album's artists now have their MusicBrainz ids. Issue #106: artists
@@ -258,8 +265,106 @@ impl Core {
                     "fileId": v.file,
                     "color": color,
                     "peaks": v.waveform.unwrap_or_default(),
+                    "artistPhoto": v.artist_photo,
                 })
                 .to_string(),
+            })
+        });
+    }
+
+    /// Optional sidecars for a file already selected for playback. Use the same source
+    /// connection and path as the audio, including non-mounted SMB sources.
+    pub fn music_playback_sidecar(&self, request_id: u64, track: i64, file: i64, cover: bool) {
+        self.spawn(request_id, move |inner| async move {
+            let target = inner.lib.read(move |c| music::file_target(c, file)).await?;
+            let data = match target {
+                Some((source_id, kind, path, _, owner)) if owner == track => {
+                    let path = VPath::new(path);
+                    let stem = path
+                        .file_name()
+                        .rsplit_once('.')
+                        .map_or(path.file_name(), |(name, _)| name);
+                    let names = if cover {
+                        vec![
+                            format!("{stem}.back.jpg"),
+                            format!("{stem}.back.png"),
+                            "back.jpg".into(),
+                            "back.jpeg".into(),
+                            "back.png".into(),
+                        ]
+                    } else {
+                        vec![format!("{stem}.lrc")]
+                    };
+                    let parent = path.parent().unwrap_or_else(|| VPath::new("/"));
+                    let maximum = if cover { 2 * 1024 * 1024 } else { 128 * 1024 };
+                    async {
+                        let source = inner.background_source(source_id, &kind).await.ok()?;
+                        let entries = source.list(&parent).await.ok()?;
+                        let entry = names.iter().find_map(|name| {
+                            entries.iter().find(|entry| {
+                                !entry.is_dir
+                                    && entry.name.eq_ignore_ascii_case(name)
+                                    && (1..=maximum).contains(&entry.size)
+                            })
+                        })?;
+                        let bytes = source
+                            .read_at(&entry.path, 0, entry.size as u32)
+                            .await
+                            .ok()?;
+                        (bytes.len() as u64 == entry.size).then_some(bytes)
+                    }
+                    .await
+                }
+                _ => None,
+            };
+            let response = if cover {
+                if let Some(bytes) = &data {
+                    // A reverse already opened in Sleeve Desk is also available offline in the gallery.
+                    if let Ok(Some(album)) = inner
+                        .lib
+                        .read(move |c| {
+                            use huehuecoyotl_library::rusqlite::OptionalExtension;
+                            Ok(c.query_row(
+                                "SELECT parent_id FROM item t WHERE id = ?1 AND kind = 'track'
+                                    AND NOT EXISTS (SELECT 1 FROM artwork w
+                                        WHERE w.item_id = t.parent_id AND w.role = 'back')",
+                                [track],
+                                |r| r.get::<_, Option<i64>>(0),
+                            )
+                            .optional()?
+                            .flatten())
+                        })
+                        .await
+                    {
+                        let directory = crate::artist_artwork::picture_cache(&inner);
+                        let image = bytes.clone();
+                        if let Ok(Ok(picture)) = tokio::task::spawn_blocking(move || {
+                            let mut picture =
+                                huehuecoyotl_library::artist_artwork::Picture::default();
+                            crate::artist_artwork::store_bytes(&directory, &image, &mut picture)?;
+                            Ok::<_, String>(picture)
+                        })
+                        .await
+                            && let (Some(path), Some(w), Some(h)) =
+                                (picture.path, picture.width, picture.height)
+                        {
+                            let _ = inner
+                                .lib
+                                .write(move |c| {
+                                    catalog::set_artwork_tier(c, album, "back", &path, w, h)
+                                })
+                                .await;
+                        }
+                    }
+                }
+                json!({"bytes": data.map(|bytes| bytes.to_vec())})
+            } else {
+                json!({"lyrics": data.and_then(|bytes| String::from_utf8(bytes.to_vec()).ok())})
+            };
+            Ok(Event::MusicDetail {
+                request_id,
+                kind: "playbackSidecar".into(),
+                json: response.to_string(),
             })
         });
     }
@@ -466,10 +571,21 @@ impl Core {
     /// albums that were never looked up.
     pub fn set_music_online(&self, request_id: u64, on: bool) {
         self.spawn(request_id, move |inner| async move {
-            inner.lib.write(move |c| music::set_online(c, on)).await?;
+            inner
+                .lib
+                .write(move |c| {
+                    music::set_online(c, on)?;
+                    if on {
+                        jobs::wake(c, &["rematch_music", "rematch_book"])?;
+                    }
+                    Ok(())
+                })
+                .await?;
             if on {
+                inner.wake.notify_waiters();
                 enqueue_lookups(&inner, &[]).await;
                 crate::books::enqueue_lookups(&inner, &[]).await;
+                crate::extras::enqueue_artists(&inner, &[]).await;
             }
             Ok(Event::MusicOnline {
                 request_id,

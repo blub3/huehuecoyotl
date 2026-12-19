@@ -8,6 +8,7 @@ use huehuecoyotl_core::{Core, ErrorKind, Event};
 use huehuecoyotl_stream::{MpvStreamCbInfo, coyotl_stream_open};
 
 const MOVIE: &str = "tests/servers/fixtures/Movies/Alien (1979)/Alien.1979.1080p.mkv";
+const REMOTE_MOVIE: &str = "/Movies/Alien (1979)/Alien.1979.1080p.mkv";
 
 /// Progress on stderr (the test runs with --nocapture in CI), so a hang shows where it is.
 fn step(spec: &str, what: &str) {
@@ -129,6 +130,23 @@ fn flow(spec: &str) {
         "{spec}: {key}"
     );
 
+    step(spec, "play before saving a folder");
+    core.open_direct_network(20, None, spec, "coyotl-test", REMOTE_MOVIE);
+    let Event::Playback { ticket, .. } = wait(&rx, "direct playback", |event| {
+        matches!(
+            event,
+            Event::Playback { request_id: 20, .. } | Event::Error { request_id: 20, .. }
+        )
+    }) else {
+        panic!("{spec}: direct playback failed");
+    };
+    assert!(ticket.is_network && ticket.item_id == 0 && ticket.url.starts_with("coyotl://-"));
+    assert!(
+        read_all(&ticket.url) == reference,
+        "{spec}: direct stream differs"
+    );
+    core.release_playback_ticket(ticket.ticket);
+
     // Add the Movies folder and wait for its scan.
     let with_path = spec.replace('}', r#","path":"/Movies"}"#);
     step(spec, "add library");
@@ -147,6 +165,28 @@ fn flow(spec: &str) {
         "scan end",
         |e| matches!(e, Event::ScanState { running: false, source_id, .. } if *source_id == lib.id),
     );
+    core.browse_direct_network(21, Some(lib.id), "", "", "");
+    let Event::Folder { path, parent, .. } = wait(&rx, "saved folder", |event| {
+        matches!(
+            event,
+            Event::Folder { request_id: 21, .. } | Event::Error { request_id: 21, .. }
+        )
+    }) else {
+        panic!("{spec}: could not browse saved folder");
+    };
+    assert_eq!(path, "/Movies");
+    assert!(parent.is_empty());
+    core.browse_direct_network(22, Some(lib.id), "", "", "/Movies/../Shows");
+    assert!(matches!(
+        wait(&rx, "folder outside source", |event| matches!(
+            event,
+            Event::Error { request_id: 22, .. }
+        )),
+        Event::Error {
+            kind: ErrorKind::Unsupported,
+            ..
+        }
+    ));
 
     step(spec, "browse movies");
     core.browse_items(4, "movie", 0, "title", "", 0, 50);
@@ -157,8 +197,8 @@ fn flow(spec: &str) {
     };
     assert_eq!(items.len(), 1, "{spec}: {items:?}");
 
-    step(spec, "open item");
-    core.open_item(5, items[0].id);
+    step(spec, "open scanned file from network browser");
+    core.open_direct_network(5, Some(lib.id), "", "", REMOTE_MOVIE);
     let ev = wait(&rx, "ticket", |e| {
         matches!(e, Event::Playback { request_id: 5, .. })
             || matches!(e, Event::Error { request_id: 5, .. })
@@ -167,6 +207,7 @@ fn flow(spec: &str) {
         panic!("{spec}: {ev:?}")
     };
     assert!(ticket.is_network);
+    assert_eq!(ticket.item_id, items[0].id);
     assert_eq!(
         ticket.url,
         format!(
@@ -192,8 +233,38 @@ fn flow(spec: &str) {
         .len() as usize
     );
 
-    step(spec, "stream the subtitle done; remove library");
-    core.remove_library(6, lib.id);
+    let source_id = lib.id;
+    let (core, rx) = if lib.kind == "smb" {
+        step(
+            spec,
+            "reopen the catalog and let startup reconnect the saved SMB folder",
+        );
+        drop(core);
+        let (tx, rx) = unbounded();
+        let reopened = Core::open(d.path(), "en-US", move |event| {
+            let _ = tx.send(event);
+        })
+        .unwrap();
+        wait(
+            &rx,
+            "automatic SMB startup scan",
+            |event| matches!(event, Event::ScanState { source_id: id, running: true, .. } if *id == source_id),
+        );
+        reopened.browse_direct_network(23, Some(source_id), "", "", "");
+        assert!(matches!(
+            wait(&rx, "browse after restart", |event| matches!(
+                event,
+                Event::Folder { request_id: 23, .. } | Event::Error { request_id: 23, .. }
+            )),
+            Event::Folder { path, .. } if path == "/Movies"
+        ));
+        (reopened, rx)
+    } else {
+        (core, rx)
+    };
+
+    step(spec, "remove library");
+    core.remove_library(6, source_id);
     let Event::Libraries { libraries, .. } = wait(&rx, "removed", |e| {
         matches!(e, Event::Libraries { request_id: 6, .. })
     }) else {

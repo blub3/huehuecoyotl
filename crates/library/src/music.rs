@@ -214,17 +214,18 @@ fn set_external(c: &Connection, item: i64, kind: &str, value: &str) -> Result<()
     Ok(())
 }
 
-/// Issue #102: another release replaces the album's match: its old release, release group and
-/// recording ids go first, then the new release applies as usual.
+/// Issue #102: replace the release and refresh track metadata for tracks without a manual lock.
 pub fn replace_release(c: &mut Connection, album: i64, r: &ReleaseFacts) -> Result<Vec<i64>> {
-    c.execute(
+    let tx = c.transaction()?;
+    tx.execute(
         "DELETE FROM external_id WHERE provider = 'musicbrainz' AND (
            (item_id = ?1 AND kind IN ('release', 'release_group', 'barcode'))
-           OR (kind IN ('recording', 'track', 'isrc') AND item_id IN (SELECT id FROM item WHERE parent_id = ?1 AND kind = 'track')))",
+           OR (kind IN ('recording', 'track', 'isrc') AND item_id IN (
+              SELECT id FROM item WHERE parent_id = ?1 AND kind = 'track' AND locked = 0)))",
         [album],
     )?;
     // Issue #147: a chosen release speaks for every copy of the album, whatever the tags say.
-    c.execute(
+    tx.execute(
         "UPDATE album_version SET release_id = ?2, release_group = ?3 WHERE album_id = ?1",
         params![
             album,
@@ -232,7 +233,9 @@ pub fn replace_release(c: &mut Connection, album: i64, r: &ReleaseFacts) -> Resu
             r.group_id.as_ref().map(|g| g.to_lowercase())
         ],
     )?;
-    apply_release(c, album, r)
+    let followed = apply_release_facts(&tx, album, r)?;
+    tx.commit()?;
+    Ok(followed)
 }
 
 /// A matched release: ids, release type and date where the tags had none; the album artists'
@@ -240,12 +243,18 @@ pub fn replace_release(c: &mut Connection, album: i64, r: &ReleaseFacts) -> Resu
 /// Returns the artists that had no match and took one from the release (issue #106).
 pub fn apply_release(c: &mut Connection, album: i64, r: &ReleaseFacts) -> Result<Vec<i64>> {
     let tx = c.transaction()?;
-    set_external(&tx, album, "release", &r.id)?;
+    let followed = apply_release_facts(&tx, album, r)?;
+    tx.commit()?;
+    Ok(followed)
+}
+
+fn apply_release_facts(tx: &Connection, album: i64, r: &ReleaseFacts) -> Result<Vec<i64>> {
+    set_external(tx, album, "release", &r.id)?;
     if let Some(g) = &r.group_id {
-        set_external(&tx, album, "release_group", g)?;
+        set_external(tx, album, "release_group", g)?;
     }
     if let Some(b) = &r.barcode {
-        set_external(&tx, album, "barcode", b)?;
+        set_external(tx, album, "barcode", b)?;
     }
     tx.execute(
         "INSERT INTO music(item_id, release_type, compilation, release_date) VALUES (?1, ?2, ?3, ?4)
@@ -265,19 +274,29 @@ pub fn apply_release(c: &mut Connection, album: i64, r: &ReleaseFacts) -> Result
         params![album, year],
     )?;
     // Issue #106: album artists without a match take the release's ids, by name.
-    let followed = follow_artists(&tx, album, &r.artists, &format!("album:{album}"))?;
+    let followed = follow_artists(tx, album, &r.artists, &format!("album:{album}"))?;
     // Tracks.
-    let local: Vec<(i64, u32, u32, String)> = {
+    let local = {
         let mut st = tx.prepare(
-            "SELECT id, coalesce(season_no, 1), coalesce(episode_no, 0), coalesce(title, '') FROM item WHERE parent_id = ?1 AND kind = 'track'",
+            "SELECT id, coalesce(season_no, 1), coalesce(episode_no, 0), coalesce(title, ''), locked
+             FROM item WHERE parent_id = ?1 AND kind = 'track'",
         )?;
         st.query_map([album], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, u32>(1)?,
+                row.get::<_, u32>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, bool>(4)?,
+            ))
         })?
-        .collect::<rusqlite::Result<_>>()?
+        .collect::<rusqlite::Result<Vec<_>>>()?
     };
     let by_position = local.len() == r.tracks.len();
-    for (id, disc, pos, title) in &local {
+    for (id, disc, pos, title, locked) in &local {
+        if *locked {
+            continue;
+        }
         let hit = r.tracks.iter().find(|(d, p, t, _)| {
             if by_position {
                 d == disc && p == pos
@@ -286,11 +305,11 @@ pub fn apply_release(c: &mut Connection, album: i64, r: &ReleaseFacts) -> Result
             }
         });
         if let Some((d, p, _, rec)) = hit {
-            set_external(&tx, *id, "recording", rec)?;
+            set_external(tx, *id, "recording", rec)?;
             // Issue #153: the track's own ID and ISRCs (which keep their upper case).
             if let Some((_, _, tid, isrcs)) = r.track_ids.iter().find(|(x, y, ..)| x == d && y == p)
             {
-                set_external(&tx, *id, "track", tid)?;
+                set_external(tx, *id, "track", tid)?;
                 for i in isrcs {
                     tx.execute(
                         "INSERT OR IGNORE INTO external_id(item_id, provider, kind, value) VALUES (?1, 'musicbrainz', 'isrc', ?2)",
@@ -304,7 +323,6 @@ pub fn apply_release(c: &mut Connection, album: i64, r: &ReleaseFacts) -> Result
         "UPDATE item SET match_state = 'matched', meta_fetched_at = ?2 WHERE id = ?1",
         params![album, now_ms()],
     )?;
-    tx.commit()?;
     Ok(followed)
 }
 
@@ -626,13 +644,74 @@ pub struct Candidate {
     pub tracks: Option<u32>,
 }
 
+pub struct ReviewRelease {
+    pub id: String,
+    pub title: String,
+    pub year: Option<i64>,
+    pub about: String,
+}
+
+pub struct ReviewAlbum {
+    pub album: AlbumTarget,
+    pub revision: i64,
+    pub releases: Vec<ReviewRelease>,
+}
+
+/// Albums waiting for a choice, with the suggestions saved by the matcher.
+pub fn review_queue(c: &Connection) -> Result<Vec<ReviewAlbum>> {
+    let mut albums = c.prepare(
+        "SELECT id, coalesce(meta_fetched_at, 0) FROM item
+         WHERE kind = 'album' AND virtual = 0 AND match_state = 'needs_review' AND locked = 0
+         ORDER BY sort_title COLLATE NOCASE, id",
+    )?;
+    let mut releases = c.prepare(
+        "SELECT CAST(provider_id AS TEXT), coalesce(title, ''), year, coalesce(overview, '')
+         FROM match_candidate WHERE item_id = ?1 ORDER BY score DESC, provider_id",
+    )?;
+    let mut queue = Vec::new();
+    for row in albums.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+        let (id, revision) = row?;
+        if let Some(album) = album_target(c, id)? {
+            let releases = releases
+                .query_map([id], |r| {
+                    Ok(ReviewRelease {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        year: r.get(2)?,
+                        about: r.get(3)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            queue.push(ReviewAlbum {
+                album,
+                revision,
+                releases,
+            });
+        }
+    }
+    Ok(queue)
+}
+
+pub fn review_is_current(c: &Connection, album: i64, revision: i64) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM item WHERE id = ?1 AND kind = 'album' AND virtual = 0
+           AND match_state = 'needs_review' AND locked = 0 AND coalesce(meta_fetched_at, 0) = ?2)",
+        params![album, revision],
+        |r| r.get(0),
+    )?)
+}
+
 /// Not certain: the album waits for the user's choice, with these candidates. Its tags stay.
 pub fn set_review(c: &mut Connection, album: i64, cands: &[Candidate]) -> Result<()> {
     let tx = c.transaction()?;
-    tx.execute(
-        "UPDATE item SET match_state = 'needs_review', meta_fetched_at = ?2 WHERE id = ?1",
+    let updated = tx.execute(
+        "UPDATE item SET match_state = 'needs_review', meta_fetched_at = max(?2, coalesce(meta_fetched_at, 0) + 1)
+         WHERE id = ?1 AND locked = 0",
         params![album, now_ms()],
     )?;
+    if updated == 0 {
+        return Ok(());
+    }
     tx.execute("DELETE FROM match_candidate WHERE item_id = ?1", [album])?;
     for k in cands {
         let about = match k.tracks {
@@ -651,7 +730,7 @@ pub fn set_review(c: &mut Connection, album: i64, cands: &[Candidate]) -> Result
 /// Nothing found: tried again after a week.
 pub fn set_unmatched(c: &Connection, album: i64) -> Result<()> {
     c.execute(
-        "UPDATE item SET match_state = 'unmatched', meta_fetched_at = ?2 WHERE id = ?1",
+        "UPDATE item SET match_state = 'unmatched', meta_fetched_at = ?2 WHERE id = ?1 AND locked = 0",
         params![album, now_ms()],
     )?;
     Ok(())
@@ -921,6 +1000,7 @@ pub struct AlbumCard {
 pub struct ArtistDetail {
     pub id: i64,
     pub title: String,
+    pub artwork_subject: String,
     /// From an optional provider (issue #12); "" otherwise: the artist's image, a background
     /// and a logo (local paths), and the biography in the UI language or English.
     pub image: String,
@@ -990,14 +1070,7 @@ const CARD_COLS: &str = "a.id, a.title, a.year, coalesce(m.release_type, ''), co
     (SELECT count(*) FROM item t WHERE t.parent_id = a.id)";
 
 pub fn artist_detail(c: &Connection, artist: i64) -> Result<Option<ArtistDetail>> {
-    let title: Option<String> = c
-        .query_row(
-            "SELECT coalesce(title, '') FROM item WHERE id = ?1 AND kind = 'artist'",
-            [artist],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let Some(title) = title else {
+    let Some((title, artwork_subject)) = crate::artist_artwork::identity(c, artist)? else {
         return Ok(None);
     };
     let order = ["album", "ep", "single", "compilation", "other"];
@@ -1025,10 +1098,12 @@ pub fn artist_detail(c: &Connection, artist: i64) -> Result<Option<ArtistDetail>
         [artist],
         |r| r.get(0),
     )?;
+    let image = crate::artist_artwork::display_portrait(c, artist, &artwork_subject)?;
     Ok(Some(ArtistDetail {
         id: artist,
         title,
-        image: art(c, artist, "poster")?,
+        artwork_subject,
+        image,
         background: art(c, artist, "backdrop")?,
         logo: art(c, artist, "logo")?,
         biography,
@@ -1167,6 +1242,7 @@ pub struct Visuals {
     pub color: Option<String>,
     pub cover_path: Option<String>,
     pub waveform: Option<Vec<u8>>,
+    pub artist_photo: String,
 }
 
 /// `file` 0: the song's best file.
@@ -1207,12 +1283,27 @@ pub fn visuals(c: &Connection, track: i64, file: i64) -> Result<Visuals> {
         )
         .optional()?
         .flatten();
+    let artist: i64 = c
+        .query_row(
+            "SELECT coalesce(parent_id, 0) FROM item WHERE id = ?1",
+            [album],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    let backdrop = art(c, artist, "backdrop")?;
+    let artist_photo = if backdrop.is_empty() {
+        art(c, artist, "poster")?
+    } else {
+        backdrop
+    };
     Ok(Visuals {
         album,
         file,
         color,
         cover_path,
         waveform,
+        artist_photo,
     })
 }
 

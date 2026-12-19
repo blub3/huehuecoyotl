@@ -368,9 +368,14 @@ pub fn load(c: &Connection) -> Result<Queue> {
     }
     let current: Option<i64> = setting(c, CURRENT)?.and_then(|v| v.parse().ok());
     let pos: usize = setting(c, POS)?.and_then(|v| v.parse().ok()).unwrap_or(0);
-    q.pos = current
-        .and_then(|id| q.order.iter().position(|&i| q.items[i].0 == id))
-        .unwrap_or(pos.min(q.len().saturating_sub(1)));
+    // Keep the exact occurrence when the same track was queued more than once.
+    q.pos = if q.entry(pos).is_some_and(|(id, _)| Some(id) == current) {
+        pos
+    } else {
+        current
+            .and_then(|id| q.order.iter().position(|&i| q.items[i].0 == id))
+            .unwrap_or(pos.min(q.len().saturating_sub(1)))
+    };
     Ok(q)
 }
 
@@ -767,5 +772,14 @@ mod tests {
             )
             .unwrap();
         assert_eq!((n, at), (2, 100));
+
+        let repeated = vec![
+            (current, None),
+            (l.entry(0).unwrap().0, None),
+            (current, None),
+        ];
+        q.play(repeated, 2, false, 0);
+        save(&mut c, &q).unwrap();
+        assert_eq!(load(&c).unwrap().pos(), 2);
     }
 }

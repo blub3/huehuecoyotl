@@ -271,13 +271,36 @@ fn optional_providers_with_and_without_keys() {
     assert_eq!(k["theaudiodb"], "none");
     assert_eq!(k["message"], "TheAudioDB did not accept this key.");
 
-    // Both keys: the artist is looked up.
+    // Neither provider receives library lookups until online metadata is enabled.
+    core.set_music_online(6, false);
+    loop {
+        if let Event::MusicOnline {
+            request_id: 6,
+            online: false,
+        } = rx.recv_timeout(Duration::from_secs(8)).unwrap()
+        {
+            break;
+        }
+    }
     core.set_music_key(4, "fanarttv", FANART_KEY);
     assert_eq!(keys(&rx, 4)["fanarttv"], "keystore");
     core.set_music_key(5, "theaudiodb", TADB_KEY);
     let k = keys(&rx, 5);
     assert_eq!(k["theaudiodb"], "keystore");
     assert_eq!(k["message"], "");
+    let c = Connection::open(&db).unwrap();
+    let queued: i64 = c
+        .query_row(
+            "SELECT count(*) FROM job WHERE kind = 'music_artist'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(queued, 0);
+    drop(c);
+
+    // Re-enabling metadata picks up existing matched artists without a rescan.
+    core.set_music_online(7, true);
     let bio: String = poll(&db, "the biography", |c| {
         c.query_row(
             "SELECT overview FROM item WHERE kind = 'artist' AND overview IS NOT NULL AND meta_fetched_at IS NOT NULL",

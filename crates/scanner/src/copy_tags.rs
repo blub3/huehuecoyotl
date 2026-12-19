@@ -3,16 +3,20 @@
 //! value is not touched, so technical tags such as ReplayGain, and everything else in the file
 //! the app has no opinion on, stay. Audio data and embedded chapters are not rewritten.
 
+use std::collections::HashSet;
+use std::fs::File;
 use std::io::Cursor;
 use std::path::Path;
 
 use huehuecoyotl_library::copy_meta::CopyTags;
-use lofty::config::WriteOptions;
-use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::config::{ParseOptions, WriteOptions};
+use lofty::file::{AudioFile, FileType, TaggedFileExt};
+use lofty::flac::FlacFile;
+use lofty::ogg::{OpusFile, SpeexFile, VorbisFile, tag::VorbisComments};
 use lofty::picture::{Picture, PictureType};
 use lofty::prelude::{Accessor, ItemKey};
 use lofty::probe::Probe;
-use lofty::tag::{ItemValue, Tag, TagItem};
+use lofty::tag::{ItemValue, Tag, TagItem, TagType};
 
 /// Why a copy could not be tagged.
 #[derive(Debug, thiserror::Error)]
@@ -40,21 +44,7 @@ fn set_many(tag: &mut Tag, key: ItemKey, values: &[String]) {
     }
 }
 
-/// Write `t` (and a front cover, when given) into the file at `path`.
-pub fn write_tags(path: &Path, t: &CopyTags, cover: Option<&[u8]>) -> Result<(), WriteError> {
-    let mut file = Probe::open(path)
-        .map_err(fail)?
-        .guess_file_type()
-        .map_err(fail)?
-        .read()
-        .map_err(fail)?;
-    let kind = file.primary_tag_type();
-    if file.tag(kind).is_none() {
-        file.insert_tag(Tag::new(kind));
-    }
-    let tag = file
-        .tag_mut(kind)
-        .ok_or_else(|| fail("this file type cannot carry tags"))?;
+fn apply_fields(tag: &mut Tag, t: &CopyTags) {
     if !t.title.is_empty() {
         tag.set_title(t.title.clone());
     }
@@ -109,6 +99,24 @@ pub fn write_tags(path: &Path, t: &CopyTags, cover: Option<&[u8]>) -> Result<(),
     set_many(tag, ItemKey::Composer, &t.narrators);
     set_one(tag, ItemKey::Movement, &t.series);
     set_one(tag, ItemKey::MovementNumber, &t.series_part);
+}
+
+/// Write `t` (and a front cover, when given) into the file at `path`.
+pub fn write_tags(path: &Path, t: &CopyTags, cover: Option<&[u8]>) -> Result<(), WriteError> {
+    let mut file = Probe::open(path)
+        .map_err(fail)?
+        .guess_file_type()
+        .map_err(fail)?
+        .read()
+        .map_err(fail)?;
+    let kind = file.primary_tag_type();
+    if file.tag(kind).is_none() {
+        file.insert_tag(Tag::new(kind));
+    }
+    let tag = file
+        .tag_mut(kind)
+        .ok_or_else(|| fail("this file type cannot carry tags"))?;
+    apply_fields(tag, t);
     if let Some(bytes) = cover {
         let mut p = Picture::from_reader(&mut Cursor::new(bytes)).map_err(fail)?;
         p.set_pic_type(PictureType::CoverFront);
@@ -118,6 +126,90 @@ pub fn write_tags(path: &Path, t: &CopyTags, cover: Option<&[u8]>) -> Result<(),
     file.save_to_path(path, WriteOptions::default())
         .map_err(fail)?;
     Ok(())
+}
+
+/// Update only the selected fields in an existing music file. Keep original Vorbis comments
+/// outside those fields, including arbitrary keys, aliases, and zero-padded numbers.
+pub fn edit_tags(path: &Path, tags: &CopyTags) -> Result<(), WriteError> {
+    let kind = Probe::open(path)
+        .map_err(fail)?
+        .guess_file_type()
+        .map_err(fail)?
+        .file_type();
+    match kind {
+        Some(FileType::Flac) => edit_vorbis_file::<FlacFile>(path, |file| {
+            if let Some(tag) = file.vorbis_comments_mut() {
+                edit_vorbis_comments(tag, tags);
+            } else {
+                let mut tag = VorbisComments::default();
+                edit_vorbis_comments(&mut tag, tags);
+                file.set_vorbis_comments(tag);
+            }
+        }),
+        Some(FileType::Vorbis) => edit_vorbis_file::<VorbisFile>(path, |file| {
+            edit_vorbis_comments(file.vorbis_comments_mut(), tags);
+        }),
+        Some(FileType::Opus) => edit_vorbis_file::<OpusFile>(path, |file| {
+            edit_vorbis_comments(file.vorbis_comments_mut(), tags);
+        }),
+        Some(FileType::Speex) => edit_vorbis_file::<SpeexFile>(path, |file| {
+            edit_vorbis_comments(file.vorbis_comments_mut(), tags);
+        }),
+        _ => write_tags(path, tags, None),
+    }
+}
+
+fn edit_vorbis_file<F: AudioFile>(
+    path: &Path,
+    edit: impl FnOnce(&mut F),
+) -> Result<(), WriteError> {
+    let mut reader = File::open(path).map_err(fail)?;
+    let options = ParseOptions::new()
+        .read_properties(false)
+        .implicit_conversions(false);
+    let mut file = F::read_from(&mut reader, options).map_err(fail)?;
+    drop(reader);
+    edit(&mut file);
+    file.save_to_path(path, WriteOptions::default())
+        .map_err(fail)
+}
+
+fn edit_vorbis_comments(tag: &mut VorbisComments, tags: &CopyTags) {
+    let kind = TagType::VorbisComments;
+    let mut delta = Tag::new(kind);
+    apply_fields(&mut delta, tags);
+    let mut delta = VorbisComments::from(delta);
+    let mut replaced: HashSet<_> = delta
+        .items()
+        .filter_map(|(key, _)| ItemKey::from_key(kind, key))
+        .collect();
+    if !tags.artists.is_empty() {
+        replaced.insert(ItemKey::TrackArtists);
+    }
+    if !tags.album_artists.is_empty() {
+        replaced.insert(ItemKey::AlbumArtists);
+    }
+    if !tags.date.is_empty() {
+        replaced.extend([ItemKey::Year, ItemKey::ReleaseDate]);
+    }
+    if tags.disc.is_some()
+        && tags.disc_total.is_none()
+        && tag.get("DISCTOTAL").is_none()
+        && tag.get("TOTALDISCS").is_none()
+        && let Some((_, total)) = tag
+            .get("DISCNUMBER")
+            .and_then(|value| value.split_once('/'))
+    {
+        delta.push("DISCTOTAL".into(), total.into());
+    }
+    for (key, value) in tag.take_items() {
+        if !ItemKey::from_key(kind, &key).is_some_and(|field| replaced.contains(&field)) {
+            tag.push(key, value);
+        }
+    }
+    for (key, value) in delta.take_items() {
+        tag.push(key, value);
+    }
 }
 
 #[cfg(test)]
@@ -280,6 +372,63 @@ mod tests {
         );
         assert_eq!(t.album.as_deref(), Some("New"));
         assert!(t.rg_track_gain.is_some(), "ReplayGain stays");
+    }
+
+    #[test]
+    fn editing_preserves_unselected_vorbis_comments() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("track.flac");
+        if !ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=1",
+            "-metadata",
+            "title=Before",
+            path.to_str().unwrap(),
+        ]) {
+            return;
+        }
+        let read = || {
+            FlacFile::read_from(
+                &mut File::open(&path).unwrap(),
+                ParseOptions::new().implicit_conversions(false),
+            )
+            .unwrap()
+        };
+        let mut file = read();
+        let tag = file.vorbis_comments_mut().unwrap();
+        tag.push("ENCODED-BY".into(), "Fixture Encoder".into());
+        tag.push("UPLOADER".into(), "Fixture Uploader".into());
+        tag.push("CUSTOM_CREDIT".into(), "Credit A".into());
+        tag.push("CUSTOM_CREDIT".into(), "Credit B".into());
+        tag.push("DISCNUMBER".into(), "01".into());
+        tag.push("REPLAYGAIN_TRACK_GAIN".into(), "-3.21 dB".into());
+        file.save_to_path(&path, WriteOptions::default()).unwrap();
+
+        let untouched = |file: FlacFile| -> Vec<_> {
+            file.vorbis_comments()
+                .unwrap()
+                .items()
+                .filter(|(key, _)| !key.eq_ignore_ascii_case("title"))
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect()
+        };
+        let original = untouched(read());
+        assert!(original.contains(&("DISCNUMBER".into(), "01".into())));
+        edit_tags(
+            &path,
+            &CopyTags {
+                title: "After".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            read().vorbis_comments().unwrap().get("TITLE"),
+            Some("After")
+        );
+        assert_eq!(untouched(read()), original);
     }
 
     fn chapters(p: &Path) -> usize {
