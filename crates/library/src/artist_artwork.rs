@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -60,8 +61,8 @@ pub struct Collection {
     pub pictures: Vec<Picture>,
 }
 
-pub fn identity(c: &Connection, artist: i64) -> Result<Option<(String, String)>> {
-    Ok(c.query_row(
+pub fn identity(c: &Connection, artist: i64) -> rusqlite::Result<Option<(String, String)>> {
+    c.query_row(
         "SELECT coalesce(i.title, ''),
                 coalesce('mb:' || (SELECT lower(e.value) FROM external_id e
                     WHERE e.item_id = i.id AND e.provider = 'musicbrainz' AND e.kind = 'artist'
@@ -71,7 +72,32 @@ pub fn identity(c: &Connection, artist: i64) -> Result<Option<(String, String)>>
         [artist],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )
-    .optional()?)
+    .optional()
+}
+
+/// Gallery originals survive a rebuild of the artist items and their display tiers.
+pub(crate) fn cached_portrait(c: &Connection, subject: &str) -> rusqlite::Result<String> {
+    let mut statement = c.prepare_cached(
+        "SELECT local_path FROM artist_picture
+         WHERE subject = ?1 AND kind = 'portrait' AND original = 1 AND local_path IS NOT NULL
+         ORDER BY rowid",
+    )?;
+    let paths = statement.query_map([subject], |row| row.get::<_, String>(0))?;
+    for path in paths {
+        let path = path?;
+        if Path::new(&path).is_file() {
+            return Ok(path);
+        }
+    }
+    Ok(String::new())
+}
+
+pub(crate) fn display_portrait(c: &Connection, artist: i64, subject: &str) -> Result<String> {
+    let poster = crate::music::art(c, artist, "poster")?;
+    if Path::new(&poster).is_file() {
+        return Ok(poster);
+    }
+    Ok(cached_portrait(c, subject)?)
 }
 
 pub fn collection(c: &Connection, artist: i64) -> Result<Option<Collection>> {
@@ -202,7 +228,7 @@ pub fn collection(c: &Connection, artist: i64) -> Result<Option<Collection>> {
          FROM item WHERE id = ?1",
         [artist], |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    let portrait = crate::music::art(c, artist, "poster")?;
+    let portrait = display_portrait(c, artist, &subject)?;
     Ok(Some(Collection {
         artist_id: artist,
         subject,

@@ -1098,11 +1098,12 @@ pub fn artist_detail(c: &Connection, artist: i64) -> Result<Option<ArtistDetail>
         [artist],
         |r| r.get(0),
     )?;
+    let image = crate::artist_artwork::display_portrait(c, artist, &artwork_subject)?;
     Ok(Some(ArtistDetail {
         id: artist,
         title,
         artwork_subject,
-        image: art(c, artist, "poster")?,
+        image,
         background: art(c, artist, "backdrop")?,
         logo: art(c, artist, "logo")?,
         biography,

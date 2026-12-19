@@ -1,6 +1,8 @@
 //! Library queries for the UI (SPEC 8, rule 3: paged view models sized for one screen) and the
 //! writes the metadata jobs make.
 
+use std::path::Path;
+
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::queries::{DEFAULT_PROFILE, PlayState};
@@ -527,10 +529,27 @@ const SUMMARY_COLS: &str = concat!("i.id, i.kind, i.title, i.year, i.season_no, 
     CASE WHEN i.kind = 'track' THEN (SELECT max(coalesce(fa.duration_ms, 0)) FROM file f JOIN file_audio fa ON fa.file_id = f.id WHERE f.item_id = i.id) ELSE 0 END,
     coalesce(p.play_count, 0)");
 
-fn summary(r: &rusqlite::Row) -> rusqlite::Result<Summary> {
+fn summary(c: &Connection, r: &rusqlite::Row) -> rusqlite::Result<Summary> {
     let mut s = summary_base(r)?;
     if let Some(raw) = r.get::<_, Option<String>>(20)? {
         (s.format, s.hires) = format_label(&raw);
+    }
+    if s.kind == "artist" {
+        let missing_grid = !Path::new(&s.poster).is_file();
+        let missing_large = !Path::new(&s.poster_large).is_file();
+        if (missing_grid || missing_large)
+            && let Some((_, subject)) = crate::artist_artwork::identity(c, s.id)?
+        {
+            let portrait = crate::artist_artwork::cached_portrait(c, &subject)?;
+            if !portrait.is_empty() {
+                if missing_grid {
+                    s.poster.clone_from(&portrait);
+                }
+                if missing_large {
+                    s.poster_large = portrait;
+                }
+            }
+        }
     }
     Ok(s)
 }
@@ -721,7 +740,7 @@ fn browse_page(c: &Connection, q: &Query, terms: Option<String>) -> Result<(u32,
     let mut st = c.prepare(&format!(
         "SELECT {SUMMARY_COLS} {from} ORDER BY {order} LIMIT ? OFFSET ?"
     ))?;
-    let rows = st.query_map(rusqlite::params_from_iter(&args), summary)?;
+    let rows = st.query_map(rusqlite::params_from_iter(&args), |r| summary(c, r))?;
     Ok((total, rows.collect::<rusqlite::Result<_>>()?))
 }
 
@@ -925,7 +944,7 @@ pub fn search(c: &Connection, text: &str, kind: &str, limit: u32) -> Result<Vec<
          WHERE item_fts MATCH ?1 AND {VISIBLE} AND (i.kind = ?3 OR (?3 = '' AND i.kind <> 'episode'))
          ORDER BY rank LIMIT ?2"
     ))?;
-    let rows = st.query_map(params![fts, limit, kind], summary)?;
+    let rows = st.query_map(params![fts, limit, kind], |r| summary(c, r))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -934,7 +953,7 @@ pub fn recently_added(c: &Connection, limit: u32) -> Result<Vec<Summary>> {
         "SELECT {SUMMARY_COLS} FROM item i LEFT JOIN playstate p ON p.item_id = i.id AND p.profile_id = {DEFAULT_PROFILE}
          WHERE i.kind IN ('movie','show') AND {VISIBLE} ORDER BY i.added_at DESC LIMIT ?1"
     ))?;
-    let rows = st.query_map([limit], summary)?;
+    let rows = st.query_map([limit], |r| summary(c, r))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -1026,7 +1045,7 @@ pub fn detail(c: &Connection, id: i64) -> Result<Option<Detail>> {
         .query_row(
             &format!("SELECT {SUMMARY_COLS} FROM item i LEFT JOIN playstate p ON p.item_id = i.id AND p.profile_id = {DEFAULT_PROFILE} WHERE i.id = ?1"),
             [id],
-            summary,
+            |r| summary(c, r),
         )
         .optional()?
     else {
@@ -1157,7 +1176,7 @@ pub fn episodes(
              WHERE i.parent_id = ?1 AND i.kind = 'episode'
              ORDER BY i.episode_no, i.id LIMIT ?2 OFFSET ?3"
         ))?;
-        st.query_map(params![season, limit, offset], summary)?
+        st.query_map(params![season, limit, offset], |r| summary(c, r))?
             .collect::<rusqlite::Result<_>>()?
     };
     let mut out = Vec::with_capacity(items.len());
@@ -1193,7 +1212,7 @@ pub fn children(c: &Connection, id: i64) -> Result<Vec<Summary>> {
          WHERE i.parent_id = ?1
          ORDER BY coalesce(i.season_no, 0) = 0 AND i.kind = 'season', i.season_no, i.episode_no"
     ))?;
-    let rows = st.query_map([id], summary)?;
+    let rows = st.query_map([id], |r| summary(c, r))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -1214,7 +1233,7 @@ fn next_up(c: &Connection, id: i64, kind: &str) -> Result<Option<Summary>> {
                   coalesce(i.season_no, 0) = 0, i.season_no, i.episode_no LIMIT 1",
         cols = SUMMARY_COLS
     );
-    if let Some(s) = c.query_row(&sql, [id], summary).optional()? {
+    if let Some(s) = c.query_row(&sql, [id], |r| summary(c, r)).optional()? {
         return Ok(Some(s));
     }
     let again = format!(
@@ -1224,7 +1243,7 @@ fn next_up(c: &Connection, id: i64, kind: &str) -> Result<Option<Summary>> {
          ORDER BY coalesce(i.season_no, 0) = 0, i.season_no, i.episode_no LIMIT 1",
         cols = SUMMARY_COLS
     );
-    Ok(c.query_row(&again, [id], summary).optional()?)
+    Ok(c.query_row(&again, [id], |r| summary(c, r)).optional()?)
 }
 
 /// The first available episode after this one, in show order with specials last.
@@ -1243,7 +1262,7 @@ pub fn following_episode(c: &Connection, id: i64) -> Result<Option<Summary>> {
          ORDER BY coalesce(season.season_no, 0) = 0, coalesce(season.season_no, 0),
                   coalesce(i.episode_no, 0), i.id LIMIT 1"
     );
-    Ok(c.query_row(&sql, [id], summary).optional()?)
+    Ok(c.query_row(&sql, [id], |r| summary(c, r)).optional()?)
 }
 
 /// Absolute path of the best file of a playable item (the largest version).
@@ -1819,6 +1838,84 @@ mod tests {
         )
         .unwrap();
         c
+    }
+
+    #[test]
+    fn artist_portraits_survive_catalog_rebuild() {
+        let c = music_fixture();
+        let cached = tempfile::NamedTempFile::new().unwrap();
+        let generated = tempfile::NamedTempFile::new().unwrap();
+        let portrait = cached.path().to_str().unwrap();
+        let existing = generated.path().to_str().unwrap();
+        c.execute_batch(
+            "INSERT INTO item(id, kind, title, sort_title) VALUES
+               (50, 'artist', 'Test Artist', 'test artist'),
+               (60, 'artist', 'Test Artist', 'test artist');
+             UPDATE item SET parent_id = 50 WHERE id = 10;
+             UPDATE item SET parent_id = 60 WHERE id = 20;
+             INSERT INTO external_id(item_id, provider, kind, value) VALUES
+               (50, 'musicbrainz', 'artist', 'MATCHED'),
+               (60, 'musicbrainz', 'artist', 'different');
+             INSERT INTO artwork(item_id, role, local_path) VALUES (50, 'poster_grid', '');
+             INSERT INTO artist_picture(id, subject, kind, local_path, original) VALUES
+               ('missing-original', 'mb:matched', 'portrait', '', 1);",
+        )
+        .unwrap();
+        crate::artist_artwork::add_picture(
+            &c,
+            "mb:matched",
+            &crate::artist_artwork::Picture {
+                id: "original".into(),
+                kind: "portrait".into(),
+                provider: Some("theaudiodb".into()),
+                path: Some(portrait.into()),
+                original: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let query = Query {
+            kind: "artist".into(),
+            parent: None,
+            sort: Sort::Title,
+            unwatched_only: false,
+            saved_only: false,
+            book_filter: "",
+            music: MusicFilter::default(),
+            offset: 0,
+            limit: 50,
+        };
+        let (_, cards) = browse(&c, &query).unwrap();
+        let matching = cards.iter().find(|card| card.id == 50).unwrap();
+        let different = cards.iter().find(|card| card.id == 60).unwrap();
+        assert_eq!(matching.poster, portrait);
+        assert_eq!(matching.poster_large, portrait);
+        assert!(different.poster.is_empty());
+        assert_eq!(
+            crate::music::artist_detail(&c, 50).unwrap().unwrap().image,
+            portrait
+        );
+        let gallery = crate::artist_artwork::collection(&c, 50).unwrap().unwrap();
+        assert_eq!(gallery.portrait, portrait);
+        assert!(
+            !gallery
+                .pictures
+                .iter()
+                .find(|p| p.id == "original")
+                .unwrap()
+                .exportable
+        );
+
+        c.execute(
+            "UPDATE artwork SET local_path = ?1 WHERE item_id = 50 AND role = 'poster_grid'",
+            [existing],
+        )
+        .unwrap();
+        let (_, cards) = browse(&c, &query).unwrap();
+        assert_eq!(
+            cards.iter().find(|card| card.id == 50).unwrap().poster,
+            existing
+        );
     }
 
     fn titles(c: &Connection, music: MusicFilter, sort: Sort) -> Vec<String> {
