@@ -47,6 +47,7 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 - Keep macOS Keychain checks silent at launch and let users authorize saved sign-in from Settings.
 - Simplify the macOS library sidebar and move source management to Settings. Expand a saved share
   to add or remove scan folders while keeping its connection, even when the scan list is empty.
+- Show a single Library back control in macOS Now Playing for music.
 
 ## 3.1.0 – 2026-12-05 (Linux and Windows)
 

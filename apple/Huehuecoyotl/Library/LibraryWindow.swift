@@ -65,6 +65,12 @@ struct LibraryWindow: View {
 
     private var showsPlayer: Bool { visit.surface == .player }
 
+    private var windowedListeningRoom: (track: MusicTicket.Metadata, playback: CatalogMusicPlayback)? {
+        guard showsPlayer, listeningPresentation.stage == .windowed,
+              let track = library.nowPlayingMusic, let playback = session.music else { return nil }
+        return (track, playback)
+    }
+
     private var sidebarSelection: Binding<Destination?> {
         Binding(get: { visit.destination }, set: { destination in
             if let destination { openDestination(destination) }
@@ -85,10 +91,9 @@ struct LibraryWindow: View {
             .navigationSplitViewColumnWidth(min: 140, ideal: 180)
         } detail: {
             ZStack {
-                if showsPlayer, listeningPresentation.stage == .windowed,
-                   let track = library.nowPlayingMusic, let music = session.music {
-                    listeningRoom(track, playback: music, fullscreen: false)
-                        .navigationTitle(track.title)
+                if let room = windowedListeningRoom {
+                    listeningRoom(room.track, playback: room.playback, fullscreen: false)
+                        .navigationTitle(room.track.title)
                 } else if session.music == nil, session.source != nil || showsPlayer {
                     // Keep the renderer attached while another library destination is visible.
                     PlayerWindow(session: session, library: library, visible: showsPlayer,
@@ -115,7 +120,9 @@ struct LibraryWindow: View {
                     }
                 }
             }
-            .safeAreaInset(edge: .top, spacing: 0) { contextRow }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if windowedListeningRoom == nil { contextRow }
+            }
             .toolbar { searchToolbar }
             .overlay(alignment: .topTrailing) {
                 if showsSuggestions && !showsPlayerFullscreen {
