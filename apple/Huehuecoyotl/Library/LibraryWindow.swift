@@ -10,6 +10,7 @@ struct LibraryWindow: View {
     var openSettings: () -> Void = {}
     var openMetadataSettings: () -> Void = {}
 
+    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
     @State private var visit = Visit(.home, title: String(localized: "Home"))
     @State private var backward: [Visit] = []
     @State private var forward: [Visit] = []
@@ -77,8 +78,40 @@ struct LibraryWindow: View {
         })
     }
 
+    private struct SidebarNavigationBounds: PreferenceKey {
+        static let defaultValue: Anchor<CGRect>? = nil
+
+        static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+            value = nextValue() ?? value
+        }
+    }
+
+    private static let stoneArtwork = Bundle.main.url(forResource: "SidebarStoneArtwork", withExtension: "png")
+        .flatMap(NSImage.init(contentsOf:))
+
+    @ViewBuilder
+    private func sidebarArtwork(width: CGFloat, space: CGFloat) -> some View {
+        let edge = min(190, width - 10, space - 22)
+        if space > 136, edge >= 100, let artwork = Self.stoneArtwork {
+            Image(nsImage: artwork)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: edge, height: edge)
+                .mask {
+                    LinearGradient(stops: [
+                        .init(color: .black, location: 0.78),
+                        .init(color: .black.opacity(0.73), location: 0.90),
+                        .init(color: .black.opacity(0.07), location: 1)
+                    ], startPoint: .top, endPoint: .bottom)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .padding(.bottom, 6)
+        }
+    }
+
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             List(selection: sidebarSelection) {
                 Label("Home", systemImage: "house").tag(Destination.home)
                 Label("Movies", systemImage: "film").tag(Destination.movies)
@@ -86,8 +119,18 @@ struct LibraryWindow: View {
                 Label("Music", systemImage: "music.note").tag(Destination.music)
                 Label("Audiobooks", systemImage: "headphones").tag(Destination.audiobooks)
                 Label("Downloads", systemImage: "arrow.down.circle").tag(Destination.downloads)
+                    .anchorPreference(key: SidebarNavigationBounds.self, value: .bounds) { $0 }
             }
             .listStyle(.sidebar)
+            .overlayPreferenceValue(SidebarNavigationBounds.self) { bounds in
+                GeometryReader { geometry in
+                    if columnVisibility != .detailOnly, let bounds {
+                        sidebarArtwork(width: geometry.size.width, space: geometry.size.height - geometry[bounds].maxY)
+                    }
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
             .navigationSplitViewColumnWidth(min: 140, ideal: 180)
         } detail: {
             ZStack {
