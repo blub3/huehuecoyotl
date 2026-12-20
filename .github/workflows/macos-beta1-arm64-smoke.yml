@@ -31,7 +31,7 @@ jobs:
           cmp "$mountpoint/Huehuecoyotl.app/Contents/MacOS/Huehuecoyotl" "$app/Contents/MacOS/Huehuecoyotl"
           codesign --verify --deep --strict --verbose=2 "$app"
           lipo -info "$app/Contents/MacOS/Huehuecoyotl"
-          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/Huehuecoyotl"
+          lipo "$app/Contents/MacOS/Huehuecoyotl" -verify_arch arm64 x86_64
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = 3.2.0
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Contents/Info.plist")" = 1
       - name: Launch from Applications and verify the running architecture
