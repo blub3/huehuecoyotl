@@ -1,0 +1,64 @@
+name: macOS 3.2 beta 1 Apple Silicon smoke test
+on:
+  push:
+    branches: [codex/macos-beta1-arm64-smoke]
+permissions: {}
+jobs:
+  install-and-launch:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - name: Verify and install the published disk image
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          sw_vers -productVersion
+          cd "$RUNNER_TEMP"
+          base=https://github.com/blub3/huehuecoyotl/releases/download/v3.2.0-beta.1
+          dmg=Huehuecoyotl-3.2.0-b1-macOS-universal-adhoc.dmg
+          curl --fail --silent --show-error --location --retry 3 "$base/$dmg" -o "$dmg"
+          curl --fail --silent --show-error --location --retry 3 "$base/$dmg.sha256" -o "$dmg.sha256"
+          printf '%s  %s\n' 03db5e6284b1032bfbe7cd5e58a2e12345cbf11b5ae700d360f54dc31864ad99 "$dmg" | shasum -a 256 -c -
+          shasum -a 256 -c "$dmg.sha256"
+          hdiutil verify "$dmg"
+          mountpoint=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$dmg"
+          trap 'hdiutil detach "$mountpoint"; rmdir "$mountpoint"' EXIT
+          app=/Applications/Huehuecoyotl.app
+          test ! -e "$app"
+          sudo ditto "$mountpoint/Huehuecoyotl.app" "$app"
+          cmp "$mountpoint/Huehuecoyotl.app/Contents/MacOS/Huehuecoyotl" "$app/Contents/MacOS/Huehuecoyotl"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          lipo -info "$app/Contents/MacOS/Huehuecoyotl"
+          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/Huehuecoyotl"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = 3.2.0
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Contents/Info.plist")" = 1
+      - name: Launch from Applications and verify the running architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          cat > verify-launch.swift <<'SWIFT'
+          import AppKit
+          let path = "/Applications/Huehuecoyotl.app/Contents/MacOS/Huehuecoyotl"
+          let deadline = Date().addingTimeInterval(30)
+          while Date() < deadline {
+              if let app = NSRunningApplication.runningApplications(withBundleIdentifier: "io.github.blub3.Huehuecoyotl").first(where: {
+                  $0.executableURL?.path == path && $0.isFinishedLaunching && !$0.isTerminated
+              }) {
+                  guard app.executableArchitecture == NSBundleExecutableArchitectureARM64 else {
+                      FileHandle.standardError.write(Data("Unexpected process architecture: \(app.executableArchitecture)\n".utf8))
+                      exit(1)
+                  }
+                  print("Launch completed from Applications with native arm64 process \(app.processIdentifier).")
+                  exit(0)
+              }
+              RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+          }
+          FileHandle.standardError.write(Data("Installed app did not report a finished launch.\n".utf8))
+          exit(1)
+          SWIFT
+          swiftc verify-launch.swift -o verify-launch
+          open -n -a /Applications/Huehuecoyotl.app
+          ./verify-launch
