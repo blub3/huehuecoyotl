@@ -4,7 +4,7 @@ struct LibraryDetailView: View {
     @ObservedObject var library: MediaLibrary
     let itemID: Int64
     @Binding var preferredSeason: Int64?
-    var restoredEpisodeOffset = 0
+    var restoredEpisodes: (season: Int64, contents: LibraryBatch<LibraryItem>.Contents)?
     let play: (Int64) -> Void
     let showEpisode: (LibraryItem) -> Void
     let fixMatch: (LibraryItem) -> Void
@@ -16,7 +16,8 @@ struct LibraryDetailView: View {
     var body: some View {
         Group {
             if let detail = library.detail, detail.item.id == itemID {
-                GalleryPage {
+                GalleryPage(loadNextBatch: detail.item.kind == .show && library.episodePages.shouldPrefetch
+                                ? { library.loadEpisodePage() } : nil) {
                     header(detail)
                     if let file = selectedFile(in: detail) {
                         playbackFile(detail)
@@ -212,9 +213,7 @@ struct LibraryDetailView: View {
                 }
                 groupCopies(season, exportTitle: "Save Season As…")
             }
-            if let error = library.episodeError {
-                Label(error, systemImage: "exclamationmark.triangle")
-            } else if library.episodes.isEmpty {
+            if library.episodes.isEmpty, library.episodeError == nil {
                 if library.isLoadingEpisodes {
                     ProgressView("Loading episodes…")
                 } else {
@@ -222,14 +221,15 @@ struct LibraryDetailView: View {
                 }
             } else {
                 episodeRows(library.episodes)
-                if library.episodeTotal > library.episodePageSize {
-                    episodePagination
+                LibraryBatchFooter(loading: library.isLoadingEpisodes, error: library.episodeError) {
+                    library.loadEpisodePage(retry: true)
                 }
             }
         }
         .task(id: season?.id) {
             preferredSeason = season?.id
-            library.selectSeason(season?.id, episodeOffset: restoredEpisodeOffset)
+            let saved = restoredEpisodes.flatMap { $0.season == season?.id ? $0.contents : nil }
+            library.selectSeason(season?.id, restoring: saved)
         }
     }
 
@@ -244,9 +244,14 @@ struct LibraryDetailView: View {
 
     private func episodeRows(_ episodes: [LibraryItem]) -> some View {
         LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(episodes) { episode in
-                Divider()
-                episodeRow(episode)
+            ForEach(Array(episodes.enumerated()), id: \.element.id) { index, episode in
+                VStack(spacing: 0) {
+                    Divider()
+                    episodeRow(episode)
+                }
+                .id(episode.id)
+                .galleryScrollItem(episode.id, index: index, section: "episodes")
+
             }
         }
     }
@@ -310,23 +315,6 @@ struct LibraryDetailView: View {
             }
         }
         .padding(.vertical, 8)
-    }
-
-    private var episodePagination: some View {
-        HStack {
-            Button("Previous") {
-                library.requestEpisodes(at: max(0, library.episodeOffset - library.episodePageSize))
-            }
-            .disabled(library.isLoadingEpisodes || library.episodeOffset == 0)
-            Spacer()
-            Text("\(library.episodeOffset + 1)–\(library.episodeOffset + library.episodes.count) of \(library.episodeTotal)")
-                .foregroundStyle(.secondary)
-            Spacer()
-            Button("Next") {
-                library.requestEpisodes(at: library.episodeOffset + library.episodePageSize)
-            }
-            .disabled(library.isLoadingEpisodes || library.episodeOffset + library.episodes.count >= library.episodeTotal)
-        }
     }
 
     private func bestSeason(in detail: VideoDetail) -> LibraryItem? {

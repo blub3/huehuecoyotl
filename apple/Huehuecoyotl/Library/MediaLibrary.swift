@@ -16,6 +16,93 @@ enum MusicFilter: String {
     case credited, hires, lossless, unplayed
 }
 
+/// One ordered prefix of a catalog query, shared by grids and season episode lists.
+struct LibraryBatch<Item: Identifiable> {
+    struct Contents {
+        var items: [Item] = []
+        var total = 0
+        var nextOffset = 0
+        var revision = 0
+
+        mutating func append(_ batch: [Item], total: Int) {
+            var ids = Set(items.map(\.id))
+            items.append(contentsOf: batch.filter { ids.insert($0.id).inserted })
+            self.total = total
+            nextOffset = batch.isEmpty ? total : nextOffset + batch.count
+        }
+    }
+
+    private struct Refresh {
+        let target: Int
+        var contents = Contents()
+    }
+
+    private(set) var contents = Contents()
+    private(set) var requestID: UInt64?
+    private(set) var error: String?
+    private var refresh: Refresh?
+    private var needsRefresh = false
+
+    var canAppend: Bool { contents.nextOffset == 0 || contents.nextOffset < contents.total }
+    var isLoading: Bool { requestID != nil }
+    var shouldPrefetch: Bool { contents.nextOffset > 0 && canAppend && !isLoading && error == nil }
+
+    mutating func restore(_ saved: Contents, revision: Int) {
+        self = Self()
+        contents = saved
+        if saved.revision != revision { invalidate() }
+    }
+
+    mutating func invalidate() {
+        if isLoading {
+            needsRefresh = true
+        } else {
+            refresh = Refresh(target: max(1, contents.nextOffset))
+        }
+    }
+
+    mutating func start(id: UInt64, retry: Bool = false) -> Int? {
+        guard !isLoading, error == nil || retry, refresh != nil || canAppend else { return nil }
+        error = nil
+        requestID = id
+        return refresh?.contents.nextOffset ?? contents.nextOffset
+    }
+
+    /// Returns true when the replacement prefix needs another request before it can be shown.
+    mutating func receive(_ items: [Item], total: Int, id: UInt64, revision: Int) -> Bool {
+        guard requestID == id else { return false }
+        requestID = nil
+        if needsRefresh {
+            needsRefresh = false
+            invalidate()
+            return true
+        }
+        if var replacement = refresh {
+            replacement.contents.append(items, total: total)
+            if replacement.contents.nextOffset < min(replacement.target, total) {
+                refresh = replacement
+                return true
+            }
+            contents = replacement.contents
+            refresh = nil
+        } else {
+            contents.append(items, total: total)
+        }
+        contents.revision = revision
+        return false
+    }
+
+    mutating func fail(id: UInt64, message: String) {
+        guard requestID == id else { return }
+        requestID = nil
+        if needsRefresh {
+            needsRefresh = false
+            invalidate()
+        }
+        error = message
+    }
+}
+
 struct CatalogOptions: Equatable {
     var text = ""
     var sort = CatalogSort.title
@@ -137,7 +224,8 @@ final class MediaLibrary: ObservableObject {
     @Published private(set) var offlineGroupStates: [Int64: OfflineGroupState] = [:]
     @Published private(set) var isLoadingDownloads = false
     @Published private var offlineActions: [UInt64: Int64] = [:]
-    @Published private(set) var items: [LibraryItem] = []
+    @Published private(set) var catalogPages = LibraryBatch<LibraryItem>()
+    var items: [LibraryItem] { catalogPages.contents.items }
     @Published private(set) var recent: [RecentVideo] = []
     @Published private(set) var homeItems: [Collection: [LibraryItem]] = [:]
     @Published private(set) var homeListening: LibraryItem?
@@ -232,11 +320,10 @@ final class MediaLibrary: ObservableObject {
     var nowPlayingBook: AudiobookTicket? { bookPlayback?.ticket }
     var bookEnded: Bool { bookPlayback?.finished == true }
     @Published private(set) var detailError: String?
-    @Published private(set) var episodes: [LibraryItem] = []
-    @Published private(set) var episodeTotal = 0
-    @Published private(set) var episodeOffset = 0
-    @Published private(set) var isLoadingEpisodes = false
-    @Published private(set) var episodeError: String?
+    @Published private(set) var episodePages = LibraryBatch<LibraryItem>()
+    var episodes: [LibraryItem] { episodePages.contents.items }
+    var isLoadingEpisodes: Bool { episodePages.isLoading }
+    var episodeError: String? { episodePages.error }
     @Published private(set) var hasMetadataKey: Bool?
     @Published private(set) var metadataNeedsKeychainAccess = false
     @Published private(set) var metadataKeyFromEnvironment = false
@@ -258,9 +345,7 @@ final class MediaLibrary: ObservableObject {
     @Published private(set) var smbShares: [String]?
     @Published private(set) var smbLookupError: String?
     @Published private(set) var isListingSMBShares = false
-    @Published private(set) var total = 0
-    @Published private(set) var offset = 0
-    @Published private(set) var isLoadingPage = false
+    var isLoadingPage: Bool { catalogPages.isLoading || browseDebounce != nil }
     @Published private(set) var collection: Collection = .movie
     @Published private var collectionOptions: [Collection: CatalogOptions] = [:]
     @Published private(set) var searchText = ""
@@ -364,7 +449,6 @@ final class MediaLibrary: ObservableObject {
     private var shareOverviewRequest: UInt64?
     private var lastShareResponse: UInt64 = 0
     private var shareChangeRequest: UInt64?
-    private var pageRequest: UInt64?
     private var browseDebounce: Task<Void, Never>?
     private var searchDebounce: Task<Void, Never>?
     private var searchRequests: [UInt64: Collection] = [:]
@@ -398,8 +482,6 @@ final class MediaLibrary: ObservableObject {
     private var needsDetailRefresh = false
     private var seasonID: Int64?
     var selectedSeasonID: Int64? { seasonID }
-    private var episodeRequest: UInt64?
-    private var needsEpisodeRefresh = false
     private var inspectedEpisodeID: Int64?
     private var inspectedEpisodeRequest: UInt64?
     private var needsInspectedEpisodeRefresh = false
@@ -409,9 +491,8 @@ final class MediaLibrary: ObservableObject {
     private var networkRequest: UInt64?
     private var networkSaveRequest: UInt64?
     private var smbLookupRequest: UInt64?
-    private var needsPageRefresh = false
-    let pageSize = 100
-    let episodePageSize = 40
+    private var catalogRevision = 0
+    private let episodePageSize = 40
     var options: CatalogOptions { collectionOptions[collection] ?? CatalogOptions() }
 
     var isPreparingPlayback: Bool {
@@ -521,7 +602,7 @@ final class MediaLibrary: ObservableObject {
         }
         refreshSources()
         refreshDownloads()
-        requestPage(at: 0)
+        loadCatalogPage()
         if !searchText.isEmpty { refreshSearch() }
         refreshRecent()
         refreshHome()
@@ -541,7 +622,12 @@ final class MediaLibrary: ObservableObject {
                 }
             }
             self?.bridge = nil
-            self?.isLoadingPage = false
+            if let self, let id = self.catalogPages.requestID {
+                self.catalogPages.fail(id: id, message: String(localized: "The library closed."))
+            }
+            if let self, let id = self.episodePages.requestID {
+                self.episodePages.fail(id: id, message: String(localized: "The library closed."))
+            }
             self?.musicTagEditor?.fail(id: nil, message: String(localized: "The music library closed."))
         }
     }
@@ -826,11 +912,10 @@ final class MediaLibrary: ObservableObject {
         self.collection = collection
         clearPage()
         if collection == .playlist {
-            isLoadingPage = false
             refreshMusicPlaylists()
             refreshMusicPlaylist()
         } else {
-            requestPage(at: 0)
+            loadCatalogPage()
         }
     }
 
@@ -842,37 +927,35 @@ final class MediaLibrary: ObservableObject {
               updated.queryFilter != previous.queryFilter else { return }
         clearPage()
         if !updated.terms.isEmpty, updated.sort == previous.sort, updated.queryFilter == previous.queryFilter {
-            isLoadingPage = true
-            browseDebounce?.cancel()
             browseDebounce = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 220_000_000)
                 guard !Task.isCancelled else { return }
-                self?.requestPage(at: 0)
+                self?.loadCatalogPage()
             }
         } else {
-            requestPage(at: 0)
+            loadCatalogPage()
         }
     }
 
     private func clearPage() {
-        pageRequest = nil
-        items = []
-        total = 0
-        offset = 0
-    }
-
-    func requestPage(at offset: Int) {
         browseDebounce?.cancel()
         browseDebounce = nil
-        guard collection != .playlist else { return }
-        guard let bridge else {
-            isLoadingPage = false
-            return
-        }
+        catalogPages = LibraryBatch()
+    }
+
+    func restoreCatalog(_ saved: LibraryBatch<LibraryItem>.Contents) {
+        guard collection != .playlist, saved.nextOffset > 0 else { return }
+        clearPage()
+        catalogPages.restore(saved, revision: catalogRevision)
+        if saved.revision != catalogRevision { loadCatalogPage() }
+    }
+
+    func loadCatalogPage(retry: Bool = false) {
+        browseDebounce?.cancel()
+        browseDebounce = nil
+        guard collection != .playlist, let bridge else { return }
         let id = nextID()
-        pageRequest = id
-        needsPageRefresh = false
-        isLoadingPage = true
+        guard let offset = catalogPages.start(id: id, retry: retry) else { return }
         bridge.submit(LibraryRequest(type: .browse, id: id, kind: collection.rawValue, offset: offset,
                                      sort: options.sort, filter: options.queryFilter, text: options.terms))
     }
@@ -957,28 +1040,24 @@ final class MediaLibrary: ObservableObject {
         refreshDetail()
     }
 
-    func selectSeason(_ id: Int64?, episodeOffset restoredOffset: Int = 0) {
+    func selectSeason(_ id: Int64?, restoring saved: LibraryBatch<LibraryItem>.Contents? = nil) {
         guard seasonID != id else { return }
         if let id, detail?.seasons.contains(where: { $0.id == id }) != true { return }
         seasonID = id
         inspectEpisode(nil)
-        episodes = []
-        episodeTotal = 0
-        episodeOffset = 0
-        isLoadingEpisodes = false
-        episodeRequest = nil
-        episodeError = nil
+        episodePages = LibraryBatch()
         refreshOfflineGroups()
-        requestEpisodes(at: restoredOffset)
+        if let saved, saved.nextOffset > 0 {
+            episodePages.restore(saved, revision: catalogRevision)
+            if saved.revision == catalogRevision { return }
+        }
+        loadEpisodePage()
     }
 
-    func requestEpisodes(at offset: Int) {
+    func loadEpisodePage(retry: Bool = false) {
         guard let bridge, let seasonID else { return }
         let id = nextID()
-        episodeRequest = id
-        needsEpisodeRefresh = false
-        episodeError = nil
-        isLoadingEpisodes = true
+        guard let offset = episodePages.start(id: id, retry: retry) else { return }
         bridge.submit(LibraryRequest(type: .episodes, id: id, seasonId: seasonID,
                                      offset: offset, limit: episodePageSize))
     }
@@ -1499,7 +1578,7 @@ final class MediaLibrary: ObservableObject {
     }
 
     func playTracks(startingAt trackID: Int64? = nil, session: MacPlaybackSession, presentsPlayer: Bool = true) {
-        guard collection == .track, !isLoadingPage, !items.isEmpty, let bridge,
+        guard collection == .track, !items.isEmpty, let bridge,
               let id = beginMusicRequest(session: session, opensPlayer: true, presentsPlayer: presentsPlayer) else { return }
         bridge.submit(.init(type: .playTracks, id: id, startTrackId: trackID, sort: options.sort,
                             filter: options.queryFilter, text: options.terms))
@@ -1935,19 +2014,10 @@ final class MediaLibrary: ObservableObject {
                 finishSearchRequest()
                 return
             }
-            guard let id = event.requestId, id == pageRequest,
-                  let items = event.items, let total = event.total, let offset = event.offset else { return }
-            pageRequest = nil
-            if offset > 0, items.isEmpty {
-                requestPage(at: max(0, offset - pageSize))
-                return
-            }
-            self.items = items
-            self.total = total
-            self.offset = offset
-            isLoadingPage = false
-            if needsPageRefresh {
-                requestPage(at: offset)
+            guard let id = event.requestId, id == catalogPages.requestID,
+                  let items = event.items, let total = event.total else { return }
+            if catalogPages.receive(items, total: total, id: id, revision: catalogRevision) {
+                loadCatalogPage()
             }
         case .detail:
             guard let id = event.requestId, let detail = event.detail else { return }
@@ -2121,18 +2191,11 @@ final class MediaLibrary: ObservableObject {
         case .musicTickets:
             if let tickets = event.musicTickets { receiveMusic(tickets, session: session) }
         case .episodes:
-            guard let id = event.requestId, id == episodeRequest, let items = event.items,
-                  let total = event.total, let offset = event.offset else { return }
-            episodeRequest = nil
-            if offset > 0, items.isEmpty {
-                requestEpisodes(at: max(0, offset - episodePageSize))
-                return
+            guard let id = event.requestId, id == episodePages.requestID,
+                  let items = event.items, let total = event.total else { return }
+            if episodePages.receive(items, total: total, id: id, revision: catalogRevision) {
+                loadEpisodePage()
             }
-            episodes = items
-            episodeTotal = total
-            episodeOffset = offset
-            isLoadingEpisodes = false
-            if needsEpisodeRefresh { requestEpisodes(at: offset) }
         case .keyStatus:
             hasMetadataKey = event.hasKey
             metadataKeyFromEnvironment = event.fromEnv ?? false
@@ -2385,10 +2448,8 @@ final class MediaLibrary: ObservableObject {
                     isSwitchingAlbumFormat = false
                 }
                 return
-            } else if episodeRequest == id {
-                episodeRequest = nil
-                isLoadingEpisodes = false
-                episodeError = event.message
+            } else if episodePages.requestID == id {
+                episodePages.fail(id: id, message: event.message ?? String(localized: "Couldn’t load episodes."))
                 return
             } else if metadataRequest == id {
                 metadataRequest = nil
@@ -2410,9 +2471,9 @@ final class MediaLibrary: ObservableObject {
             } else if waitingForMusicSuccessor == id {
                 waitingForMusicSuccessor = nil
                 advanceMusicIfReady(session: session)
-            } else if pageRequest == id {
-                pageRequest = nil
-                isLoadingPage = false
+            } else if catalogPages.requestID == id {
+                catalogPages.fail(id: id, message: event.message ?? String(localized: "Couldn’t load the library."))
+                return
             } else if searchRequests.removeValue(forKey: id) != nil {
                 finishSearchRequest()
             } else if id == homeListeningRequest {
@@ -2546,11 +2607,9 @@ final class MediaLibrary: ObservableObject {
     }
 
     private func refreshPage() {
-        if !isLoadingPage {
-            requestPage(at: offset)
-        } else {
-            needsPageRefresh = true
-        }
+        catalogRevision += 1
+        catalogPages.invalidate()
+        if !isLoadingPage { loadCatalogPage() }
     }
 
     private func refreshItems() {
@@ -2563,10 +2622,9 @@ final class MediaLibrary: ObservableObject {
         } else if !searchResults.isEmpty {
             refreshSearch()
         }
-        if isLoadingEpisodes {
-            needsEpisodeRefresh = true
-        } else {
-            requestEpisodes(at: episodeOffset)
+        if seasonID != nil {
+            episodePages.invalidate()
+            if !isLoadingEpisodes { loadEpisodePage() }
         }
     }
 

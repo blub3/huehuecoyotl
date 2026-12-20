@@ -101,35 +101,21 @@ struct LibraryCatalogView: View {
         if library.items.isEmpty {
             if library.isLoadingPage {
                 ProgressView(library.options.terms.isEmpty ? "Loading library…" : "Searching…")
+            } else if let error = library.catalogPages.error {
+                LibraryBatchFooter(loading: false, error: error) { library.loadCatalogPage(retry: true) }
             } else {
                 emptyCollection
             }
         } else {
-            VStack(spacing: 0) {
-                GalleryPage {
-                    GalleryHeading(title: "\(library.collection.title)")
-                    if library.collection == .track {
-                        trackRows(library.items)
-                    } else {
-                        catalogGrid(library.items)
-                    }
+            GalleryPage(loadNextBatch: library.catalogPages.shouldPrefetch ? { library.loadCatalogPage() } : nil) {
+                GalleryHeading(title: "\(library.collection.title)")
+                if library.collection == .track {
+                    trackRows(library.items)
+                } else {
+                    catalogGrid(library.items)
                 }
-                .id(library.offset)
-                if library.total > library.pageSize {
-                    Divider()
-                    HStack {
-                        Button("Previous") {
-                            library.requestPage(at: max(0, library.offset - library.pageSize))
-                        }
-                        .disabled(library.offset == 0 || library.isLoadingPage)
-                        Spacer()
-                        Text("\(library.offset + 1)–\(library.offset + library.items.count) of \(library.total)")
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Next") { library.requestPage(at: library.offset + library.pageSize) }
-                            .disabled(library.offset + library.items.count >= library.total || library.isLoadingPage)
-                    }
-                    .padding(12)
+                LibraryBatchFooter(loading: library.isLoadingPage, error: library.catalogPages.error) {
+                    library.loadCatalogPage(retry: true)
                 }
             }
         }
@@ -180,15 +166,23 @@ struct LibraryCatalogView: View {
     private func catalogGrid(_ items: [LibraryItem]) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 135, maximum: 220), spacing: 14, alignment: .top)],
                   alignment: .leading, spacing: 16) {
-            ForEach(items) { item in catalogTile(item) }
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                catalogTile(item)
+                    .id(item.id)
+                    .galleryScrollItem(item.id, index: index, section: item.kind.rawValue)
+            }
         }
     }
 
     private func trackRows(_ items: [LibraryItem]) -> some View {
         LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(items) { item in
-                Divider()
-                trackRow(item)
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                VStack(spacing: 0) {
+                    Divider()
+                    trackRow(item)
+                }
+                .id(item.id)
+                .galleryScrollItem(item.id, index: index, section: item.kind.rawValue)
             }
         }
     }
@@ -244,7 +238,7 @@ struct LibraryCatalogView: View {
                                                 showRelease: item.parentId.map { id in { showAlbum(id, nil) } }),
                              expandedTrack: $expandedTrack,
                              canPlay: item.onDisk && search?.loading != true &&
-                                (search != nil || !library.isLoadingPage) && !library.isPreparingMusicPlayback) {
+                                !library.isPreparingMusicPlayback) {
             if search != nil {
                 library.playMusic(itemID: item.id, startingAt: item.id, session: session, presentsPlayer: false)
             } else {

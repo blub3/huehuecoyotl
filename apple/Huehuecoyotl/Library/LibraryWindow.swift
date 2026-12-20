@@ -24,7 +24,7 @@ struct LibraryWindow: View {
     @State private var showsSuggestions = false
     @State private var highlightedResult: String?
     @State private var originalCollectionOptions: CatalogOptions?
-    @State private var originalCollectionScroll: NSPoint?
+    @State private var originalCollectionScroll: LibraryScrollPosition?
     @FocusState private var searchFocused: Bool
     @AppStorage("librarySearchRecents") private var savedRecents = Data()
     @StateObject private var videoPresentation = VideoFullscreenPresentation()
@@ -49,14 +49,14 @@ struct LibraryWindow: View {
         let destination: Destination
         var title: String
         var season: Int64?
-        var episodePage = 0
+        var episodePage: (season: Int64, contents: LibraryBatch<LibraryItem>.Contents)?
         var relatedEpisodes: [LibraryItem] = []
         var format: Int64?
         var options: CatalogOptions?
-        var offset = 0
+        var catalogPage: LibraryBatch<LibraryItem>.Contents?
         var query = ""
         var scope: LibrarySearchScope = .library
-        let scroll = LibraryScrollPosition()
+        var scroll = LibraryScrollPosition()
 
         init(_ surface: Surface, destination: Destination = .home, title: String) {
             self.surface = surface
@@ -359,7 +359,7 @@ struct LibraryWindow: View {
             catalogView(search: .init(query: visit.query, groups: searchGroups, loading: searchLoading))
         case .details(let id, .video, _):
             LibraryDetailView(library: library, itemID: id, preferredSeason: $visit.season,
-                              restoredEpisodeOffset: visit.episodePage,
+                              restoredEpisodes: visit.episodePage,
                               play: { library.play(itemID: $0, session: session) },
                               showEpisode: showEpisode, fixMatch: { library.beginMatching($0) },
                               playFile: { library.play(itemID: $0, session: session, fileID: $1) },
@@ -635,15 +635,16 @@ struct LibraryWindow: View {
     private func captureVisit() -> Visit {
         var current = visit
         current.title = visitTitle
+        if originalCollectionOptions == nil { current.scroll.captureGalleryAnchor() }
         switch current.surface {
         case .collection:
             current.options = originalCollectionOptions ?? library.options
-            current.offset = originalCollectionOptions == nil ? library.offset : visit.offset
+            if originalCollectionOptions == nil { current.catalogPage = library.catalogPages.contents }
         case .details(_, .album, _):
             current.format = library.album?.versionId
         case .details(_, .video, _):
             current.season = visit.season ?? library.selectedSeasonID
-            current.episodePage = library.episodeOffset
+            current.episodePage = library.selectedSeasonID.map { ($0, library.episodePages.contents) }
         default: break
         }
         return current
@@ -675,7 +676,7 @@ struct LibraryWindow: View {
                 searchText = visit.query
                 searchScope = visit.scope
             }
-            if next.offset > 0 { library.requestPage(at: next.offset) }
+            if let saved = next.catalogPage { library.restoreCatalog(saved) }
             if collection == .playlist { library.showMusicPlaylist(key: nil) }
             library.showDetails(nil)
         case .playlist(let key):
@@ -1016,7 +1017,7 @@ private extension LibraryWindow {
         updateSearchText("")
         if clearsSubmittedQuery {
             visit.query = ""
-            visit.offset = 0
+            visit.catalogPage = nil
             originalCollectionOptions = nil
             originalCollectionScroll = nil
         }
@@ -1026,11 +1027,12 @@ private extension LibraryWindow {
         if case .collection(let kind) = searchScope, visit.surface == .collection(kind) {
             if originalCollectionOptions == nil {
                 originalCollectionOptions = library.options
-                originalCollectionScroll = visit.scroll.point
-                visit.offset = library.offset
+                originalCollectionScroll = visit.scroll
+                visit.catalogPage = library.catalogPages.contents
             }
             var options = library.options
             options.text = searchText
+            if options.terms != library.options.terms { visit.scroll = LibraryScrollPosition() }
             library.setOptions(options)
         } else {
             library.search(searchText, kind: searchScope.kind)
@@ -1048,10 +1050,10 @@ private extension LibraryWindow {
     func restoreCollectionOptions() {
         guard let options = originalCollectionOptions else { return }
         originalCollectionOptions = nil
-        if let point = originalCollectionScroll { visit.scroll.point = point }
+        if let scroll = originalCollectionScroll { visit.scroll = scroll }
         originalCollectionScroll = nil
         library.setOptions(options)
-        if visit.offset > 0 { library.requestPage(at: visit.offset) }
+        if let saved = visit.catalogPage { library.restoreCatalog(saved) }
     }
 
     func closeSearch(restoreCollection: Bool) {
@@ -1161,6 +1163,7 @@ private extension LibraryWindow {
             LibraryMenuAction(id: sort.rawValue, title: sort.label(for: kind), checked: library.options.sort == sort) {
                 var options = library.options
                 options.sort = sort
+                if options != library.options { visit.scroll = LibraryScrollPosition() }
                 library.setOptions(options)
             }
         }
@@ -1171,6 +1174,7 @@ private extension LibraryWindow {
             LibraryMenuAction(id: filter.rawValue, title: filter.label, checked: library.options.filter == filter) {
                 var options = library.options
                 options.filter = filter
+                if options != library.options { visit.scroll = LibraryScrollPosition() }
                 library.setOptions(options)
             }
         } + kind.filters.map { filter in
@@ -1178,6 +1182,7 @@ private extension LibraryWindow {
                 var options = library.options
                 if options.musicFilters.contains(filter) { options.musicFilters.remove(filter) }
                 else { options.musicFilters.insert(filter) }
+                if options != library.options { visit.scroll = LibraryScrollPosition() }
                 library.setOptions(options)
             }
         }

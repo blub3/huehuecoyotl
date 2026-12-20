@@ -3,18 +3,67 @@ import SwiftUI
 let galleryPageInset: CGFloat = 22
 
 struct GalleryPage<Content: View>: View {
+    var loadNextBatch: (() -> Void)? = nil
     @ViewBuilder let content: () -> Content
     @Environment(\.libraryScrollPosition) private var scrollPosition
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24, content: content)
-                .frame(maxWidth: 1050, alignment: .leading)
-                .padding(galleryPageInset)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .background { LibraryScrollRestoration(position: scrollPosition) }
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24, content: content)
+                    .frame(maxWidth: 1050, alignment: .leading)
+                    .padding(galleryPageInset)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .background {
+                        LibraryScrollRestoration(position: scrollPosition, revealGalleryItem: { id in
+                            proxy.scrollTo(id.item, anchor: .top)
+                        }, loadNextBatch: loadNextBatch)
+                    }
+            }
         }
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+extension View {
+    func galleryScrollItem(_ item: Int64, index: Int, section: String = "") -> some View {
+        let id = GalleryScrollItemID(item: item, section: section)
+        return background { GalleryScrollMarker(id: id, index: index).allowsHitTesting(false) }
+    }
+}
+
+struct LibraryBatchFooter: View {
+    let loading: Bool
+    let error: String?
+    let retry: () -> Void
+    @State private var showsProgress = false
+
+    var body: some View {
+        Group {
+            if let error {
+                HStack(spacing: 9) {
+                    Text("Couldn’t load more items.")
+                        .foregroundStyle(.secondary)
+                        .help(error)
+                    Button("Retry", action: retry)
+                        .accessibilityIdentifier("library-batch-retry")
+                }
+                .frame(maxWidth: .infinity)
+            } else if loading {
+                VStack {
+                    if showsProgress {
+                        ProgressView("Loading more…").controlSize(.small)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .task {
+                    showsProgress = false
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    if !Task.isCancelled { showsProgress = true }
+                }
+            }
+        }
+        .onChange(of: loading) { if !$0 { showsProgress = false } }
     }
 }
 

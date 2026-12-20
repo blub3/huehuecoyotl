@@ -164,6 +164,106 @@ final class LibraryScrollPosition {
     var point = NSPoint.zero
     var playlistKey: String?
     var playlistEntry: Int?
+    weak var restoration: LibraryScrollRestoration.ScrollAnchor?
+    let galleryItems = NSHashTable<GalleryScrollMarker.Marker>.weakObjects()
+    private(set) var galleryAnchor: GalleryAnchor?
+
+    struct GalleryAnchor {
+        let id: GalleryScrollItemID
+        let index: Int
+        let width: CGFloat
+        let offset: CGFloat
+    }
+
+    @MainActor
+    var galleryScrollView: NSScrollView? {
+        galleryItems.allObjects.lazy
+            .filter { $0.window != nil }
+            .compactMap(\.enclosingScrollView)
+            .first
+    }
+
+    @MainActor
+    func captureGalleryAnchor() {
+        galleryAnchor = nil
+        guard let scroll = galleryScrollView, let document = scroll.documentView else { return }
+        point = scroll.contentView.bounds.origin
+        let visible = scroll.documentVisibleRect
+        let first = galleryItems.allObjects
+            .filter { $0.enclosingScrollView === scroll }
+            .map { ($0, document.convert($0.bounds, from: $0)) }
+            .filter { $0.1.intersects(visible) }
+            .min { left, right in
+                if left.1.minY != right.1.minY { return left.1.minY < right.1.minY }
+                return left.1.minX < right.1.minX
+            }
+        if let (marker, frame) = first, let id = marker.id {
+            galleryAnchor = GalleryAnchor(id: id, index: marker.index, width: scroll.contentView.bounds.width,
+                                          offset: visible.minY - frame.minY)
+        }
+    }
+
+    @MainActor
+    func galleryFrame(for id: GalleryScrollItemID, in scroll: NSScrollView) -> CGRect? {
+        guard let document = scroll.documentView,
+              let marker = galleryItems.allObjects.first(where: { $0.id == id && $0.enclosingScrollView === scroll })
+        else { return nil }
+        return document.convert(marker.bounds, from: marker)
+    }
+
+    @MainActor
+    func estimatedGalleryOffset(for anchor: GalleryAnchor, in scroll: NSScrollView) -> CGFloat? {
+        guard let document = scroll.documentView else { return nil }
+        let frames = galleryItems.allObjects
+            .filter { $0.id?.section == anchor.id.section && $0.enclosingScrollView === scroll }
+            .map { (index: $0.index, frame: document.convert($0.bounds, from: $0)) }
+            .filter { $0.frame.height > 0 }
+            .sorted { $0.index < $1.index }
+        guard let first = frames.first,
+              let nextRow = frames.first(where: { $0.frame.minY > first.frame.minY + 1 })
+        else { return nil }
+
+        // Offscreen cards in a lazy grid have no frame until SwiftUI lays them
+        // out. Use two realized rows to bring the saved card near the viewport.
+        let columns = nextRow.index - first.index
+        guard columns > 0 else { return nil }
+        let rowDelta = floor(CGFloat(anchor.index - first.index) / CGFloat(columns))
+        return first.frame.minY + rowDelta * (nextRow.frame.minY - first.frame.minY) + anchor.offset
+    }
+}
+
+struct GalleryScrollItemID: Hashable {
+    let item: Int64
+    var section: String = ""
+}
+
+struct GalleryScrollMarker: NSViewRepresentable {
+    let id: GalleryScrollItemID
+    let index: Int
+    @Environment(\.libraryScrollPosition) private var position
+
+    func makeNSView(context: Context) -> Marker { Marker() }
+
+    func updateNSView(_ view: Marker, context: Context) {
+        if view.position !== position {
+            view.position?.galleryItems.remove(view)
+            view.position = position
+            position?.galleryItems.add(view)
+        }
+        view.id = id
+        view.index = index
+    }
+
+    final class Marker: NSView {
+        weak var position: LibraryScrollPosition?
+        var id: GalleryScrollItemID?
+        var index = 0
+
+        override func layout() {
+            super.layout()
+            position?.restoration?.galleryItemDidLayout(id)
+        }
+    }
 }
 
 private struct LibraryScrollKey: EnvironmentKey {
@@ -179,33 +279,55 @@ extension EnvironmentValues {
 
 struct LibraryScrollRestoration: NSViewRepresentable {
     var position: LibraryScrollPosition?
+    var revealGalleryItem: ((GalleryScrollItemID) -> Void)? = nil
+    var loadNextBatch: (() -> Void)? = nil
 
     func makeNSView(context: Context) -> ScrollAnchor { ScrollAnchor() }
 
     func updateNSView(_ view: ScrollAnchor, context: Context) {
+        view.revealGalleryItem = revealGalleryItem
         view.setPosition(position)
+        view.loadNextBatch = loadNextBatch
+        view.schedulePrefetch()
     }
 
     final class ScrollAnchor: NSView {
         private weak var position: LibraryScrollPosition?
         private weak var scroll: NSScrollView?
         private var pendingRestore: NSPoint?
+        private var pendingGalleryAnchor: LibraryScrollPosition.GalleryAnchor?
+        private var requestedGalleryItem = false
+        private var estimatedGalleryPosition = false
+        private var galleryRestoreScheduled = false
+        var revealGalleryItem: ((GalleryScrollItemID) -> Void)?
+        var loadNextBatch: (() -> Void)?
+        private var prefetchScheduled = false
 
         override func viewDidMoveToSuperview() {
             super.viewDidMoveToSuperview()
             connect()
         }
 
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { restore() }
+        }
+
         override func layout() {
             super.layout()
             connect()
             restore()
+            schedulePrefetch()
         }
 
         func setPosition(_ position: LibraryScrollPosition?) {
             guard self.position !== position else { return }
             self.position = position
             pendingRestore = position?.point
+            pendingGalleryAnchor = position?.galleryAnchor
+            requestedGalleryItem = false
+            estimatedGalleryPosition = false
+            position?.restoration = self
             connect()
             DispatchQueue.main.async { [weak self] in self?.restore() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self, weak position] in
@@ -215,7 +337,10 @@ struct LibraryScrollRestoration: NSViewRepresentable {
         }
 
         private func connect() {
-            let enclosing = enclosingScrollView
+            // The marker can resolve the native scroll view when SwiftUI hosts
+            // the restoration background separately from the scroll content.
+            let gallery = pendingGalleryAnchor == nil ? nil : position?.galleryScrollView
+            let enclosing = gallery ?? enclosingScrollView ?? position?.galleryScrollView
             guard scroll !== enclosing else { return }
             NotificationCenter.default.removeObserver(self)
             scroll = enclosing
@@ -235,19 +360,75 @@ struct LibraryScrollRestoration: NSViewRepresentable {
         @objc private func clipBoundsChanged(_ notification: Notification) {
             guard pendingRestore == nil, let clip = notification.object as? NSClipView else { return }
             position?.point = clip.bounds.origin
+            schedulePrefetch()
+        }
+
+        func schedulePrefetch() {
+            guard loadNextBatch != nil, !prefetchScheduled else { return }
+            prefetchScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.prefetchScheduled = false
+                guard self.window != nil, self.pendingRestore == nil,
+                      let scroll = self.scroll, let document = scroll.documentView,
+                      document.bounds.height > 0,
+                      document.bounds.maxY - scroll.documentVisibleRect.maxY <= 320 else { return }
+                self.loadNextBatch?()
+            }
         }
 
         private func restore(clamp: Bool = false) {
+            guard pendingRestore != nil else { return }
+            if pendingGalleryAnchor != nil, position?.galleryScrollView == nil, !clamp { return }
+            connect()
             guard let scroll, let pendingRestore, let document = scroll.documentView,
                   document.frame.height > 0 else { return }
             let clip = scroll.contentView
             var proposed = clip.bounds
             proposed.origin = pendingRestore
+            var restoredGalleryItem = false
+            if let anchor = pendingGalleryAnchor, abs(clip.bounds.width - anchor.width) > 1 {
+                if let frame = position?.galleryFrame(for: anchor.id, in: scroll), frame.height > 0 {
+                    proposed.origin.y = frame.minY + anchor.offset
+                    restoredGalleryItem = true
+                } else if !clamp {
+                    if !estimatedGalleryPosition, let estimate = position?.estimatedGalleryOffset(for: anchor, in: scroll) {
+                        estimatedGalleryPosition = true
+                        DispatchQueue.main.async { [weak self] in
+                            guard self?.pendingRestore != nil, self?.pendingGalleryAnchor?.id == anchor.id else { return }
+                            let clip = scroll.contentView
+                            var target = clip.bounds
+                            target.origin.y = estimate
+                            clip.scroll(to: clip.constrainBoundsRect(target).origin)
+                            scroll.reflectScrolledClipView(clip)
+                        }
+                    } else if !requestedGalleryItem, !estimatedGalleryPosition {
+                        requestedGalleryItem = true
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self, self.pendingRestore != nil, !self.estimatedGalleryPosition,
+                                  self.pendingGalleryAnchor?.id == anchor.id else { return }
+                            self.revealGalleryItem?(anchor.id)
+                        }
+                    }
+                    return
+                }
+            }
             let constrained = clip.constrainBoundsRect(proposed)
-            guard clamp || abs(constrained.origin.y - pendingRestore.y) <= 1 else { return }
+            guard clamp || restoredGalleryItem || abs(constrained.origin.y - proposed.origin.y) <= 1 else { return }
+            self.pendingRestore = nil
             clip.scroll(to: constrained.origin)
             scroll.reflectScrolledClipView(clip)
-            self.pendingRestore = nil
+        }
+
+        func galleryItemDidLayout(_ id: GalleryScrollItemID?) {
+            guard pendingRestore != nil, !galleryRestoreScheduled,
+                  scroll == nil || id == pendingGalleryAnchor?.id ||
+                  (!estimatedGalleryPosition && id?.section == pendingGalleryAnchor?.id.section) else { return }
+            galleryRestoreScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                self?.galleryRestoreScheduled = false
+                self?.restore()
+            }
         }
 
         deinit {
