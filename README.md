@@ -13,8 +13,23 @@ and, as a portable zip, for Windows. See the [3.1 manual](docs/MANUAL.md), the [
 [architecture specification](docs/SPEC.md) and the [M4 status](docs/milestones/M4.md).
 
 A native macOS development build is available for macOS 13 Ventura and newer. It plays
-local media and direct HTTPS streams using Apple’s playback frameworks. See the
-[Apple client build instructions](apple/README.md).
+local media and direct HTTPS streams using Apple’s playback frameworks and libmpv.
+
+## Install on macOS
+
+The universal macOS DMG supports Apple Silicon and Intel Macs running macOS 13 Ventura or later.
+
+1. Download the asset ending in `macOS-universal-adhoc.dmg` from an available
+   [Huehuecoyotl GitHub release](https://github.com/blub3/huehuecoyotl/releases).
+2. Open the DMG, drag **Huehuecoyotl** to **Applications**, and eject the disk image.
+3. Open **Huehuecoyotl** from Applications. The app is ad hoc signed and has no Apple notarization.
+   If macOS blocks the first launch, verify that the download came from the project’s release page
+   and that its SHA-256 matches the release checksum. Then open **System Settings → Privacy &
+   Security**, click **Open Anyway**, and confirm. This creates an exception for the app.
+   [Apple’s instructions for opening an unnotarized app](https://support.apple.com/en-us/102445)
+
+To build locally, see the [Apple client build instructions](apple/README.md) and
+the [DMG build and release guide](packaging/macos/README.md).
 
 ## Features so far (M1–M4)
 

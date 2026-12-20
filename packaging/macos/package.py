@@ -38,7 +38,7 @@ def verify_bundle(app):
         raise ValueError("Unexpected app bundle")
     if info.get("CFBundleExecutable") != VOLUME:
         raise ValueError("Unexpected bundle executable")
-    run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
+    run("/usr/bin/codesign", "--verify", "--deep", "--strict", "--verbose=2", app)
     arches = sorted(output("/usr/bin/lipo", "-archs", app / EXECUTABLE).decode().split())
     if not arches or set(arches) - {"arm64", "x86_64"}:
         raise ValueError(f"Unexpected architectures {arches}")
@@ -143,28 +143,34 @@ def main():
     parser.add_argument("--app", type=Path, required=True, help="Signed Xcode Release product")
     parser.add_argument("--output", type=Path, required=True, help="Artifact directory")
     parser.add_argument("--install", action="store_true", help="Install into Applications from the verified mount")
+    parser.add_argument("--ad-hoc-release", action="store_true", help="Package a universal ad hoc signed release")
     parser.add_argument("--sign-identity", help="Developer ID Application identity for the DMG")
     parser.add_argument("--notary-profile", help="Explicit notarytool Keychain profile for submission and stapling")
     args = parser.parse_args()
     if args.notary_profile and not args.sign_identity:
         parser.error("--notary-profile requires --sign-identity")
+    if args.ad_hoc_release and args.sign_identity:
+        parser.error("--ad-hoc-release and --sign-identity are mutually exclusive")
     if args.sign_identity and not args.sign_identity.startswith("Developer ID Application:"):
         parser.error("--sign-identity must name a Developer ID Application identity")
     app = args.app.resolve(strict=True)
     info, arches = verify_bundle(app)
+    details = output("/usr/bin/codesign", "-dv", "--verbose=4", app).decode()
+    ad_hoc = "Signature=adhoc" in details.splitlines()
+    if args.ad_hoc_release and (arches != ["arm64", "x86_64"] or not ad_hoc):
+        raise ValueError("An ad hoc release requires an ad hoc signed universal app")
     version = info["CFBundleShortVersionString"]
     build = info["CFBundleVersion"]
     if not all(re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", value) for value in (version, build)):
         raise ValueError("Unexpected bundle version")
     architecture = "universal" if len(arches) == 2 else arches[0]
-    channel = "" if args.notary_profile else "-internal"
+    channel = "-adhoc" if args.ad_hoc_release else "" if args.notary_profile else "-internal"
     name = f"{VOLUME}-{version}-b{build}-macOS-{architecture}{channel}.dmg"
     args.output.mkdir(parents=True, exist_ok=True)
     result = args.output.resolve() / name
     if result.exists():
         raise FileExistsError(f"Choose an output directory for the fresh build: {result}")
     if args.sign_identity:
-        details = output("/usr/bin/codesign", "-dv", "--verbose=4", app).decode()
         if f"Authority={args.sign_identity}" not in details or "runtime" not in details:
             raise ValueError("The app must be signed with the specified Developer ID and hardened runtime")
 
@@ -198,7 +204,7 @@ def main():
         "version": version, "build": build, "architectures": arches,
         "minimum_macos": info.get("LSMinimumSystemVersion"),
         "sha256": sha256, "size": result.stat().st_size,
-        "app_signing": "Developer ID" if args.sign_identity else "local build",
+        "app_signing": "ad hoc" if ad_hoc else "Developer ID" if args.sign_identity else "local build",
         "notarized": bool(args.notary_profile), "installed_and_launched": args.install,
         "source_revision": output("git", "-C", ROOT, "rev-parse", "HEAD").decode().strip(),
         "working_tree_dirty": bool(output("git", "-C", ROOT, "status", "--porcelain")),
