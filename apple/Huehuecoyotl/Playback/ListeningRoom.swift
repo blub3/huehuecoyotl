@@ -320,10 +320,10 @@ struct ListeningMiniPlayer: View {
     @State private var showsOutput = false
 
     var body: some View {
-        HStack(spacing: 12) {
+        PlaybackArtworkBar(compactSide: 42, verticalInset: 6) { space in
             Button(action: open) {
                 HStack(spacing: 8) {
-                    LibraryArtwork(path: track.poster, symbol: "music.note", width: 42, height: 42)
+                    PlaybackBarArtwork(path: track.poster, symbol: "music.note", placeholderAspect: 1, space: space)
                         .matchedGeometryEffect(id: track.albumId, in: artworkNamespace)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(track.title).font(.headline).lineLimit(1)
@@ -337,8 +337,10 @@ struct ListeningMiniPlayer: View {
             .help("Now Playing")
             .accessibilityIdentifier("listening-open")
             .frame(minWidth: 95, maxWidth: .infinity, alignment: .leading)
+        } transport: {
             ListeningTransport(library: library, session: session, playback: playback, compact: true)
                 .frame(minWidth: 130, maxWidth: 385)
+        } trailing: {
             HStack(spacing: 9) {
                 PlaybackSpeedMenu(speed: playback.effectiveSpeed) { session.changePlaybackSpeed($0) }
                     .disabled(!session.canChangePlaybackSpeed || playback.status.ended)
@@ -365,10 +367,6 @@ struct ListeningMiniPlayer: View {
             .buttonStyle(.borderless)
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .padding(.horizontal, 15)
-        .padding(.vertical, 6)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
         .accessibilityIdentifier("listening-compact")
     }
 }

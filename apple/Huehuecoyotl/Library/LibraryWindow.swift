@@ -406,10 +406,12 @@ struct LibraryWindow: View {
         let recent = library.recent.first { $0.title == title }
         let artwork = book?.poster ?? track?.poster ?? recent?.poster ?? ""
         let symbol = book != nil ? "headphones" : (track == nil ? "play.rectangle" : "music.note")
-        return HStack(spacing: 12) {
+        let isEpisode = currentVideo.map { $0.id == recent?.id && $0.kind == .episode } ?? false
+        let placeholderAspect: CGFloat = (book != nil || track != nil) ? 1 : (isEpisode ? 16.0 / 9 : 2.0 / 3)
+        return PlaybackArtworkBar(compactSide: 36, verticalInset: 8, insertsSpacer: true) { space in
             Button { openPlayer() } label: {
                 HStack(spacing: 8) {
-                    LibraryArtwork(path: artwork, symbol: symbol, width: 36, height: 36)
+                    PlaybackBarArtwork(path: artwork, symbol: symbol, placeholderAspect: placeholderAspect, space: space)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title).font(.headline).lineLimit(1)
                         if let track, !track.artists.isEmpty {
@@ -420,7 +422,7 @@ struct LibraryWindow: View {
             }
             .buttonStyle(.plain)
             .help("Now Playing")
-            Spacer(minLength: 3)
+        } transport: {
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 let duration = book?.durationMs ?? session.durationMs ?? 0
                 let position = book == nil ? (session.positionMs ?? 0) : library.bookPosition(session: session)
@@ -450,6 +452,7 @@ struct LibraryWindow: View {
                     MusicDuration(milliseconds: Int64(duration))
                 }
             }
+        } trailing: {
             if book == nil {
                 Button { openQueue(music: track != nil) } label: {
                     Label("Show Queue", systemImage: "list.bullet").labelStyle(.iconOnly)
@@ -457,10 +460,6 @@ struct LibraryWindow: View {
                 .buttonStyle(.borderless)
             }
         }
-        .padding(.horizontal, 15)
-        .padding(.vertical, 8)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
     }
 
     @ViewBuilder
