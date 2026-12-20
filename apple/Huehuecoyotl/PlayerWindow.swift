@@ -177,6 +177,7 @@ private struct NativePlayback: View {
                     }
                     Spacer()
                     NativeAirPlayPicker(player: player)
+                        .frame(width: 30, height: 24)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 5)
