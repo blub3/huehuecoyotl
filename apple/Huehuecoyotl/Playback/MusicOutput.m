@@ -127,6 +127,20 @@ static BOOL ownsAudioDevice(AudioDeviceID device) {
     return [outputs copy];
 }
 
+- (NSString *)defaultOutputUID {
+    return deviceString(defaultAudioDevice(), kAudioDevicePropertyDeviceUID);
+}
+
+- (uint32_t)transportForUID:(NSString *)uid {
+    AudioObjectPropertyAddress address = globalProperty(kAudioDevicePropertyTransportType);
+    UInt32 transport = kAudioDeviceTransportTypeUnknown, size = sizeof transport;
+    AudioDeviceID device = audioDeviceForUID(uid);
+    if (device != kAudioObjectUnknown) {
+        AudioObjectGetPropertyData(device, &address, 0, NULL, &size, &transport);
+    }
+    return transport;
+}
+
 - (void)dealloc {
     AudioObjectPropertyAddress devices = globalProperty(kAudioHardwarePropertyDevices);
     AudioObjectPropertyAddress defaultDevice = globalProperty(kAudioHardwarePropertyDefaultOutputDevice);

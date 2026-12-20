@@ -17,6 +17,8 @@ typedef struct {
 @interface CoyotlMusicDevices : NSObject
 @property (nonatomic, copy, nullable) void (^changed)(void);
 @property (nonatomic, copy, readonly) NSDictionary<NSString *, NSString *> *namesByUID;
+@property (nonatomic, copy, readonly, nullable) NSString *defaultOutputUID;
+- (uint32_t)transportForUID:(NSString *)uid NS_SWIFT_NAME(transport(for:));
 @end
 
 // Main-thread transport for catalog music. Swift owns the queue and stream tickets.

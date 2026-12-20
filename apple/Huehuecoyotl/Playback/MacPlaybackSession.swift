@@ -1,5 +1,6 @@
 import AVFoundation
 import Combine
+import CoreAudio
 import Foundation
 import HuehuecoyotlPlayback
 
@@ -9,13 +10,15 @@ final class MacPlaybackSession: ObservableObject {
     @Published private(set) var mkv: MKVPlayback?
     @Published private(set) var music: CatalogMusicPlayback?
     @Published private(set) var musicOutputDevices: [String: String] = [:]
+    @Published private(set) var defaultMusicOutputUID: String?
+    @Published private(set) var musicOutputTransports: [String: UInt32] = [:]
     @Published var musicAudioPreferences: MusicAudioPreferences {
         didSet {
             guard oldValue != musicAudioPreferences else { return }
             musicDefaults.set(musicAudioPreferences.bitPerfect, forKey: "musicBitPerfect")
             musicDefaults.set(musicAudioPreferences.replayGain.rawValue, forKey: "musicReplayGain")
             musicDefaults.set(musicAudioPreferences.deviceUID, forKey: "musicOutputDeviceUID")
-            music?.updateAudioPreferences(musicAudioPreferences)
+            music?.updateAudioPreferences(effectiveMusicAudioPreferences)
         }
     }
     private let musicDefaults: UserDefaults
@@ -183,12 +186,18 @@ final class MacPlaybackSession: ObservableObject {
             deviceUID: musicDefaults.string(forKey: "musicOutputDeviceUID") ?? ""
         )
         musicVolume = initialMusicVolume
-        musicOutputDevices = musicDevices.namesByUID
+        refreshMusicDevices()
         musicDevices.changed = { [weak self] in
             guard let self else { return }
-            let devices = self.musicDevices.namesByUID
-            if self.musicOutputDevices != devices { self.musicOutputDevices = devices }
-            self.music?.refreshAudioRoute()
+            self.refreshMusicDevices()
+            if let music = self.music {
+                let preferences = self.effectiveMusicAudioPreferences
+                if music.audioPreferences != preferences {
+                    music.updateAudioPreferences(preferences)
+                } else {
+                    music.refreshAudioRoute()
+                }
+            }
         }
         nativeChanges = native.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -216,6 +225,39 @@ final class MacPlaybackSession: ObservableObject {
                 self.finishPlayback(Progress(position: progress.position, duration: progress.duration,
                                              paused: true, ended: true))
             }
+    }
+
+    func isWirelessMusicOutput(_ uid: String?) -> Bool {
+        guard let uid, let transport = musicOutputTransports[uid] else { return false }
+        return transport == kAudioDeviceTransportTypeAirPlay ||
+               transport == kAudioDeviceTransportTypeBluetooth ||
+               transport == kAudioDeviceTransportTypeBluetoothLE
+    }
+
+    var musicRouteSupportsBitPerfectRequest: Bool {
+        let preferred = musicAudioPreferences.deviceUID
+        let target = musicOutputDevices[preferred] != nil ? preferred : defaultMusicOutputUID
+        return !isWirelessMusicOutput(target)
+    }
+
+    private var effectiveMusicAudioPreferences: MusicAudioPreferences {
+        var preferences = musicAudioPreferences
+        if !musicRouteSupportsBitPerfectRequest { preferences.bitPerfect = false }
+        return preferences
+    }
+
+    private func refreshMusicDevices() {
+        let devices = musicDevices.namesByUID
+        let defaultUID = musicDevices.defaultOutputUID
+        var transports = Dictionary(uniqueKeysWithValues: devices.keys.map { uid in
+            (uid, musicDevices.transport(for: uid))
+        })
+        if let defaultUID, transports[defaultUID] == nil {
+            transports[defaultUID] = musicDevices.transport(for: defaultUID)
+        }
+        if musicOutputDevices != devices { musicOutputDevices = devices }
+        if defaultMusicOutputUID != defaultUID { defaultMusicOutputUID = defaultUID }
+        if musicOutputTransports != transports { musicOutputTransports = transports }
     }
 
     func open(_ source: MediaSource, startAt: UInt64 = 0, tracking: Tracking? = nil,
@@ -246,7 +288,7 @@ final class MacPlaybackSession: ObservableObject {
         close()
         let playback = CatalogMusicPlayback(track: track, next: next, startAt: startAt, library: library,
                                             speed: musicSpeed, volume: musicVolume,
-                                            audioPreferences: musicAudioPreferences, captureURL: musicCaptureURL)
+                                            audioPreferences: effectiveMusicAudioPreferences, captureURL: musicCaptureURL)
         music = playback
         musicChanges = playback.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()

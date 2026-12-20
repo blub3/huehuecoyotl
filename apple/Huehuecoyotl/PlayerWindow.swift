@@ -163,16 +163,23 @@ private struct NativePlayback: View {
         let item = ready ? player.currentItem : nil
         VStack(spacing: 0) {
             NativePlayerView(player: player, speeds: speeds)
-            if ready, !chapters.isEmpty {
-                TimelineView(.periodic(from: .now, by: 0.25)) { _ in
-                    let position = player.currentTime().seconds
-                    ChapterControls(chapters: chapters, current: PlaybackChapter.current(in: chapters, at: position),
-                                    position: position) { chapter in
-                        player.seek(to: CMTime(seconds: chapter.start, preferredTimescale: 1_000),
-                                    toleranceBefore: .zero, toleranceAfter: .zero)
+            if ready {
+                HStack {
+                    if !chapters.isEmpty {
+                        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                            let position = player.currentTime().seconds
+                            ChapterControls(chapters: chapters, current: PlaybackChapter.current(in: chapters, at: position),
+                                            position: position) { chapter in
+                                player.seek(to: CMTime(seconds: chapter.start, preferredTimescale: 1_000),
+                                            toleranceBefore: .zero, toleranceAfter: .zero)
+                            }
+                        }
                     }
+                    Spacer()
+                    NativeAirPlayPicker(player: player)
                 }
-                .padding(8)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
             }
         }
         .task(id: item.map(ObjectIdentifier.init)) {
@@ -239,5 +246,21 @@ private struct NativePlayerView: NSViewRepresentable {
     private func configureSpeeds(on view: AVPlayerView) {
         guard view.speeds.map(\.rate) != speeds.map(Float.init) else { return }
         view.speeds = speeds.map { AVPlaybackSpeed(rate: Float($0), localizedName: PlaybackSpeed.title($0)) }
+    }
+}
+
+
+struct NativeAirPlayPicker: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.player = player
+        view.toolTip = String(localized: "Choose an AirPlay output for this player")
+        return view
+    }
+
+    func updateNSView(_ view: AVRoutePickerView, context: Context) {
+        if view.player !== player { view.player = player }
     }
 }

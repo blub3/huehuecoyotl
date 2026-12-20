@@ -252,6 +252,10 @@ struct AudiobookPlayer: View {
                         controls(position: library.bookPosition(session: session))
                     }
                 }
+                if session.mkv == nil, case .ready = session.native.state {
+                    NativeAirPlayPicker(player: session.native.player)
+                        .frame(width: 30, height: 24)
+                }
                 Divider()
                 TimelineView(.periodic(from: .now, by: 0.7)) { _ in
                     let position = library.bookPosition(session: session)

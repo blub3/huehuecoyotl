@@ -1,3 +1,4 @@
+import CoreAudio
 import AppKit
 import ImageIO
 import SwiftUI
@@ -252,6 +253,8 @@ struct ListeningRoom: View {
                     .frame(width: 70)
                     .disabled(playback.audioPreferences.bitPerfect)
             }
+            PlaybackSpeedMenu(speed: playback.effectiveSpeed) { session.changePlaybackSpeed($0) }
+                .disabled(!session.canChangePlaybackSpeed || playback.status.ended)
             Button { showsOutput.toggle() } label: {
                 Label("Audio Output", systemImage: "speaker.wave.2")
                     .labelStyle(.iconOnly)
@@ -337,6 +340,8 @@ struct ListeningMiniPlayer: View {
             ListeningTransport(library: library, session: session, playback: playback, compact: true)
                 .frame(minWidth: 130, maxWidth: 385)
             HStack(spacing: 9) {
+                PlaybackSpeedMenu(speed: playback.effectiveSpeed) { session.changePlaybackSpeed($0) }
+                    .disabled(!session.canChangePlaybackSpeed || playback.status.ended)
                 Button { showsOutput.toggle() } label: {
                     Label("Audio Output", systemImage: "speaker.wave.2").labelStyle(.iconOnly)
                 }
@@ -514,34 +519,132 @@ private struct ListeningOutput: View {
         }
     }
 
+    @Environment(\.openURL) private var openURL
+    @State private var showsDevices = true
+    @State private var showsAdvanced = false
+
+    private var selectedUID: String { session.musicAudioPreferences.deviceUID }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Audio Output").font(.headline)
-            Picker("Device", selection: $session.musicAudioPreferences.deviceUID) {
-                Text("System Default").tag("")
-                if !session.musicAudioPreferences.deviceUID.isEmpty,
-                   session.musicOutputDevices[session.musicAudioPreferences.deviceUID] == nil {
-                    Text("Unavailable Device").tag(session.musicAudioPreferences.deviceUID)
+            Text("Where do you want to listen?").font(.headline)
+            activeOutput
+            DisclosureGroup("Devices", isExpanded: $showsDevices) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("On This Mac").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        deviceRow("", name: String(localized: "Follow System"), symbol: "macwindow")
+                        if !selectedUID.isEmpty, session.musicOutputDevices[selectedUID] == nil {
+                            Label("Preferred device disconnected", systemImage: "exclamationmark.triangle")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        ForEach(devices, id: \.self) { uid in
+                            if let name = session.musicOutputDevices[uid],
+                               session.musicOutputTransports[uid] != kAudioDeviceTransportTypeAirPlay {
+                                deviceRow(uid, name: name, symbol: deviceIcon(uid))
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
                 }
-                ForEach(devices, id: \.self) { device in
-                    Text(session.musicOutputDevices[device] ?? device).tag(device)
+                .frame(maxHeight: 140)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("AirPlay").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Button {
+                        guard let url = URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension") else { return }
+                        openURL(url) { accepted in
+                            if !accepted {
+                                NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: "/System/Applications/System Settings.app"),
+                                                                   configuration: .init(), completionHandler: nil)
+                            }
+                        }
+                    } label: {
+                        Label("Open macOS Sound Settings…", systemImage: "airplay.audio")
+                    }
+                    Text(selectedUID.isEmpty
+                         ? "Choose an AirPlay receiver in Sound. This changes the output for your Mac."
+                         : "Choose Follow System first to hear music on the Mac’s AirPlay output.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
+                .padding(.top, 4)
             }
-            Toggle("Bit-perfect Music", isOn: $session.musicAudioPreferences.bitPerfect)
-            if let path = playback.signalPath {
-                MusicSignalDetails(path: path, preferences: playback.audioPreferences)
+            Divider()
+            Slider(value: Binding(get: { playback.effectiveVolume }, set: { playback.changeVolume($0) }), in: 0...100) {
+                Text("App Volume")
             }
-            HStack {
-                Slider(value: Binding(get: { playback.effectiveVolume }, set: { playback.changeVolume($0) }), in: 0...100) {
-                    Text("Volume")
+            .disabled(playback.audioPreferences.bitPerfect)
+            DisclosureGroup("Advanced Audio", isExpanded: $showsAdvanced) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle("Request Bit-perfect Music", isOn: $session.musicAudioPreferences.bitPerfect)
+                        .disabled(!session.musicRouteSupportsBitPerfectRequest)
+                    if !session.musicRouteSupportsBitPerfectRequest {
+                        Text("Bit-perfect is unavailable on wireless output. Your local preference is retained.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let path = playback.signalPath, path.sourceRate > 0 {
+                        Text("Source: \(path.sourceRate) Hz · \(path.sourceChannels) channels")
+                        if session.isWirelessMusicOutput(path.deviceUID) {
+                            Text("Receiver output format is unavailable.")
+                        } else if path.outputRate > 0 {
+                            Text("Engine output: \(path.outputRate) Hz · \(path.outputChannels) channels")
+                        }
+                    }
                 }
-                .disabled(playback.audioPreferences.bitPerfect)
-                PlaybackSpeedMenu(speed: playback.effectiveSpeed) { session.changePlaybackSpeed($0) }
-                    .disabled(!session.canChangePlaybackSpeed || playback.status.ended)
+                .font(.caption)
+                .padding(.top, 6)
             }
         }
         .padding(14)
-        .frame(width: 302)
+        .frame(width: 350)
+    }
+
+    @ViewBuilder
+    private var activeOutput: some View {
+        if let path = playback.signalPath, !path.unavailable {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(path.deviceName ?? String(localized: "Active Output")).fontWeight(.semibold)
+                if session.isWirelessMusicOutput(path.deviceUID) {
+                    Label("Shared Wireless Output", systemImage: "speaker.wave.2")
+                } else if path.exclusive {
+                    Text(path.formatMatches ? "Exclusive Output · Bit-perfect" : "Exclusive Output · Converted")
+                } else if path.usingDefaultFallback {
+                    Text("Shared Output · Using System Default")
+                } else if playback.audioPreferences.bitPerfect {
+                    Text("Shared Output · Exclusive Access Unavailable")
+                } else {
+                    Text("Shared Output")
+                }
+            }
+            .accessibilityElement(children: .combine)
+        } else if playback.signalPath?.unavailable == true {
+            Label("Audio Output Unavailable", systemImage: "speaker.slash")
+        } else {
+            Text("Waiting for audio output").foregroundStyle(.secondary)
+        }
+    }
+
+    private func deviceRow(_ uid: String, name: String, symbol: String) -> some View {
+        Button {
+            session.musicAudioPreferences.deviceUID = uid
+        } label: {
+            HStack {
+                Label(name, systemImage: symbol)
+                Spacer()
+                if selectedUID == uid { Image(systemName: "checkmark").accessibilityHidden(true) }
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selectedUID == uid ? .isSelected : [])
+    }
+
+    private func deviceIcon(_ uid: String) -> String {
+        switch session.musicOutputTransports[uid] {
+        case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: "headphones"
+        case kAudioDeviceTransportTypeUSB: "cable.connector"
+        default: "speaker.wave.2"
+        }
     }
 }
 
