@@ -94,8 +94,12 @@ def validate_finder(mount):
         view = store["."]["icvp"]
         alias = Alias.from_bytes(view["backgroundImageAlias"])
         if (view["backgroundType"] != 2 or alias.target.filename != background.name
-                or view["iconSize"] != 112 or browser["ShowSidebar"]
-                or browser["WindowBounds"] != "{{120, 110}, {860, 366}}"):
+                or view["iconSize"] != 112
+                or any(browser[key] for key in (
+                    "ContainerShowSidebar", "ShowSidebar", "ShowToolbar",
+                    "ShowPathbar", "ShowStatusBar", "ShowTabView",
+                ))
+                or browser["WindowBounds"] != "{{120, 110}, {860, 396}}"):
             raise ValueError("Unexpected Finder layout or background")
     print("Verified Carved Stone Finder metadata, Retina artwork, custom volume icon and Applications link.", flush=True)
 

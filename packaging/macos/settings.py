@@ -6,9 +6,11 @@ background = defines["background"]
 icon = defines["icon"]
 filesystem = "HFS+"
 format = "UDZO"
-window_rect = ((120, 110), (860, 366))
+# Finder stores outer window bounds. Leave room for the native title bar above
+# the 860 × 366-point background.
+window_rect = ((120, 110), (860, 396))
 default_view = "icon-view"
-show_toolbar = True
+show_toolbar = False
 show_sidebar = False
 show_icon_preview = False
 icon_size = 112
