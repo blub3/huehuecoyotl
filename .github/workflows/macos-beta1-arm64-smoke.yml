@@ -62,3 +62,98 @@ jobs:
           swiftc verify-launch.swift -o verify-launch
           open -n -a /Applications/Huehuecoyotl.app
           ./verify-launch
+      - name: Generate generic playback samples and compile the probes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          command -v ffmpeg || brew install ffmpeg
+          ffmpeg -hide_banner -loglevel error -f lavfi -i sine=frequency=440:sample_rate=48000:duration=12 -c:a pcm_s16le sample-audio.wav
+          ffmpeg -hide_banner -loglevel error -f lavfi -i color=red:s=640x360:r=24:d=4 \
+            -f lavfi -i color=lime:s=640x360:r=24:d=6 \
+            -filter_complex '[0:v][1:v]concat=n=2:v=1:a=0' -c:v libx264 -pix_fmt yuv420p -an sample-video.mkv
+          cat > playback-probe.swift <<'SWIFT'
+          import AppKit
+          import CoreAudio
+
+          func audioOutputIsRunning(_ pid: pid_t) -> Bool {
+              var pid = pid
+              var process = AudioObjectID(kAudioObjectUnknown)
+              var size = UInt32(MemoryLayout.size(ofValue: process))
+              var address = AudioObjectPropertyAddress(
+                  mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
+                  mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+              guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
+                  UInt32(MemoryLayout.size(ofValue: pid)), &pid, &size, &process) == 0,
+                  process != kAudioObjectUnknown else { return false }
+              address.mSelector = kAudioProcessPropertyIsRunningOutput
+              var running: UInt32 = 0
+              size = UInt32(MemoryLayout.size(ofValue: running))
+              return AudioObjectGetPropertyData(process, &address, 0, nil, &size, &running) == 0 && running != 0
+          }
+
+          if CommandLine.arguments[1] == "audio" {
+              let deadline = Date().addingTimeInterval(10)
+              var consecutive = 0
+              while Date() < deadline {
+                  let app = NSRunningApplication.runningApplications(withBundleIdentifier: "io.github.blub3.Huehuecoyotl")
+                      .first { !$0.isTerminated && $0.executableArchitecture == NSBundleExecutableArchitectureARM64 }
+                  consecutive = app.map { audioOutputIsRunning($0.processIdentifier) } == true ? consecutive + 1 : 0
+                  if consecutive >= 5 {
+                      print("Generic WAV sample activated sustained Core Audio output on the native arm64 app.")
+                      exit(0)
+                  }
+                  Thread.sleep(forTimeInterval: 0.25)
+              }
+              print("Core Audio output activity was not observed on the app process.")
+              exit(1)
+          }
+
+          guard let bitmap = NSBitmapImageRep(contentsOfFile: CommandLine.arguments[2]) else { exit(2) }
+          var red = 0
+          var green = 0
+          var total = 0
+          for y in stride(from: 0, to: bitmap.pixelsHigh, by: 12) {
+              for x in stride(from: 0, to: bitmap.pixelsWide, by: 12) {
+                  guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                  total += 1
+                  if c.redComponent > 0.75 && c.greenComponent < 0.20 && c.blueComponent < 0.20 { red += 1 }
+                  if c.greenComponent > 0.75 && c.redComponent < 0.20 && c.blueComponent < 0.20 { green += 1 }
+              }
+          }
+          guard total > 0 else { exit(2) }
+          if red * 20 > total { print("red") }
+          else if green * 20 > total { print("green") }
+          else { print("neither") }
+          SWIFT
+          swiftc playback-probe.swift -o playback-probe
+      - name: Play a generic WAV sample
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          open -a /Applications/Huehuecoyotl.app sample-audio.wav
+          ./playback-probe audio
+      - name: Play a generic MKV sample and verify the frame transition
+        if: success() || failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          test -x playback-probe
+          seen_red=false
+          screencapture -x baseline.png
+          test "$(./playback-probe video baseline.png)" = neither
+          open -a /Applications/Huehuecoyotl.app sample-video.mkv
+          for attempt in {1..15}; do
+            screencapture -x frame.png
+            color=$(./playback-probe video frame.png)
+            echo "Frame check $attempt: $color"
+            if [[ "$color" == red ]]; then seen_red=true; fi
+            if [[ "$color" == green && "$seen_red" == true ]]; then
+              echo "Generic H.264 MKV playback rendered the expected red-to-green frame transition."
+              exit 0
+            fi
+            sleep 0.5
+          done
+          exit 1
