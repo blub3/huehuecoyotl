@@ -39,13 +39,14 @@ struct ArtistDetailView: View {
     private func releases(_ artist: MusicArtist) -> some View {
         let groups = Dictionary(grouping: artist.albums, by: \.releaseType)
         let artwork = library.artistArtwork[artist.id].flatMap { $0.subject == artist.artworkSubject ? $0 : nil }
-        return GalleryPage {
+        return ArtistGalleryPage { viewportWidth in
             VStack(alignment: .leading, spacing: 24) {
                 artistHeader(artist)
                 ArtistBiographyView(biography: artist.biography).id(artist.id)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .modifier(ArtistPageArtwork(picture: artwork?.pageBackground, position: artwork?.pagePosition ?? 0.65))
+            .modifier(ArtistPageArtwork(picture: artwork?.pageBackground, position: artwork?.pagePosition ?? 0.65,
+                                        viewportWidth: viewportWidth))
             if !artist.albums.isEmpty {
                 VStack(alignment: .leading, spacing: 16) {
                     GalleryHeading(title: "Discography")

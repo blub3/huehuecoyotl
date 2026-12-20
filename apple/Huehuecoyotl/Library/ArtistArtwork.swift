@@ -169,11 +169,23 @@ struct ArtistArtworkReply: Decodable {
     let picture: ArtistArtworkPicture?
 }
 
+struct ArtistGalleryPage<Content: View>: View {
+    @ViewBuilder let content: (CGFloat) -> Content
+
+    var body: some View {
+        GeometryReader { viewport in
+            GalleryPage { content(viewport.size.width) }
+        }
+    }
+}
+
 struct ArtistPageArtwork: ViewModifier {
     let picture: ArtistArtworkPicture?
     let position: Double
+    let viewportWidth: CGFloat
     @State private var decoded: CGImage?
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.layoutDirection) private var layoutDirection
 
     private var background: Color { Color(nsColor: .windowBackgroundColor) }
 
@@ -181,7 +193,7 @@ struct ArtistPageArtwork: ViewModifier {
         content.background {
             if let picture, let path = picture.path {
                 GeometryReader { geo in
-                    let size = geo.size
+                    let size = CGSize(width: viewportWidth, height: geo.size.height + galleryPageInset)
                     Color.clear
                         .overlay(alignment: .topLeading) {
                             if let decoded {
@@ -194,6 +206,7 @@ struct ArtistPageArtwork: ViewModifier {
                                     .offset(x: (size.width - width) * position)
                             }
                         }
+                        .frame(width: size.width, height: size.height)
                         .clipped()
                         .overlay {
                             LinearGradient(stops: [
@@ -210,9 +223,9 @@ struct ArtistPageArtwork: ViewModifier {
                                 .init(color: background, location: 1),
                             ], startPoint: .top, endPoint: .bottom)
                         }
+                        .offset(x: layoutDirection == .leftToRight ? -galleryPageInset : galleryPageInset,
+                                y: -galleryPageInset)
                 }
-                .padding(.horizontal, -22)
-                .padding(.top, -22)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
                 .task(id: path) {
@@ -512,7 +525,7 @@ struct ArtistArtworkWindow: View {
             }
             .padding(14)
             Divider()
-            GalleryPage {
+            ArtistGalleryPage { viewportWidth in
                 VStack(alignment: .leading, spacing: 24) {
                     HStack(spacing: 19) {
                         LibraryArtwork(path: collection.portrait, symbol: "person.crop.circle", width: 132, height: 132)
@@ -527,7 +540,7 @@ struct ArtistArtworkWindow: View {
                     ArtistBiographyView(biography: collection.biography)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .modifier(ArtistPageArtwork(picture: selected, position: position))
+                .modifier(ArtistPageArtwork(picture: selected, position: position, viewportWidth: viewportWidth))
                 GalleryHeading(title: "Discography")
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 125, maximum: 205), spacing: 14, alignment: .top)],
                           alignment: .leading, spacing: 16) {

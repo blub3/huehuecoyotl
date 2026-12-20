@@ -1,5 +1,7 @@
 import SwiftUI
 
+let galleryPageInset: CGFloat = 22
+
 struct GalleryPage<Content: View>: View {
     @ViewBuilder let content: () -> Content
     @Environment(\.libraryScrollPosition) private var scrollPosition
@@ -8,7 +10,7 @@ struct GalleryPage<Content: View>: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24, content: content)
                 .frame(maxWidth: 1050, alignment: .leading)
-                .padding(22)
+                .padding(galleryPageInset)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .background { LibraryScrollRestoration(position: scrollPosition) }
         }
