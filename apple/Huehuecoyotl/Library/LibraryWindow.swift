@@ -469,8 +469,7 @@ struct LibraryWindow: View {
         } else {
             AlbumDetailView(library: library, session: session, itemID: id, trackID: track,
                             openArtist: { openDetail($0, kind: .artist, title: nil) },
-                            openAlbum: { openDetail($0, kind: .album, title: nil) },
-                            openTrack: { openDetail($0, kind: .album, title: nil, track: $1) })
+                            openAlbum: { openDetail($0, kind: .album, title: nil) })
         }
     }
 

@@ -160,6 +160,7 @@ struct LibraryWindowEvents: NSViewRepresentable {
 }
 
 final class LibraryScrollPosition {
+    var expandedMusicTrack: String?
     var point = NSPoint.zero
     var playlistKey: String?
     var playlistEntry: Int?

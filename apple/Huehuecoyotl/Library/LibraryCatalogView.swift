@@ -16,6 +16,7 @@ struct LibraryCatalogView: View {
     let showAlbum: (Int64, Int64?) -> Void
     let openPlaylist: (MusicPlaylistCard) -> Void
     @Binding var createsPlaylist: Bool
+    @State private var expandedTrack: String?
 
     var body: some View {
         Group {
@@ -238,6 +239,10 @@ struct LibraryCatalogView: View {
                              title: item.title, subtitle: credit, artwork: item.poster,
                              durationMs: item.durationMs, format: item.format,
                              playback: current ? .init(status: session.music?.status) : nil,
+                             information: .init(artist: item.artist, release: item.subtitle, format: item.format,
+                                                availability: item.onDisk ? nil : "Unavailable",
+                                                showRelease: item.parentId.map { id in { showAlbum(id, nil) } }),
+                             expandedTrack: $expandedTrack,
                              canPlay: item.onDisk && search?.loading != true &&
                                 (search != nil || !library.isLoadingPage) && !library.isPreparingMusicPlayback) {
             if search != nil {
@@ -251,7 +256,6 @@ struct LibraryCatalogView: View {
             }
             if let albumID = item.parentId {
                 Button("Show Album") { showAlbum(albumID, nil) }
-                Button("Track Details…") { showItem(item) }
             }
             MusicMatchActions(library: library, itemID: item.id, kind: .track, title: item.title, artist: item.artist)
         }

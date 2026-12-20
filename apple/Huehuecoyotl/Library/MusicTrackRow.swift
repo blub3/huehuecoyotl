@@ -15,6 +15,14 @@ struct MusicTrackRow<Actions: View>: View {
         var symbol: String { self == .playing ? "waveform" : "pause.fill" }
     }
 
+    struct Information {
+        let artist: String
+        let release: String
+        let format: String
+        var availability: LocalizedStringKey? = nil
+        var showRelease: (() -> Void)? = nil
+    }
+
     let identifier: String
     let title: String
     var subtitle = ""
@@ -23,15 +31,39 @@ struct MusicTrackRow<Actions: View>: View {
     let durationMs: Int64
     var format = ""
     var playback: Playback? = nil
-    var highlighted = false
+    var information: Information? = nil
+    var expandedTrack: Binding<String?>? = nil
     let canPlay: Bool
     let play: () -> Void
     @ViewBuilder let actions: () -> Actions
 
+    @Environment(\.libraryScrollPosition) private var scrollPosition
     @State private var hovering = false
     @FocusState private var focused: Bool
 
+    private var showsInformation: Bool { expandedTrack?.wrappedValue == identifier }
+
     var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            controls
+            if let information, showsInformation {
+                informationPanel(information)
+                    .onExitCommand { setInformation(nil) }
+            }
+        }
+        .onAppear {
+            if expandedTrack?.wrappedValue == nil, scrollPosition?.expandedMusicTrack == identifier {
+                expandedTrack?.wrappedValue = identifier
+            }
+        }
+    }
+
+    private func setInformation(_ identifier: String?) {
+        expandedTrack?.wrappedValue = identifier
+        scrollPosition?.expandedMusicTrack = identifier
+    }
+
+    private var controls: some View {
         HStack(spacing: 4) {
             Button(action: play) {
                 HStack(spacing: 10) {
@@ -40,7 +72,7 @@ struct MusicTrackRow<Actions: View>: View {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
                             Text(title)
-                                .fontWeight(playback != nil || highlighted ? .semibold : .regular)
+                                .fontWeight(playback != nil ? .semibold : .regular)
                             if let playback {
                                 Text(playback.title)
                                     .font(.caption.weight(.medium))
@@ -83,7 +115,7 @@ struct MusicTrackRow<Actions: View>: View {
             .accessibilityHint("Play this track")
             .accessibilityIdentifier("music-track-play-\(identifier)")
 
-            Menu(content: actions) {
+            Menu(content: menuActions) {
                 Label("More Actions for \(title)", systemImage: "ellipsis.circle")
                     .labelStyle(.iconOnly)
             }
@@ -91,7 +123,54 @@ struct MusicTrackRow<Actions: View>: View {
             .fixedSize()
             .accessibilityIdentifier("music-track-actions-\(identifier)")
         }
-        .contextMenu(menuItems: actions)
+        .contextMenu(menuItems: menuActions)
+    }
+
+    @ViewBuilder
+    private func menuActions() -> some View {
+        actions()
+        if information != nil, expandedTrack != nil {
+            Divider()
+            Button {
+                setInformation(showsInformation ? nil : identifier)
+            } label: {
+                if showsInformation { Text("Hide Track Information") }
+                else { Text("Track Information…") }
+            }
+        }
+    }
+
+    private func informationPanel(_ information: Information) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Track Information").font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button { setInformation(nil) } label: {
+                    Image(systemName: "xmark")
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Close Track Information")
+            }
+            Text(title).fontWeight(.semibold)
+            HStack {
+                if !information.artist.isEmpty { Text(information.artist) }
+                MusicDuration(milliseconds: durationMs)
+            }
+            .foregroundStyle(.secondary)
+            if let showRelease = information.showRelease {
+                Button(information.release.isEmpty ? String(localized: "Show Release") : information.release,
+                       action: showRelease)
+                    .buttonStyle(.link)
+            } else if !information.release.isEmpty {
+                Text(information.release)
+            }
+            if !information.format.isEmpty { Text(information.format).foregroundStyle(.secondary) }
+            if let availability = information.availability { Text(availability).foregroundStyle(.secondary) }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityIdentifier("music-track-information-\(identifier)")
     }
 
     private var leading: some View {

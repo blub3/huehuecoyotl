@@ -68,6 +68,7 @@ struct MusicPlaylistsView: View {
     let openPlaylist: (MusicPlaylistCard) -> Void
     @Binding var createsPlaylist: Bool
     @Environment(\.libraryScrollPosition) private var scrollPosition
+    @State private var expandedTrack: String?
     @State private var showsNameEditor = false
     @State private var confirmsDeletion = false
     @State private var editing: MusicPlaylistCard?
@@ -241,6 +242,12 @@ struct MusicPlaylistsView: View {
         return MusicTrackRow(identifier: "playlist-\(entry.position)", title: entry.title, subtitle: credits,
                              durationMs: entry.durationMs, format: entry.format,
                              playback: current ? .init(status: session.music?.status) : nil,
+                             information: .init(artist: entry.artist, release: entry.album, format: entry.format,
+                                                showRelease: entry.albumId > 0 ? {
+                                                    scrollPosition?.playlistEntry = entry.position
+                                                    showAlbum(entry.albumId, nil)
+                                                } : nil),
+                             expandedTrack: $expandedTrack,
                              canPlay: !library.isPreparingMusicPlayback && !library.isChangingPlaylist) {
             library.playMusicPlaylist(playlist.card, selected: entry, session: session)
         } actions: {
@@ -249,10 +256,6 @@ struct MusicPlaylistsView: View {
                 Button("Show Album") {
                     scrollPosition?.playlistEntry = entry.position
                     showAlbum(entry.albumId, nil)
-                }
-                Button("Track Details…") {
-                    scrollPosition?.playlistEntry = entry.position
-                    showAlbum(entry.albumId, entry.itemId)
                 }
             }
             MusicMatchActions(library: library, itemID: entry.itemId, kind: .track, title: entry.title, artist: entry.artist)

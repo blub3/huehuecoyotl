@@ -7,23 +7,31 @@ struct AlbumDetailView: View {
     var trackID: Int64? = nil
     var openArtist: ((Int64) -> Void)? = nil
     var openAlbum: ((Int64) -> Void)? = nil
-    var openTrack: ((Int64, Int64) -> Void)? = nil
+    @State private var expandedTrack: String?
     @State private var showsFormats = false
 
     var body: some View {
         Group {
             if let album = library.album, album.id == itemID {
-                GalleryPage {
-                    if let trackID {
-                        trackHeader(album, track: album.tracks.first { $0.id == trackID })
-                    } else {
+                ScrollViewReader { proxy in
+                    GalleryPage {
                         albumHeader(album)
+                        if let trackID, !album.tracks.contains(where: { $0.id == trackID }) {
+                            Label("Choose a format that includes this track.", systemImage: "info.circle")
+                                .foregroundStyle(.secondary)
+                        }
+                        if let error = library.detailError {
+                            Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
+                        }
+                        trackList(album)
+                        if !album.otherEditions.isEmpty { otherEditions(album) }
                     }
-                    if let error = library.detailError {
-                        Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
+                    .task(id: trackID) {
+                        if let trackID {
+                            expandedTrack = "album-\(trackID)"
+                            proxy.scrollTo(trackID, anchor: .center)
+                        }
                     }
-                    trackList(album)
-                    if !album.otherEditions.isEmpty { otherEditions(album) }
                 }
                 .sheet(isPresented: $showsFormats) {
                     GalleryFormatSheet(heading: "Audio Formats", title: album.title,
@@ -42,7 +50,7 @@ struct AlbumDetailView: View {
 
     private var title: String {
         guard let album = library.album, album.id == itemID else { return String(localized: "Album") }
-        return album.tracks.first { $0.id == trackID }?.title ?? album.title
+        return album.title
     }
 
     private func albumHeader(_ album: MusicAlbum) -> some View {
@@ -97,37 +105,6 @@ struct AlbumDetailView: View {
         .fixedSize()
     }
 
-    private func trackHeader(_ album: MusicAlbum, track: MusicTrack?) -> some View {
-        HStack(alignment: .center, spacing: 19) {
-            cover(album)
-            VStack(alignment: .leading, spacing: 9) {
-                Text(track?.title ?? String(localized: "Track Unavailable"))
-                    .font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                if let openAlbum {
-                    Button(album.title) { openAlbum(album.id) }.buttonStyle(.link)
-                } else {
-                    Text(album.title).foregroundStyle(.secondary)
-                }
-                if let track {
-                    HStack {
-                        Text(track.artists.isEmpty ? album.artist : track.artists)
-                        MusicDuration(milliseconds: track.durationMs)
-                    }
-                    .foregroundStyle(.secondary)
-                    HStack {
-                        Button { play(album, from: track.id) } label: { Label("Play Track", systemImage: "play.fill") }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(track.fileId == 0 || !canPlay(album))
-                        trackMenu(track, album: album)
-                    }
-                } else {
-                    Text("Choose a format that includes this track.").foregroundStyle(.secondary)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
     private func cover(_ album: MusicAlbum) -> some View {
         LibraryArtwork(path: album.posterFull.isEmpty ? album.poster : album.posterFull,
                        symbol: "music.note", width: 132, height: 132)
@@ -137,7 +114,7 @@ struct AlbumDetailView: View {
         let discs = Dictionary(grouping: album.tracks, by: \.disc)
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                GalleryHeading(title: trackID == nil ? "Tracks" : "More from This Album")
+                GalleryHeading(title: "Tracks")
                 Spacer()
                 if library.isSwitchingAlbumFormat {
                     ProgressView().controlSize(.small).accessibilityLabel("Loading audio format")
@@ -164,7 +141,7 @@ struct AlbumDetailView: View {
                     }
                     ForEach(discs[disc] ?? []) { track in
                         Divider()
-                        trackRow(track, album: album)
+                        trackRow(track, album: album).id(track.id)
                     }
                 }
             }
@@ -173,30 +150,23 @@ struct AlbumDetailView: View {
 
     private func trackRow(_ track: MusicTrack, album: MusicAlbum) -> some View {
         let current = library.nowPlayingMusic?.id == track.id && library.nowPlayingMusicFileID == track.fileId
+        let version = album.versions.first { $0.id == album.versionId }
+        let availability: LocalizedStringKey? = track.fileId == 0 ? "Unavailable in this format"
+            : version?.online == false ? "Source offline" : nil
         return MusicTrackRow(identifier: "album-\(track.id)", title: track.title,
                              subtitle: track.artists == album.artist ? "" : track.artists, number: track.number,
                              durationMs: track.durationMs,
                              playback: current ? .init(status: session.music?.status) : nil,
-                             highlighted: track.id == trackID, canPlay: track.fileId > 0 && canPlay(album)) {
+                             information: .init(artist: track.artists.isEmpty ? album.artist : track.artists,
+                                                release: album.title, format: version?.galleryChoice.title ?? "",
+                                                availability: availability),
+                             expandedTrack: $expandedTrack, canPlay: track.fileId > 0 && canPlay(album)) {
             guard track.fileId > 0, canPlay(album) else { return }
             library.playMusic(itemID: album.id, startingAt: track.id, versionID: album.versionId,
                               fileID: track.fileId, session: session, presentsPlayer: false)
         } actions: {
-            if let openTrack, track.id != trackID {
-                Button("Track Details…") { openTrack(album.id, track.id) }
-            }
             trackActions(track, album: album)
         }
-    }
-
-    private func trackMenu(_ track: MusicTrack, album: MusicAlbum) -> some View {
-        Menu {
-            trackActions(track, album: album)
-        } label: {
-            Label("Track Actions", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
     }
 
     @ViewBuilder
