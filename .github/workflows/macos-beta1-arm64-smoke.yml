@@ -109,13 +109,14 @@ jobs:
               exit(1)
           }
 
-          guard let bitmap = NSBitmapImageRep(contentsOfFile: CommandLine.arguments[2]) else { exit(2) }
+          guard let data = try? Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])),
+                let bitmap = NSBitmapImageRep(data: data) else { exit(2) }
           var red = 0
           var green = 0
           var total = 0
           for y in stride(from: 0, to: bitmap.pixelsHigh, by: 12) {
               for x in stride(from: 0, to: bitmap.pixelsWide, by: 12) {
-                  guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                  guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(NSColorSpace.deviceRGB) else { continue }
                   total += 1
                   if c.redComponent > 0.75 && c.greenComponent < 0.20 && c.blueComponent < 0.20 { red += 1 }
                   if c.greenComponent > 0.75 && c.redComponent < 0.20 && c.blueComponent < 0.20 { green += 1 }
