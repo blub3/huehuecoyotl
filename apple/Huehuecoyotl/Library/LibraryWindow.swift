@@ -27,6 +27,7 @@ struct LibraryWindow: View {
     @State private var originalCollectionScroll: NSPoint?
     @FocusState private var searchFocused: Bool
     @AppStorage("librarySearchRecents") private var savedRecents = Data()
+    @StateObject private var videoPresentation = VideoFullscreenPresentation()
     @StateObject private var listeningPresentation = ListeningRoomPresentation()
     @Namespace private var listeningArtwork
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -111,7 +112,10 @@ struct LibraryWindow: View {
     }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
+        NavigationSplitView(columnVisibility: Binding(
+            get: { videoPresentation.isActive ? .detailOnly : columnVisibility },
+            set: { if !videoPresentation.isActive { columnVisibility = $0 } }
+        )) {
             List(selection: sidebarSelection) {
                 Label("Home", systemImage: "house").tag(Destination.home)
                 Label("Movies", systemImage: "film").tag(Destination.movies)
@@ -140,7 +144,8 @@ struct LibraryWindow: View {
                 } else if session.music == nil, session.source != nil || showsPlayer {
                     // Keep the renderer attached while another library destination is visible.
                     PlayerWindow(session: session, library: library, visible: showsPlayer,
-                                 subtitleRequest: subtitleRequest, openFile: openFile, openURL: openURL)
+                                 subtitleRequest: subtitleRequest, openFile: openFile, openURL: openURL,
+                                 videoPresentation: videoPresentation)
                     .opacity(showsPlayer ? 1 : 0)
                     .disabled(!showsPlayer)
                     .allowsHitTesting(showsPlayer)
@@ -164,7 +169,7 @@ struct LibraryWindow: View {
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                if windowedListeningRoom == nil { contextRow }
+                if windowedListeningRoom == nil && !videoPresentation.isActive { contextRow }
             }
             .toolbar { searchToolbar }
             .overlay(alignment: .topTrailing) {
@@ -173,7 +178,7 @@ struct LibraryWindow: View {
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                if let receipt = library.artistMergeNotice {
+                if !videoPresentation.isActive, let receipt = library.artistMergeNotice {
                     HStack {
                         Text("“\(receipt.dropName)” merged into “\(receipt.keepName)”.")
                         Spacer()
@@ -199,7 +204,8 @@ struct LibraryWindow: View {
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: listeningPresentation.stage)
-        .toolbar(listeningPresentation.stage == .windowed ? .automatic : .hidden, for: .windowToolbar)
+        .toolbar(showsPlayerFullscreen ? .hidden : .automatic, for: .windowToolbar)
+        .onChange(of: showsPlayer) { if !$0 { videoPresentation.exit() } }
         .onChange(of: session.music == nil && !library.isPreparingMusicPlayback) { leftMusic in
             if leftMusic { listeningPresentation.exitFullscreen() }
         }
@@ -600,7 +606,7 @@ struct LibraryWindow: View {
         Button("Mark as Watched") { library.setWatched(true, itemID: item.id) }
     }
 
-    private var showsPlayerFullscreen: Bool { listeningPresentation.stage != .windowed }
+    private var showsPlayerFullscreen: Bool { listeningPresentation.stage != .windowed || videoPresentation.isActive }
 
     private var currentVideo: LibraryItem? {
         guard case .details(let id, .video, _) = visit.surface, library.detail?.item.id == id else { return nil }

@@ -137,6 +137,7 @@ struct MKVPlayer: View {
     @ObservedObject var playback: MKVPlayback
     let openSubtitle: () -> Void
     let changeSpeed: (Double) -> Void
+    @ObservedObject var presentation: VideoFullscreenPresentation
     @State private var seeking = false
     @State private var seekPosition = 0.0
 
@@ -162,10 +163,20 @@ struct MKVPlayer: View {
                             .allowsHitTesting(false)
                     }
                 }
-            controls
-                .padding()
-                .disabled(!playback.status.ready)
+            if !presentation.isActive {
+                controls.padding().disabled(!playback.status.ready)
+            }
         }
+        .overlay(alignment: .bottom) {
+            if presentation.isActive, presentation.showsControls {
+                controls
+                    .padding(12)
+                    .frame(maxWidth: 820)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .padding(14)
+            }
+        }
+        .background(Color.black)
         .alert("Couldn’t load subtitles", isPresented: Binding(
             get: { playback.subtitleError != nil },
             set: { if !$0 { playback.dismissSubtitleError() } }
@@ -233,9 +244,7 @@ struct MKVPlayer: View {
                 ), in: 0...100)
                 .accessibilityLabel("Volume")
                 .frame(width: 92)
-                Button { playback.view?.window?.toggleFullScreen(nil) } label: {
-                    Label("Toggle Full Screen", systemImage: "arrow.up.left.and.arrow.down.right").labelStyle(.iconOnly)
-                }
+                VideoFullscreenButton(presentation: presentation)
             }
         }
         .buttonStyle(.borderless)

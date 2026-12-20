@@ -11,6 +11,7 @@ struct PlayerWindow: View {
     let subtitleRequest: UUID
     let openFile: () -> Void
     let openURL: () -> Void
+    @ObservedObject var videoPresentation: VideoFullscreenPresentation
     @State private var showsSubtitlePicker = false
     @State private var subtitleTarget: UUID?
     @State private var subtitleImportError: String?
@@ -38,6 +39,8 @@ struct PlayerWindow: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 480, maxWidth: .infinity, minHeight: 320, maxHeight: .infinity)
+        .background { VideoFullscreenWindowAttachment(presentation: videoPresentation) }
+        .ignoresSafeArea(videoPresentation.isActive ? .container : [])
         .navigationTitle(visible ? (session.source?.title ?? "Huehuecoyotl") : "")
         .onChange(of: subtitleRequest) { _ in
             if visible, session.canAttachSubtitleToNativeVideo { openSubtitle() }
@@ -74,7 +77,8 @@ struct PlayerWindow: View {
             }
         } else if let mkv = session.mkv {
             MKVPlayer(playback: mkv, openSubtitle: { openSubtitle() },
-                      changeSpeed: { session.changePlaybackSpeed($0) }).id(mkv.id)
+                      changeSpeed: { session.changePlaybackSpeed($0) },
+                      presentation: videoPresentation).id(mkv.id)
         } else {
             switch session.native.state {
             case .idle:
@@ -85,6 +89,7 @@ struct PlayerWindow: View {
                 }
             case .loading, .ready:
                 NativePlayback(player: session.native.player, ready: session.native.state.isReady,
+                               isVideo: session.canAttachSubtitleToNativeVideo, presentation: videoPresentation,
                                speeds: PlaybackSpeed.choices(current: session.playbackSpeed,
                                                              in: session.native.state.isReady
                                                                 ? session.playbackSpeedRange : PlaybackSpeed.range))
@@ -156,6 +161,8 @@ struct PlayerWindow: View {
 private struct NativePlayback: View {
     let player: AVPlayer
     let ready: Bool
+    let isVideo: Bool
+    @ObservedObject var presentation: VideoFullscreenPresentation
     let speeds: [Double]
     @State private var chapters: [PlaybackChapter] = []
 
@@ -163,26 +170,16 @@ private struct NativePlayback: View {
         let item = ready ? player.currentItem : nil
         VStack(spacing: 0) {
             NativePlayerView(player: player, speeds: speeds)
-            if ready {
-                HStack {
-                    if !chapters.isEmpty {
-                        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
-                            let position = player.currentTime().seconds
-                            ChapterControls(chapters: chapters, current: PlaybackChapter.current(in: chapters, at: position),
-                                            position: position) { chapter in
-                                player.seek(to: CMTime(seconds: chapter.start, preferredTimescale: 1_000),
-                                            toleranceBefore: .zero, toleranceAfter: .zero)
-                            }
-                        }
+                .overlay(alignment: .topTrailing) {
+                    if ready, presentation.isActive, presentation.showsControls {
+                        auxiliaryControls
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                            .padding(12)
                     }
-                    Spacer()
-                    NativeAirPlayPicker(player: player)
-                        .frame(width: 30, height: 24)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-            }
+            if ready, !presentation.isActive { auxiliaryControls }
         }
+        .background(Color.black)
         .task(id: item.map(ObjectIdentifier.init)) {
             chapters = []
             guard let item else { return }
@@ -191,6 +188,28 @@ private struct NativePlayback: View {
             chapters = loaded
         }
     }
+
+    private var auxiliaryControls: some View {
+        HStack {
+            if !chapters.isEmpty {
+                TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                    let position = player.currentTime().seconds
+                    ChapterControls(chapters: chapters, current: PlaybackChapter.current(in: chapters, at: position),
+                                    position: position) { chapter in
+                        player.seek(to: CMTime(seconds: chapter.start, preferredTimescale: 1_000),
+                                    toleranceBefore: .zero, toleranceAfter: .zero)
+                    }
+                }
+            }
+            if !presentation.isActive { Spacer(minLength: 0) }
+            NativeAirPlayPicker(player: player)
+                .frame(width: 30, height: 24)
+            if isVideo || presentation.isActive { VideoFullscreenButton(presentation: presentation) }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+    }
+
 }
 
 extension PlaybackChapter {
@@ -231,7 +250,7 @@ private struct NativePlayerView: NSViewRepresentable {
         let view = AVPlayerView()
         view.player = player
         view.controlsStyle = .floating
-        view.showsFullScreenToggleButton = true
+        view.showsFullScreenToggleButton = false
         configureSpeeds(on: view)
         return view
     }
@@ -263,5 +282,200 @@ struct NativeAirPlayPicker: NSViewRepresentable {
 
     func updateNSView(_ view: AVRoutePickerView, context: Context) {
         if view.player !== player { view.player = player }
+    }
+}
+
+struct VideoFullscreenButton: View {
+    @ObservedObject var presentation: VideoFullscreenPresentation
+
+    var body: some View {
+        let title: LocalizedStringKey = presentation.isActive ? "Exit Full Screen" : "Enter Full Screen"
+        Button {
+            if presentation.isActive { presentation.exit() }
+            else { presentation.enter() }
+        } label: {
+            Label(title, systemImage: presentation.isActive
+                  ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                .labelStyle(.iconOnly)
+        }
+        .help(presentation.isActive ? "Exit Full Screen" : "Enter Full Screen")
+        .accessibilityIdentifier("video-fullscreen")
+    }
+}
+
+// Fullscreen changes the presentation of the current window. The SwiftUI player
+// and its native renderer remain in the same hierarchy for the entire transition.
+@MainActor
+final class VideoFullscreenPresentation: ObservableObject {
+    @Published private(set) var isActive = false
+    @Published private(set) var showsControls = true
+
+    private weak var window: NSWindow?
+    private var monitor: Any?
+    private var observers: [NSObjectProtocol] = []
+    private var idleTask: Task<Void, Never>?
+    private var previousMouseEvents = false
+    private var ownsFullscreen = false
+    private var entering = false
+    private var exitAfterEnter = false
+    private var exiting = false
+    private var menuDepth = 0
+    private var cursorHidden = false
+
+    func attach(to window: NSWindow?) {
+        guard self.window !== window else { return }
+        restore()
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers.removeAll()
+        self.window = window
+        guard let window else { return }
+        observe(NSWindow.didEnterFullScreenNotification, object: window) { presentation in
+            presentation.entering = false
+            if presentation.exitAfterEnter { presentation.exit() }
+            else { presentation.activity() }
+        }
+        observe(NSWindow.didExitFullScreenNotification, object: window) { $0.restore() }
+        observe(NSWindow.didBecomeKeyNotification, object: window) { $0.activity() }
+        observe(NSWindow.didResignKeyNotification, object: window) { $0.reveal() }
+        observe(NSWindow.willCloseNotification, object: window) { $0.attach(to: nil) }
+        // AppKit reports fullscreen transition failure through the window delegate,
+        // so also inspect the resulting window state after the transition.
+        observe(NSMenu.didBeginTrackingNotification, object: nil) { presentation in
+            guard presentation.isActive, presentation.window?.isKeyWindow == true else { return }
+            presentation.menuDepth += 1
+            presentation.reveal()
+        }
+        observe(NSMenu.didEndTrackingNotification, object: nil) { presentation in
+            presentation.menuDepth = max(0, presentation.menuDepth - 1)
+            presentation.activity()
+        }
+    }
+
+    func enter() {
+        guard let window, !isActive else { return }
+        isActive = true
+        previousMouseEvents = window.acceptsMouseMovedEvents
+        window.acceptsMouseMovedEvents = true
+        ownsFullscreen = !window.styleMask.contains(.fullScreen)
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [
+            .mouseMoved, .leftMouseDown, .leftMouseUp, .leftMouseDragged,
+            .rightMouseDown, .scrollWheel, .keyDown
+        ]) { [weak self] event in
+            guard let self, event.window === self.window, self.isActive else { return event }
+            if event.type == .keyDown {
+                self.reveal()
+                if event.keyCode == 53, self.menuDepth == 0, self.window?.attachedSheet == nil {
+                    self.exit()
+                    return nil
+                }
+            } else {
+                self.activity()
+            }
+            return event
+        }
+        if ownsFullscreen {
+            entering = true
+            window.toggleFullScreen(nil)
+            Task { @MainActor [weak self, weak window] in
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                guard let self, let window, self.window === window, self.entering else { return }
+                if window.styleMask.contains(.fullScreen) {
+                    self.entering = false
+                    if self.exitAfterEnter { self.exit() } else { self.activity() }
+                } else {
+                    self.restore()
+                }
+            }
+        } else {
+            activity()
+        }
+    }
+
+    func exit() {
+        guard isActive, !exiting else { return }
+        if entering {
+            exitAfterEnter = true
+            return
+        }
+        reveal()
+        if ownsFullscreen, let window, window.styleMask.contains(.fullScreen) {
+            exiting = true
+            window.toggleFullScreen(nil)
+        } else {
+            restore()
+        }
+    }
+
+    private func activity() {
+        guard isActive else { return }
+        reveal()
+        guard !entering, !exiting, menuDepth == 0 else { return }
+        idleTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
+            guard let self, let window = self.window, window.isKeyWindow,
+                  window.attachedSheet == nil, !NSWorkspace.shared.isVoiceOverEnabled else { return }
+            self.showsControls = false
+            if window.contentView?.frame.contains(window.mouseLocationOutsideOfEventStream) == true {
+                NSCursor.hide()
+                self.cursorHidden = true
+            }
+        }
+    }
+
+    private func reveal() {
+        idleTask?.cancel()
+        idleTask = nil
+        showsControls = true
+        if cursorHidden { NSCursor.unhide(); cursorHidden = false }
+    }
+
+    private func restore() {
+        reveal()
+        if isActive { window?.acceptsMouseMovedEvents = previousMouseEvents }
+        if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+        ownsFullscreen = false
+        entering = false
+        exitAfterEnter = false
+        exiting = false
+        menuDepth = 0
+        isActive = false
+    }
+
+    private func observe(_ name: Notification.Name, object: AnyObject?,
+                         action: @escaping @MainActor (VideoFullscreenPresentation) -> Void) {
+        observers.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) {
+            [weak self] _ in
+            Task { @MainActor [weak self] in
+                if let self { action(self) }
+            }
+        })
+    }
+}
+
+struct VideoFullscreenWindowAttachment: NSViewRepresentable {
+    let presentation: VideoFullscreenPresentation
+
+    func makeNSView(context: Context) -> Attachment {
+        let view = Attachment()
+        view.presentation = presentation
+        return view
+    }
+
+    func updateNSView(_ view: Attachment, context: Context) {}
+
+    static func dismantleNSView(_ view: Attachment, coordinator: ()) {
+        view.presentation?.attach(to: nil)
+    }
+
+    final class Attachment: NSView {
+        weak var presentation: VideoFullscreenPresentation?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.presentation?.attach(to: self.window)
+            }
+        }
     }
 }
