@@ -4,6 +4,18 @@ import CoreAudio
 import Foundation
 import HuehuecoyotlPlayback
 
+enum VideoRenderer: String, CaseIterable, Identifiable {
+    case automatic, avPlayer, libmpv
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .automatic: String(localized: "Automatic")
+        case .avPlayer: String(localized: "AVPlayer")
+        case .libmpv: String(localized: "libmpv")
+        }
+    }
+}
+
 @MainActor
 final class MacPlaybackSession: ObservableObject {
     let native = PlaybackSession()
@@ -21,6 +33,33 @@ final class MacPlaybackSession: ObservableObject {
             music?.updateAudioPreferences(effectiveMusicAudioPreferences)
         }
     }
+    @Published var defaultVideoRenderer: VideoRenderer {
+        didSet { musicDefaults.set(defaultVideoRenderer.rawValue, forKey: "defaultVideoRenderer") }
+    }
+    @Published private(set) var videoOverride: VideoRenderer = .automatic
+    @Published private(set) var videoRendererNotice: String?
+    @Published private(set) var videoRendererChanging = false
+    @Published private(set) var videoVolume: Double = 100
+    @Published private(set) var videoMuted = false
+    @Published private(set) var videoOutputUID: String?
+    @Published private(set) var videoOutputNotice: String?
+    private var videoSource: MediaSource?
+    private var videoStart: (position: UInt64, paused: Bool) = (0, false)
+    @Published private var avPlayerRejectedVideo = false
+    var isOpeningVideo: Bool { videoSource != nil }
+    private var videoRecovery: RendererRecovery?
+    private var videoValidation: Task<Void, Never>?
+    private var videoNativeAudio: (volume: Float, muted: Bool, output: String?)?
+    private var currentStreamLease: StreamLease?
+    private var mkvViewChanges: AnyCancellable?
+
+    private struct RendererRecovery {
+        let renderer: VideoRenderer
+        let override: VideoRenderer
+        let position: UInt64
+        let paused: Bool
+    }
+
     private let musicDefaults: UserDefaults
     private let musicDevices = CoyotlMusicDevices()
     private var musicChanges: AnyCancellable?
@@ -97,6 +136,10 @@ final class MacPlaybackSession: ObservableObject {
     var isPlaying: Bool {
         if let music { return music.status.isPlaying }
         if let mkv { return mkv.status.ready && !mkv.status.paused && !mkv.status.ended }
+        if videoSource != nil || canAttachSubtitleToNativeVideo {
+            // A buffering video still has a pending play request that Pause must cancel.
+            return native.player.timeControlStatus != .paused
+        }
         return native.player.timeControlStatus == .playing
     }
 
@@ -180,6 +223,8 @@ final class MacPlaybackSession: ObservableObject {
     init(musicCaptureURL: URL? = nil, initialMusicVolume: Double = 100, musicDefaults: UserDefaults = .standard) {
         self.musicCaptureURL = musicCaptureURL
         self.musicDefaults = musicDefaults
+        defaultVideoRenderer = musicDefaults.string(forKey: "defaultVideoRenderer")
+            .flatMap(VideoRenderer.init(rawValue:)) ?? .automatic
         musicAudioPreferences = MusicAudioPreferences(
             bitPerfect: musicDefaults.bool(forKey: "musicBitPerfect"),
             replayGain: musicDefaults.string(forKey: "musicReplayGain").flatMap(ReplayGainMode.init(rawValue:)) ?? .off,
@@ -190,6 +235,10 @@ final class MacPlaybackSession: ObservableObject {
         musicDevices.changed = { [weak self] in
             guard let self else { return }
             self.refreshMusicDevices()
+            if let uid = self.videoOutputUID, self.musicOutputDevices[uid] == nil {
+                self.selectVideoOutput(nil)
+                self.videoOutputNotice = String(localized: "The selected device disconnected. Following the system output.")
+            }
             if let music = self.music {
                 let preferences = self.effectiveMusicAudioPreferences
                 if music.audioPreferences != preferences {
@@ -203,8 +252,18 @@ final class MacPlaybackSession: ObservableObject {
             self?.objectWillChange.send()
         }
         nativeReady = native.$state.sink { [weak self] state in
-            guard let self, self.mkv == nil, case .ready = state else { return }
-            self.changeNativePlaybackSpeed(self.preferredSpeed)
+            guard let self, self.mkv == nil else { return }
+            switch state {
+            case .ready:
+                self.changeNativePlaybackSpeed(self.preferredSpeed)
+                if self.videoSource != nil {
+                    self.applyVideoAudio()
+                    self.finishRendererChange()
+                }
+            case .failed:
+                if self.videoSource != nil { self.recoverVideoRenderer() }
+            default: break
+            }
         }
         nativeRate = native.player.publisher(for: \.defaultRate, options: [.new])
             .receive(on: DispatchQueue.main)
@@ -270,17 +329,201 @@ final class MacPlaybackSession: ObservableObject {
         self.access = access
         playbackTracks = tracks
         let ext = source.url.pathExtension.lowercased()
+        currentStreamLease = recordProgress ? nil : tracking.map(StreamLease.init)
         let needsAudioDecoder = book != nil && !Self.nativeAudioExtensions.contains(ext)
-        if source.url.scheme == "coyotl" || (source.url.isFileURL &&
-            (ext == "mkv" || tracks.needsLibmpv || needsAudioDecoder)) {
-            let lifetime = recordProgress ? nil : tracking.map(StreamLease.init)
-            openWithLibmpv(source, startAt: startAt, lifetime: lifetime, startsPaused: startsPaused)
+        let normalLibmpv = source.url.scheme == "coyotl" || (source.url.isFileURL &&
+            (ext == "mkv" || tracks.needsLibmpv || needsAudioDecoder))
+        let isVideo = book == nil && (source.url.scheme == "coyotl" ||
+            ["mkv", "mp4", "m4v", "mov", "webm", "avi", "mpg", "mpeg", "ts"].contains(ext))
+        if isVideo {
+            videoSource = source
+            videoNativeAudio = (native.player.volume, native.player.isMuted, native.player.audioOutputDeviceUniqueID)
+            let automatic: VideoRenderer = normalLibmpv ? .libmpv : .avPlayer
+            let chosen = resolvedRenderer(source: source)
+            if chosen != defaultVideoRenderer, defaultVideoRenderer != .automatic {
+                videoRendererNotice = String(localized: "Using \(chosen.title) for this video. Your default was kept.")
+            }
+            if chosen != automatic {
+                videoRecovery = RendererRecovery(renderer: automatic, override: .automatic, position: startAt,
+                                                 paused: startsPaused)
+            }
+            startVideoRenderer(chosen, source: source, at: startAt, paused: startsPaused)
+        } else if normalLibmpv {
+            openWithLibmpv(source, startAt: startAt, lifetime: currentStreamLease, startsPaused: startsPaused)
         } else {
-            // AVKit guarantees 1× through 2×. Other rates depend on the ready item's capabilities.
-            native.player.defaultRate = Float((1...2).contains(preferredSpeed) ? preferredSpeed : PlaybackSpeed.normal)
-            native.open(source, startAt: Double(startAt) / 1_000, startsPaused: startsPaused)
+            openWithAVPlayer(source, at: startAt, paused: startsPaused)
         }
         if self.tracking != nil || book != nil { startCheckpointTimer() }
+    }
+
+    var videoRenderer: VideoRenderer { mkv == nil ? .avPlayer : .libmpv }
+
+    func rendererUnavailable(_ renderer: VideoRenderer) -> String? {
+        guard let source = videoSource ?? source else { return String(localized: "No video is open.") }
+        guard renderer == .avPlayer else { return nil }
+        if avPlayerRejectedVideo { return String(localized: "AVPlayer couldn’t open this video.") }
+        if source.url.scheme == "coyotl" {
+            return String(localized: "This library stream requires libmpv.")
+        }
+        if ["mkv", "webm", "avi"].contains(source.url.pathExtension.lowercased()) {
+            return String(localized: "AVPlayer does not support this container.")
+        }
+        if !playbackTracks.subtitles.isEmpty || mkv?.tracks.contains(where: \.isExternal) == true {
+            return String(localized: "This video has external subtitles that need libmpv.")
+        }
+        return nil
+    }
+
+    private func resolvedRenderer(source: MediaSource, override: VideoRenderer = .automatic) -> VideoRenderer {
+        let prefer = override == .automatic ? defaultVideoRenderer : override
+        if rendererUnavailable(.avPlayer) != nil { return .libmpv }
+        if prefer != .automatic { return prefer }
+        return source.url.isFileURL && playbackTracks.needsLibmpv ? .libmpv : .avPlayer
+    }
+
+    func selectVideoRenderer(_ override: VideoRenderer) {
+        guard book == nil, music == nil, !videoRendererChanging, let source,
+              let position = positionMs, rendererUnavailable(override) == nil else { return }
+        let target = resolvedRenderer(source: source, override: override)
+        if target == videoRenderer {
+            videoOverride = override
+            videoRendererNotice = nil
+            return
+        }
+        if videoSource == nil {
+            videoSource = source
+            videoNativeAudio = (native.player.volume, native.player.isMuted, native.player.audioOutputDeviceUniqueID)
+        }
+        let previous = RendererRecovery(renderer: videoRenderer, override: videoOverride, position: position,
+                                        paused: currentProgress()?.paused ?? !isPlaying)
+        videoRendererChanging = true
+        videoRendererNotice = String(localized: "Checking renderer…")
+        let identity = mediaID
+        videoValidation = Task { [weak self] in
+            if target == .avPlayer {
+                let asset = AVURLAsset(url: source.url)
+                let playable = (try? await asset.load(.isPlayable)) == true
+                guard !Task.isCancelled, let self, self.mediaID == identity else { return }
+                if !playable {
+                    self.avPlayerRejectedVideo = true
+                    self.videoRendererChanging = false
+                    self.videoRendererNotice = String(localized: "AVPlayer couldn’t open this format. Playback stayed on the current renderer.")
+                    return
+                }
+            }
+            guard !Task.isCancelled, let self, self.mediaID == identity else { return }
+            let paused = self.currentProgress()?.paused ?? previous.paused
+            let position = self.positionMs ?? previous.position
+            self.videoRecovery = RendererRecovery(renderer: previous.renderer, override: previous.override,
+                                                   position: position, paused: paused)
+            self.videoOverride = override
+            self.videoSpeed = self.playbackSpeed
+            self.videoRendererNotice = String(localized: "Switching renderer…")
+            self.startVideoRenderer(target, source: source, at: position, paused: paused)
+        }
+    }
+
+    private func openWithAVPlayer(_ source: MediaSource, at position: UInt64, paused: Bool) {
+        native.player.defaultRate = Float((1...2).contains(preferredSpeed) ? preferredSpeed : PlaybackSpeed.normal)
+        native.open(source, startAt: Double(position) / 1_000, startsPaused: paused)
+    }
+
+    private func startVideoRenderer(_ renderer: VideoRenderer, source: MediaSource, at position: UInt64, paused: Bool) {
+        videoStart = (position, paused)
+        mkvChanges = nil
+        mkvViewChanges = nil
+        mkv?.view?.stop()
+        mkv = nil
+        native.close()
+        if renderer == .libmpv {
+            openWithLibmpv(source, startAt: position, lifetime: currentStreamLease, startsPaused: paused)
+        } else {
+            applyVideoAudio()
+            native.player.audioOutputDeviceUniqueID = videoOutputUID
+            openWithAVPlayer(source, at: position, paused: paused)
+        }
+    }
+
+    private func finishRendererChange() {
+        videoRecovery = nil
+        if videoRendererChanging {
+            videoRendererChanging = false
+            videoRendererNotice = String(localized: "Using \(videoRenderer.title).")
+        }
+    }
+
+    private func recoverVideoRenderer() {
+        guard let recovery = videoRecovery, let source = videoSource else { return }
+        videoRecovery = nil
+        if videoRenderer == .avPlayer { avPlayerRejectedVideo = true }
+        videoRendererChanging = false
+        videoOverride = recovery.override
+        videoRendererNotice = String(localized: "The requested renderer couldn’t play this video. Returned to \(recovery.renderer.title).")
+        let identity = mediaID
+        Task { @MainActor [weak self] in
+            guard let self, self.mediaID == identity, self.videoSource == source, self.videoRecovery == nil else { return }
+            self.startVideoRenderer(recovery.renderer, source: source, at: recovery.position, paused: recovery.paused)
+        }
+    }
+
+    func retryVideo() {
+        guard let source = videoSource else { return }
+        let start = videoStart
+        startVideoRenderer(videoRenderer, source: source, at: start.position, paused: start.paused)
+    }
+
+    var videoTrackPreferences: TrackPreferences { playbackTracks.preferences }
+
+    func rememberVideoTrack(language: String, subtitle: Bool, off: Bool = false) {
+        if subtitle {
+            playbackTracks.preferences.subLang = language
+            playbackTracks.preferences.subOff = off
+            playbackTracks.subtitleLanguages = language.isEmpty ? [] : [language]
+        } else {
+            playbackTracks.preferences.audioLang = language
+            playbackTracks.audioLanguages = language.isEmpty ? [] : [language]
+        }
+        publishVideoTrackPreferences(playbackTracks.preferences)
+    }
+
+    private func publishVideoTrackPreferences(_ preferences: TrackPreferences) {
+        guard let tracking else { return }
+        tracking.library.submit(.init(type: .setTrackPreferences, id: nil, ticket: tracking.ticket,
+                                      trackPreferences: preferences))
+    }
+
+    func setVideoVolume(_ value: Double) {
+        videoVolume = min(max(value, 0), 100)
+        applyVideoAudio()
+    }
+
+    func toggleVideoMute() {
+        videoMuted.toggle()
+        applyVideoAudio()
+    }
+
+    func selectVideoOutput(_ uid: String?) {
+        guard uid == nil || uid.flatMap({ musicOutputDevices[$0] }) != nil else { return }
+        if let mkv {
+            guard mkv.view?.selectAudioDevice(uid ?? "") == true else {
+                videoOutputNotice = String(localized: "Couldn’t select that output.")
+                return
+            }
+        } else {
+            native.player.audioOutputDeviceUniqueID = uid
+        }
+        videoOutputUID = uid
+        videoOutputNotice = uid == nil ? nil : String(localized: "Output requested. Connection is managed by the renderer.")
+    }
+
+    private func applyVideoAudio() {
+        if let mkv {
+            mkv.view?.changeVolume(videoVolume)
+            mkv.view?.setPlaybackMuted(videoMuted)
+        } else {
+            native.player.volume = Float(videoVolume / 100)
+            native.player.isMuted = videoMuted
+        }
     }
 
     func openMusic(track: MusicTicket, next: MusicTicket?, startAt: UInt64, library: RustLibrary,
@@ -314,6 +557,14 @@ final class MacPlaybackSession: ObservableObject {
     }
 
     func close() {
+        videoValidation?.cancel()
+        videoValidation = nil
+        videoRecovery = nil
+        videoRendererChanging = false
+        videoRendererNotice = nil
+        videoOverride = .automatic
+        videoSource = nil
+        avPlayerRejectedVideo = false
         if canChangePlaybackSpeed {
             preferredSpeed = playbackSpeed
         }
@@ -328,9 +579,19 @@ final class MacPlaybackSession: ObservableObject {
         releaseTicket()
         book = nil
         mkvChanges = nil
+        mkvViewChanges = nil
         mkv?.view?.stop()
         mkv = nil
         native.close()
+        if let audio = videoNativeAudio {
+            native.player.volume = audio.volume
+            native.player.isMuted = audio.muted
+            native.player.audioOutputDeviceUniqueID = audio.output
+        }
+        videoNativeAudio = nil
+        videoOutputUID = nil
+        videoOutputNotice = nil
+        currentStreamLease = nil
         access = nil
         mediaID = UUID()
         didFinishPlayback = false
@@ -384,7 +645,7 @@ final class MacPlaybackSession: ObservableObject {
             let canResume = seconds.isFinite && seconds > 0 && seconds < Double(Int64.max) / 1_000 &&
                 (!duration.isFinite || seconds < duration)
             openWithLibmpv(source, startAt: canResume ? UInt64(seconds * 1_000) : 0,
-                           startsPaused: native.player.timeControlStatus == .paused, initialSubtitle: url)
+                           lifetime: currentStreamLease, startsPaused: native.player.timeControlStatus == .paused, initialSubtitle: url)
             native.close()
         }
     }
@@ -394,18 +655,30 @@ final class MacPlaybackSession: ObservableObject {
         let playback = MKVPlayback(source: source, startAt: startAt, options: playbackTracks,
                                    lifetime: lifetime, startsPaused: startsPaused,
                                    initialSubtitle: initialSubtitle, speed: preferredSpeed) { [weak self] preferences in
-            guard let tracking = self?.tracking else { return }
-            tracking.library.submit(.init(type: .setTrackPreferences, id: nil, ticket: tracking.ticket,
-                                          trackPreferences: preferences))
+            guard let self else { return }
+            self.playbackTracks.preferences = preferences
+            if !preferences.audioLang.isEmpty { self.playbackTracks.audioLanguages = [preferences.audioLang] }
+            if !preferences.subLang.isEmpty { self.playbackTracks.subtitleLanguages = [preferences.subLang] }
+            self.publishVideoTrackPreferences(preferences)
         }
         mkv = playback
+        mkvViewChanges = playback.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         var wasPaused = false
         var wasReady = false
         mkvChanges = playback.$status.sink { [weak self, weak playback] status in
             guard let self, self.mkv === playback else { return }
+            if status.error != nil, self.videoRecovery != nil {
+                self.recoverVideoRenderer()
+                return
+            }
             if status.ready != wasReady {
                 wasReady = status.ready
                 self.objectWillChange.send()
+                if status.ready, self.videoSource != nil {
+                    self.applyVideoAudio()
+                    if let uid = self.videoOutputUID { self.selectVideoOutput(uid) }
+                    self.finishRendererChange()
+                }
             }
             guard status.ready else { return }
             let paused = status.paused && !wasPaused

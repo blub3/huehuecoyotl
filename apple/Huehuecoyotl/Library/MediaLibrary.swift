@@ -1773,6 +1773,11 @@ final class MediaLibrary: ObservableObject {
         }
     }
 
+    func playFollowingEpisode(session: MacPlaybackSession) {
+        guard !isPreparingPlayback, let followingEpisode else { return }
+        playQueueEntry(followingEpisode, session: session, queued: false, presentsPlayer: true)
+    }
+
     private func playQueueEntry(_ entry: PlaybackQueueEntry, session: MacPlaybackSession,
                                 queued: Bool, presentsPlayer: Bool) {
         let access = entry.filePath.flatMap { fileBookmark(for: $0) }

@@ -14,6 +14,7 @@ typedef void (^CoyotlMKVUpdate)(BOOL ready, BOOL paused, BOOL ended, double posi
 @property (nonatomic, readonly) BOOL isSubtitle;
 @property (nonatomic, readonly) BOOL isExternal;
 @property (nonatomic, readonly) BOOL isForced;
+@property (nonatomic, readonly) BOOL isHearingImpaired;
 @property (nonatomic, readonly) BOOL isSelected;
 @end
 
@@ -36,6 +37,7 @@ typedef void (^CoyotlMKVUpdate)(BOOL ready, BOOL paused, BOOL ended, double posi
 @property (nonatomic, copy) NSArray<NSString *> *audioLanguages;
 @property (nonatomic, copy) NSArray<NSString *> *subtitleLanguages;
 @property (nonatomic) BOOL subtitlesOff;
+@property (nonatomic) BOOL reservesSubtitleSpace;
 @property (nonatomic) BOOL startsPaused;
 @property (nonatomic) double initialSpeed;
 @property (nonatomic, copy, nullable) void (^tracksChanged)(NSArray<CoyotlMediaTrack *> *tracks);
@@ -51,6 +53,8 @@ typedef void (^CoyotlMKVUpdate)(BOOL ready, BOOL paused, BOOL ended, double posi
 - (void)seekTo:(double)seconds;
 - (void)skipBy:(double)seconds;
 - (void)changeVolume:(double)volume;
+- (void)setPlaybackMuted:(BOOL)muted;
+- (BOOL)selectAudioDevice:(NSString *)uid;
 - (BOOL)changeSpeed:(double)speed;
 - (void)selectAudioTrack:(int64_t)trackID;
 - (void)selectSubtitleTrack:(int64_t)trackID;

@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum LibrarySettingsSection: String, CaseIterable {
-    case sources, metadata, storage, playback
+    case sources, metadata, storage, playback, renderers
 
     var title: LocalizedStringKey {
         switch self {
@@ -11,6 +11,7 @@ enum LibrarySettingsSection: String, CaseIterable {
         case .metadata: "Metadata"
         case .storage: "Storage"
         case .playback: "Playback"
+        case .renderers: "Renderers"
         }
     }
 
@@ -20,6 +21,7 @@ enum LibrarySettingsSection: String, CaseIterable {
         case .metadata: "tag"
         case .storage: "internaldrive"
         case .playback: "play.circle"
+        case .renderers: "rectangle.on.rectangle"
         }
     }
 }
@@ -48,11 +50,31 @@ struct LibrarySettings: View {
                 case .metadata: metadata
                 case .storage: OfflineStorageSettings(library: library)
                 case .playback: playback
+                case .renderers: renderers
                 }
             }
             .navigationTitle(section.title)
         }
         .frame(minWidth: 700, minHeight: 450)
+    }
+
+    private var renderers: some View {
+        Form {
+            Section("Video Playback") {
+                Picker("Default Renderer", selection: $session.defaultVideoRenderer) {
+                    ForEach(VideoRenderer.allCases) { renderer in
+                        Text(renderer.title).tag(renderer)
+                    }
+                }
+                Text("Automatic chooses a compatible renderer. A preferred renderer is used when it supports the video. You can override it for one video in Playback Options.")
+                    .foregroundStyle(.secondary)
+            }
+            Section("Available Renderers") {
+                LabeledContent("AVPlayer", value: String(localized: "Apple media playback"))
+                LabeledContent("libmpv", value: String(localized: "Broad format support and external subtitles"))
+            }
+        }
+        .formStyle(.grouped)
     }
 
     private var playback: some View {

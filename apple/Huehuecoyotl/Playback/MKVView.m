@@ -26,6 +26,7 @@ typedef NS_ENUM(uint64_t, CoyotlCommand) {
 @property (nonatomic, readwrite) BOOL isSubtitle;
 @property (nonatomic, readwrite) BOOL isExternal;
 @property (nonatomic, readwrite) BOOL isForced;
+@property (nonatomic, readwrite) BOOL isHearingImpaired;
 @property (nonatomic, readwrite) BOOL isSelected;
 @end
 
@@ -398,6 +399,27 @@ static void *getGLSymbol(void *context, const char *name) {
     mpv_set_property_async(_player, 0, "volume", MPV_FORMAT_DOUBLE, &level);
 }
 
+- (void)setReservesSubtitleSpace:(BOOL)reservesSubtitleSpace {
+    if (_reservesSubtitleSpace == reservesSubtitleSpace) return;
+    _reservesSubtitleSpace = reservesSubtitleSpace;
+    if (!_player) return;
+    // Leave room for the floating panel without resizing the video or changing subtitle styling.
+    double position = reservesSubtitleSpace ? 74.0 : 100.0;
+    mpv_set_property_async(_player, 0, "sub-pos", MPV_FORMAT_DOUBLE, &position);
+}
+
+- (void)setPlaybackMuted:(BOOL)muted {
+    if (!_player) return;
+    int flag = muted;
+    mpv_set_property_async(_player, 0, "mute", MPV_FORMAT_FLAG, &flag);
+}
+
+- (BOOL)selectAudioDevice:(NSString *)uid {
+    if (!_player) return NO;
+    NSString *device = uid.length ? [@"coreaudio/" stringByAppendingString:uid] : @"auto";
+    return mpv_set_property_string(_player, "audio-device", device.UTF8String) >= 0;
+}
+
 - (BOOL)changeSpeed:(double)speed {
     if (!_player || !_ready || !isfinite(speed)) return NO;
     return mpv_set_property_async(_player, 0, "speed", MPV_FORMAT_DOUBLE, &speed) >= 0;
@@ -419,6 +441,7 @@ static void *getGLSymbol(void *context, const char *name) {
         track.codec = nodeString(entry, "codec");
         track.channels = trackNumber(entry, "demux-channel-count");
         track.isSubtitle = subtitle;
+        track.isHearingImpaired = trackFlag(entry, "hearing-impaired");
         track.isExternal = trackFlag(entry, "external");
         BOOL forcedSidecar = subtitle && track.isExternal &&
             [track.title isEqualToString:NSLocalizedString(@"Forced", nil)];
