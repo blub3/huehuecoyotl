@@ -52,6 +52,8 @@ pub struct RecentRow {
     pub item_id: i64,
     pub title: String,
     pub path: String,
+    pub poster: String,
+    pub backdrop: String,
     pub state: PlayState,
 }
 
@@ -257,7 +259,7 @@ pub fn save_version_progress(
     Ok(state)
 }
 
-pub fn set_watched(c: &mut Connection, item_id: i64, watched: bool) -> Result<()> {
+pub fn set_watched(c: &Connection, item_id: i64, watched: bool) -> Result<()> {
     c.execute(
         "INSERT INTO playstate(item_id, profile_id, position_ms, duration_ms, watched, updated_at)
          VALUES (?1, ?2, 0, 0, ?3, ?4)
@@ -272,12 +274,15 @@ pub fn set_watched(c: &mut Connection, item_id: i64, watched: bool) -> Result<()
 pub fn continue_watching(c: &Connection, limit: u32) -> Result<Vec<RecentRow>> {
     let mut st = c.prepare(&format!(
         "SELECT i.id, CASE WHEN i.kind = 'episode' THEN coalesce(sh.title || ' · ', '') || 'S' || i.season_no || 'E' || i.episode_no || ' ' || i.title ELSE i.title END,
-                {abs}, p.position_ms, p.duration_ms
+                {abs}, p.position_ms, p.duration_ms,
+                coalesce((SELECT a.local_path FROM artwork a WHERE a.item_id = i.id AND a.role = 'poster_grid'),
+                         (SELECT a.local_path FROM artwork a WHERE a.item_id = sh.id AND a.role = 'poster_grid'), ''),
+                coalesce((SELECT a.local_path FROM artwork a WHERE a.item_id = coalesce(sh.id, i.id) AND a.role = 'backdrop'), '')
          FROM playstate p JOIN item i ON i.id = p.item_id
          JOIN file f ON f.id = (SELECT min(id) FROM file WHERE item_id = i.id)
          JOIN source s ON s.id = f.source_id
          LEFT JOIN item se ON se.id = i.parent_id LEFT JOIN item sh ON sh.id = se.parent_id
-         WHERE p.profile_id = ?1 AND p.watched = 0 AND p.position_ms > 0
+         WHERE p.profile_id = ?1 AND i.kind IN ('movie', 'episode', 'video') AND p.watched = 0 AND p.position_ms > 0
          ORDER BY p.updated_at DESC LIMIT ?2",
         abs = crate::catalog::ABS_PATH_SQL
     ))?;
@@ -286,6 +291,8 @@ pub fn continue_watching(c: &Connection, limit: u32) -> Result<Vec<RecentRow>> {
             item_id: r.get(0)?,
             title: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
             path: r.get(2)?,
+            poster: r.get(5)?,
+            backdrop: r.get(6)?,
             state: PlayState {
                 position_ms: r.get::<_, i64>(3)? as u64,
                 duration_ms: r.get::<_, i64>(4)? as u64,
@@ -467,7 +474,7 @@ mod tests {
                 .unwrap()
                 .watched
         );
-        set_watched(&mut c, id, false).unwrap();
+        set_watched(&c, id, false).unwrap();
         assert!(!playstate(&c, id).unwrap().watched);
     }
 

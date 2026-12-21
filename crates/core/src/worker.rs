@@ -33,6 +33,7 @@ pub const BOOK_KINDS: &[&str] = &["book_match", "rematch_book"];
 
 enum Outcome {
     Done,
+    Rematched(String, crate::matching::Outcome),
     Retry(String, Option<i64>),
     /// Not now, and it does not count as an attempt.
     Defer(i64),
@@ -73,19 +74,52 @@ pub fn spawn_workers(inner: &Arc<Inner>) {
                 };
                 let id = job.id;
                 let outcome = run(&inner, &job.kind, &job.payload).await;
-                let res = match outcome {
-                    Outcome::Done => inner.lib.write(move |c| jobs::complete(c, id)).await,
-                    Outcome::Retry(err, after) => {
-                        tracing::warn!(kind = %job.kind, attempt = job.attempts, "job failed: {err}");
-                        inner
-                            .lib
-                            .write(move |c| jobs::fail(c, id, &err, after))
-                            .await
-                    }
-                    Outcome::Defer(s) => inner.lib.write(move |c| jobs::defer(c, id, s)).await,
-                };
+                let is_rematch = matches!(
+                    job.kind.as_str(),
+                    "rematch_video" | "rematch_music" | "rematch_book"
+                );
+                if let Outcome::Retry(err, _) = &outcome {
+                    tracing::warn!(kind = %job.kind, attempt = job.attempts, "job failed: {err}");
+                }
+                let res = inner
+                    .lib
+                    .write(move |c| {
+                        if is_rematch && matches!(&outcome, Outcome::Retry(..) | Outcome::Defer(_))
+                        {
+                            let payload: serde_json::Value =
+                                serde_json::from_str(&job.payload).unwrap_or_default();
+                            let library = payload["library"].as_str().unwrap_or_default();
+                            // Stop may have been requested while a lookup was in flight. Its job
+                            // must never be retried under the settings of a later run.
+                            if !huehuecoyotl_library::matching::run(c, library)?
+                                .is_some_and(|r| r.state == "running")
+                            {
+                                return jobs::complete(c, id);
+                            }
+                        }
+                        match outcome {
+                            Outcome::Done => jobs::complete(c, id),
+                            Outcome::Rematched(library, result) => {
+                                let tx = c.transaction()?;
+                                jobs::complete(&tx, id)?;
+                                huehuecoyotl_library::matching::count_result(
+                                    &tx,
+                                    &library,
+                                    result.as_str(),
+                                )?;
+                                tx.commit()?;
+                                Ok(())
+                            }
+                            Outcome::Retry(err, after) => jobs::fail(c, id, &err, after),
+                            Outcome::Defer(s) => jobs::defer(c, id, s),
+                        }
+                    })
+                    .await;
                 if let Err(e) = res {
                     tracing::error!("updating job {id} failed: {e}");
+                }
+                if is_rematch {
+                    crate::matching::kick(&inner).await;
                 }
                 inner.mark_changed();
             }
@@ -102,6 +136,7 @@ fn item_of(payload: &str) -> i64 {
 
 async fn run(inner: &Arc<Inner>, kind: &str, payload: &str) -> Outcome {
     let v: serde_json::Value = serde_json::from_str(payload).unwrap_or_default();
+    let mut rematch_result = None;
     let res = match kind {
         "scan" => scan(inner, v["source_id"].as_i64().unwrap_or(0)).await,
         "tiers" => large_tiers(inner).await,
@@ -144,7 +179,11 @@ async fn run(inner: &Arc<Inner>, kind: &str, payload: &str) -> Outcome {
         // Issue #92: one item of a library rematch.
         "rematch_video" | "rematch_music" | "rematch_book" => {
             match crate::matching::run_job(inner, payload).await {
-                Ok(()) => Ok(()),
+                Ok(Some(result)) => {
+                    rematch_result = Some(result);
+                    Ok(())
+                }
+                Ok(None) => return Outcome::Done,
                 Err(MetaError::RateLimited(s)) => {
                     return Outcome::Retry("rate limited".into(), Some(s as i64));
                 }
@@ -213,7 +252,9 @@ async fn run(inner: &Arc<Inner>, kind: &str, payload: &str) -> Outcome {
         crate::imports::auto_run(inner, kind == "scan").await;
     }
     match res {
-        Ok(()) => Outcome::Done,
+        Ok(()) => rematch_result.map_or(Outcome::Done, |(library, result)| {
+            Outcome::Rematched(library, result)
+        }),
         Err(e) => Outcome::Retry(e, None),
     }
 }
@@ -237,6 +278,14 @@ async fn scan(inner: &Arc<Inner>, source_id: i64) -> Result<(), String> {
     let Some((kind, Some(root), content)) = row.map(|r| (r.kind, r.root, r.content)) else {
         return Ok(());
     };
+    #[cfg(target_os = "macos")]
+    if kind == "local" && is_network_mount(&root) {
+        inner
+            .lib
+            .write(move |c| catalog::record_network_mount(c, source_id))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     let remote = if kind == "local" {
         None
     } else {
@@ -341,6 +390,19 @@ async fn scan(inner: &Arc<Inner>, source_id: i64) -> Result<(), String> {
         message,
     });
     out
+}
+
+#[cfg(target_os = "macos")]
+fn is_network_mount(root: &str) -> bool {
+    let Ok(path) = std::ffi::CString::new(root) else {
+        return false;
+    };
+    let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: path is NUL-terminated and statfs initializes info on success.
+    unsafe {
+        libc::statfs(path.as_ptr(), info.as_mut_ptr()) == 0
+            && info.assume_init().f_flags & libc::MNT_LOCAL as u32 == 0
+    }
 }
 
 /// A music folder (issue #7): tags, albums and artists, then the albums' covers.
@@ -732,7 +794,7 @@ pub(crate) async fn enqueue_details(inner: &Arc<Inner>, item: i64, tmdb_id: i64,
                 "details",
                 &payload,
                 prio,
-                Some(&format!("details:{item}")),
+                Some(&format!("details:{item}:{tmdb_id}")),
             )
         })
         .await;
@@ -754,17 +816,13 @@ async fn details(
     else {
         return Ok(());
     };
+    if t.locked && t.tmdb_id != Some(tmdb_id) {
+        return Ok(());
+    }
     let Some(ty) = media_type(&t.kind) else {
         return Ok(());
     };
     let d = p.details(ty, tmdb_id).await?;
-    // The TMDB id is the identity (issue #32): if another movie or show already has it, the
-    // two become one item, and the details go to the survivor.
-    let item = inner
-        .lib
-        .write(move |c| merge::claim_tmdb(c, item, tmdb_id))
-        .await
-        .map_err(db)?;
     let meta = json!({ "genres": d.genres, "cast": d.cast }).to_string();
     let update = catalog::MetaUpdate {
         tmdb_id: Some(tmdb_id),
@@ -779,17 +837,30 @@ async fn details(
         match_state: Some("matched"),
     };
     let (poster, backdrop) = (d.poster_path.clone(), d.backdrop_path.clone());
-    inner
+    let Some(item) = inner
         .lib
         .write(move |c| {
-            catalog::apply_meta(c, item, &update)?;
-            catalog::set_artwork(c, item, "poster", poster.as_deref())?;
-            catalog::set_artwork(c, item, "poster_grid", poster.as_deref())?;
-            catalog::set_artwork(c, item, "backdrop", backdrop.as_deref())?;
-            Ok(())
+            let tx = c.transaction()?;
+            // A manual match can change while the provider request is in flight.
+            if !catalog::match_target(&tx, item)?.is_some_and(|current| {
+                current.kind == t.kind && (!current.locked || current.tmdb_id == Some(tmdb_id))
+            }) {
+                return Ok(None);
+            }
+            // The TMDB id is the identity. Apply metadata to the surviving item after a merge.
+            let item = merge::claim_tmdb(&tx, item, tmdb_id)?;
+            catalog::apply_meta(&tx, item, &update)?;
+            catalog::set_artwork(&tx, item, "poster", poster.as_deref())?;
+            catalog::set_artwork(&tx, item, "poster_grid", poster.as_deref())?;
+            catalog::set_artwork(&tx, item, "backdrop", backdrop.as_deref())?;
+            tx.commit()?;
+            Ok(Some(item))
         })
         .await
-        .map_err(db)?;
+        .map_err(db)?
+    else {
+        return Ok(());
+    };
 
     if ty == MediaType::Show {
         // Every season TMDB lists, also the ones not on disk: the show page shows them dimmed.
@@ -801,6 +872,9 @@ async fn details(
         let structure = inner
             .lib
             .write(move |c| {
+                if !catalog::match_target(c, item)?.is_some_and(|t| t.tmdb_id == Some(tmdb_id)) {
+                    return Ok(vec![]);
+                }
                 for (no, name) in &tmdb_seasons {
                     let title = if name.is_empty() {
                         format!("Season {no}")
@@ -846,9 +920,13 @@ async fn details(
                     )
                 })
                 .collect();
-            inner
+            let applied = inner
                 .lib
                 .write(move |c| {
+                    if !catalog::match_target(c, item)?.is_some_and(|t| t.tmdb_id == Some(tmdb_id))
+                    {
+                        return Ok(false);
+                    }
                     catalog::apply_meta(c, season_item, &season_update)?;
                     catalog::set_artwork(c, season_item, "poster_grid", season_poster.as_deref())?;
                     for (no, title, u, still) in &eps {
@@ -861,10 +939,13 @@ async fn details(
                         catalog::apply_meta(c, eid, u)?;
                         catalog::set_artwork(c, eid, "still", still.as_deref())?;
                     }
-                    Ok(())
+                    Ok(true)
                 })
                 .await
                 .map_err(db)?;
+            if !applied {
+                return Ok(());
+            }
         }
     }
     let payload = json!({ "item_id": item }).to_string();
@@ -1078,12 +1159,15 @@ pub async fn enqueue_tiers(inner: &Arc<Inner>, prio: i64, key: &str) {
 }
 
 /// Mark a whole show or season (or one item) watched or unwatched.
-pub async fn set_watched_tree(inner: &Arc<Inner>, item: i64, watched: bool) -> Result<(), String> {
-    inner
-        .lib
-        .write(move |c| {
+pub fn set_watched_tree(
+    inner: &Arc<Inner>,
+    item: i64,
+    watched: bool,
+) -> impl std::future::Future<Output = Result<(), String>> + Send + 'static {
+    let update = inner.lib.submit(move |c| {
+            let tx = c.transaction()?;
             let ids: Vec<i64> = {
-                let mut st = c.prepare(
+                let mut st = tx.prepare(
                     "SELECT id FROM item WHERE id = ?1 AND kind IN ('movie','episode','video')
                      UNION SELECT id FROM item WHERE parent_id = ?1 AND kind = 'episode'
                      UNION SELECT e.id FROM item e JOIN item s ON e.parent_id = s.id WHERE s.parent_id = ?1",
@@ -1091,10 +1175,10 @@ pub async fn set_watched_tree(inner: &Arc<Inner>, item: i64, watched: bool) -> R
                 st.query_map([item], |r| r.get(0))?.collect::<Result<_, _>>()?
             };
             for id in ids {
-                queries::set_watched(c, id, watched)?;
+                queries::set_watched(&tx, id, watched)?;
             }
+            tx.commit()?;
             Ok(())
-        })
-        .await
-        .map_err(|e| e.to_string())
+        });
+    async move { update.await.map_err(|e| e.to_string()) }
 }

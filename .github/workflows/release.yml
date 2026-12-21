@@ -4,7 +4,7 @@
 # and a Windows build VM may build from the tag).
 #
 # Linux: the Flatpak bundle. Windows: a portable zip and an unsigned MSIX, built by the shared
-# workflow windows.yml (as in CI, but a Release build). Not here yet: code signing (#24).
+# workflow windows.yml. macOS: a universal DMG with an ad hoc signed app.
 # Flathub builds and signs the Flatpak itself from its own manifest.
 name: Release
 
@@ -12,9 +12,14 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      macos_internal:
+        description: Build and attach an internal macOS test DMG to this workflow run
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -72,10 +77,35 @@ jobs:
     uses: ./.github/workflows/windows.yml
     with: { build-type: Release, lgpl-sources: true }
 
+  macos:
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.macos_internal)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: 'aarch64-apple-darwin,x86_64-apple-darwin' }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.13' }
+      - name: Build and validate the universal DMG
+        env:
+          COYOTL_RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+        run: packaging/macos/build-dmg.sh
+      - name: Bundle the corresponding libmpv source
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: packaging/macos/bundle-libmpv-sources.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ startsWith(github.ref, 'refs/tags/v') && 'release-macos' || 'macos-internal-dmg' }}
+          path: build/apple/dist/
+          if-no-files-found: error
+
   draft:
-    needs: [linux, windows]
+    needs: [linux, windows, macos]
     runs-on: ubuntu-24.04
     if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -84,7 +114,9 @@ jobs:
         with: { name: release-windows, path: windows }
       - uses: actions/download-artifact@v4
         with: { name: libmpv-windows-sources, path: windows-sources }
-      - name: Collect the Windows files and the checksums of everything
+      - uses: actions/download-artifact@v4
+        with: { name: release-macos, path: dist }
+      - name: Collect platform assets and checksums
         run: |
           cp windows/*.zip windows/*.msix windows/THIRD_PARTY_NOTICES-windows.txt dist/
           cp windows-sources/huehuecoyotl-windows-lgpl-sources.tar.xz dist/
@@ -92,6 +124,11 @@ jobs:
       - name: Draft release
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
+          options=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            options+=(--prerelease)
+          fi
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            "${options[@]}" \
             --title "Huehuecoyotl ${GITHUB_REF_NAME#v}" \
             --notes-file .github/release-notes.md dist/*

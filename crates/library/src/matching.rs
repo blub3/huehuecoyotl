@@ -161,6 +161,24 @@ pub fn job_kind(library: &str) -> &'static str {
     }
 }
 
+/// A stopped or finished run can still have a worker completing its last item.
+pub fn has_running_job(c: &Connection, library: &str) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM job WHERE kind = ?1 AND state = 'running'
+          AND json_extract(payload_json, '$.library') = ?2)",
+        params![job_kind(library), library],
+        |r| r.get(0),
+    )?)
+}
+
+pub fn clear_queued_jobs(c: &Connection, library: &str) -> Result<()> {
+    c.execute(
+        "DELETE FROM job WHERE kind = ?1 AND state = 'queued' AND json_extract(payload_json, '$.library') = ?2",
+        params![job_kind(library), library],
+    )?;
+    Ok(())
+}
+
 /// A running run whose jobs are all gone (the last ones failed for good, or were removed) is
 /// done. Returns whether a run changed.
 pub fn reconcile(c: &Connection) -> Result<bool> {
@@ -247,6 +265,10 @@ pub fn next_run(c: &Connection) -> Result<Option<Run>> {
     Ok(list.into_iter().find(|r| r.state == "waiting"))
 }
 
+pub fn run(c: &Connection, library: &str) -> Result<Option<Run>> {
+    Ok(runs(c)?.into_iter().find(|r| r.library == library))
+}
+
 /// Change a library's run in place.
 pub fn update_run(c: &Connection, library: &str, f: impl FnOnce(&mut Run)) -> Result<Option<Run>> {
     let mut list = runs(c)?;
@@ -281,10 +303,10 @@ pub fn start_run(c: &Connection, library: &str) -> Result<Option<(Run, Vec<i64>)
     Ok(run.map(|r| (r, items)))
 }
 
-/// Count one item of a run; the run is done after its last item. Returns the run.
+/// Count a completed item. Reconciliation finishes the run once its jobs are gone.
 pub fn count_result(c: &Connection, library: &str, outcome: &str) -> Result<Option<Run>> {
     update_run(c, library, |r| {
-        if r.state != "running" {
+        if r.state != "running" && r.state != "stopped" {
             return;
         }
         r.done += 1;
@@ -294,10 +316,6 @@ pub fn count_result(c: &Connection, library: &str, outcome: &str) -> Result<Opti
             "review" => r.review += 1,
             "notFound" => r.not_found += 1,
             _ => {}
-        }
-        if r.done >= r.total {
-            r.state = "done".into();
-            r.finished_at = now_ms();
         }
     })
 }
@@ -429,7 +447,8 @@ mod tests {
         assert_eq!(next_run(&c).unwrap(), None);
         count_result(&c, "movies", "newly").unwrap();
         let r = count_result(&c, "movies", "notFound").unwrap().unwrap();
-        assert_eq!((r.state.as_str(), r.newly, r.not_found), ("done", 1, 1));
+        assert_eq!((r.state.as_str(), r.newly, r.not_found), ("running", 1, 1));
+        assert!(reconcile(&c).unwrap());
         assert_eq!(next_run(&c).unwrap().unwrap().library, "books");
         // Nothing to do: done at once.
         let (b, items) = start_run(&c, "books").unwrap().unwrap();

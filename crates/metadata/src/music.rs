@@ -107,6 +107,40 @@ pub struct AlbumArt {
     pub disc: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct GalleryArtwork {
+    pub kind: &'static str,
+    pub url: String,
+    pub release_group: Option<String>,
+    pub exportable: bool,
+}
+
+pub(crate) async fn bounded_artwork(mut response: reqwest::Response) -> Result<Bytes> {
+    const LIMIT: usize = 16 * 1024 * 1024;
+    if response
+        .content_length()
+        .is_some_and(|size| size > LIMIT as u64)
+    {
+        return Err(crate::MetaError::Other(
+            "Artwork exceeds the image cache limit.".into(),
+        ));
+    }
+    let mut bytes = bytes::BytesMut::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| crate::MetaError::Network(error.without_url().to_string()))?
+    {
+        if bytes.len() + chunk.len() > LIMIT {
+            return Err(crate::MetaError::Other(
+                "Artwork exceeds the image cache limit.".into(),
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes.freeze())
+}
+
 /// Issue #12: what an optional provider knows about an artist (image URLs, biographies), and
 /// the art of the artist's albums by release group when it comes with the artist.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -117,6 +151,7 @@ pub struct ArtistExtras {
     /// (ISO 639-1 language, text); "en" for English.
     pub biographies: Vec<(String, String)>,
     pub albums: Vec<(String, AlbumArt)>,
+    pub gallery: Vec<GalleryArtwork>,
 }
 
 impl ArtistExtras {

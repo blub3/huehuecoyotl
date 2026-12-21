@@ -241,6 +241,66 @@ UPDATE item SET files_title = title WHERE kind = 'artist';
     // 20 (3.1, issue #206): passwords for archives (the passwords themselves are in the system
     // keystore), and the one that opened each archive.
     Migration::Sql(crate::archives::PASSWORDS_SCHEMA),
+    // 21: index episode titles for scoped search, including existing catalogs.
+    Migration::Sql(
+        r#"
+INSERT INTO item_fts(rowid, title, original_title, overview)
+SELECT id, title, original_title, overview
+FROM item
+WHERE kind = 'episode' AND NOT EXISTS (SELECT 1 FROM item_fts WHERE rowid = item.id);
+
+CREATE TRIGGER episode_search_insert AFTER INSERT ON item WHEN NEW.kind = 'episode'
+BEGIN
+    INSERT INTO item_fts(rowid, title, original_title, overview)
+    VALUES (NEW.id, NEW.title, NEW.original_title, NEW.overview);
+END;
+
+CREATE TRIGGER episode_search_update AFTER UPDATE OF kind, title, original_title, overview ON item
+WHEN NEW.kind = 'episode' OR OLD.kind = 'episode'
+BEGIN
+    DELETE FROM item_fts WHERE rowid = OLD.id;
+    INSERT INTO item_fts(rowid, title, original_title, overview)
+    SELECT NEW.id, NEW.title, NEW.original_title, NEW.overview WHERE NEW.kind = 'episode';
+END;
+
+CREATE TRIGGER episode_search_delete AFTER DELETE ON item WHEN OLD.kind = 'episode'
+BEGIN
+    DELETE FROM item_fts WHERE rowid = OLD.id;
+END;
+"#,
+    ),
+    // Artist artwork preferences are keyed by identity, independent of the cached display tiers.
+    Migration::Sql(
+        r#"
+CREATE TABLE artist_picture (
+    id TEXT PRIMARY KEY,
+    subject TEXT NOT NULL,
+    album_id INTEGER REFERENCES item(id) ON DELETE CASCADE,
+    saved_album_title TEXT,
+    kind TEXT NOT NULL,
+    provider TEXT,
+    remote TEXT,
+    local_path TEXT,
+    width INTEGER,
+    height INTEGER,
+    format TEXT,
+    byte_count INTEGER,
+    digest TEXT,
+    cached_id TEXT,
+    original INTEGER NOT NULL DEFAULT 0,
+    exportable INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX artist_picture_subject ON artist_picture(subject);
+CREATE INDEX artist_picture_origin ON artist_picture(provider, remote);
+CREATE TABLE artist_background_choice (
+    subject TEXT PRIMARY KEY,
+    mode TEXT NOT NULL CHECK (mode IN ('manual', 'off')),
+    picture_id TEXT REFERENCES artist_picture(id),
+    position REAL NOT NULL DEFAULT 0.65 CHECK (position BETWEEN 0 AND 1),
+    CHECK ((mode = 'manual' AND picture_id IS NOT NULL) OR (mode = 'off' AND picture_id IS NULL))
+);
+"#,
+    ),
 ];
 
 /// The old and new kind constraint of `item`.

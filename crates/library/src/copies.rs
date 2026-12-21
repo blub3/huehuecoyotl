@@ -6,7 +6,7 @@
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::Result;
-use crate::catalog::ABS_PATH_SQL;
+use crate::catalog::{ABS_PATH_SQL, NETWORK_SOURCE_SQL};
 
 pub const SAVED: &str = "saved";
 pub const EXPORT: &str = "export";
@@ -234,7 +234,7 @@ pub struct Target {
     pub file_id: i64,
     pub item_id: i64,
     pub source_id: i64,
-    pub source_kind: String,
+    pub is_network: bool,
     /// Absolute path inside the source.
     pub path: String,
     pub size: u64,
@@ -246,7 +246,7 @@ pub fn target(c: &Connection, file_id: i64) -> Result<Option<Target>> {
     Ok(c
         .query_row(
             &format!(
-                "SELECT f.id, f.item_id, f.source_id, s.kind, {ABS_PATH_SQL}, coalesce(f.size, 0), f.mtime, f.fingerprint
+                "SELECT f.id, f.item_id, f.source_id, {NETWORK_SOURCE_SQL}, {ABS_PATH_SQL}, coalesce(f.size, 0), f.mtime, f.fingerprint
                  FROM file f JOIN source s ON s.id = f.source_id WHERE f.id = ?1 AND f.item_id IS NOT NULL"
             ),
             [file_id],
@@ -255,7 +255,7 @@ pub fn target(c: &Connection, file_id: i64) -> Result<Option<Target>> {
                     file_id: r.get(0)?,
                     item_id: r.get(1)?,
                     source_id: r.get(2)?,
-                    source_kind: r.get(3)?,
+                    is_network: r.get(3)?,
                     path: r.get(4)?,
                     size: r.get::<_, i64>(5)?.max(0) as u64,
                     mtime: r.get(6)?,
@@ -268,10 +268,10 @@ pub fn target(c: &Connection, file_id: i64) -> Result<Option<Target>> {
 
 /// The network files of an item, largest first (the version a season or show save takes).
 pub fn network_files(c: &Connection, item_id: i64) -> Result<Vec<i64>> {
-    let mut st = c.prepare(
+    let mut st = c.prepare(&format!(
         "SELECT f.id FROM file f JOIN source s ON s.id = f.source_id
-         WHERE f.item_id = ?1 AND s.kind != 'local' ORDER BY f.size DESC, f.id",
-    )?;
+         WHERE f.item_id = ?1 AND {NETWORK_SOURCE_SQL} ORDER BY f.size DESC, f.id"
+    ))?;
     let rows = st.query_map([item_id], |r| r.get(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
