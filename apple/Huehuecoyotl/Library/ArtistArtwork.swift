@@ -40,6 +40,32 @@ enum ArtistArtworkKind: String, CaseIterable, Decodable, Identifiable {
     }
 }
 
+struct ArtistMetadataCredit: Decodable, Equatable {
+    let source: URL
+    let author: String
+    let license: String
+    let licenseUrl: URL
+    let changes: String?
+}
+
+struct ArtistPortraitCredit: View {
+    let credit: ArtistMetadataCredit
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Link("Photo by \(credit.author)", destination: credit.source)
+            HStack(spacing: 5) {
+                Link(credit.license, destination: credit.licenseUrl)
+                Text("· Cropped for display").foregroundStyle(.secondary)
+            }
+            if let changes = credit.changes {
+                Text(LocalizedStringKey(changes)).foregroundStyle(.secondary)
+            }
+        }
+        .font(.caption)
+    }
+}
+
 struct ArtistArtworkPicture: Decodable, Identifiable, Equatable {
     let id: String
     let kind: ArtistArtworkKind
@@ -54,6 +80,9 @@ struct ArtistArtworkPicture: Decodable, Identifiable, Equatable {
     let byteCount: Int64?
     let original: Bool
     let exportable: Bool
+    let credit: ArtistMetadataCredit?
+
+    var canUseAsBackground: Bool { provider != "wikimedia" && kind.canBeBackground }
 
     var dimensions: String? {
         guard let width, let height else { return nil }
@@ -69,6 +98,7 @@ struct ArtistArtworkPicture: Decodable, Identifiable, Equatable {
         switch provider {
         case "fanarttv": "Fanart.tv"
         case "theaudiodb": "TheAudioDB"
+        case "wikimedia": "Wikimedia Commons"
         case "coverartarchive": "Cover Art Archive"
         default: nil
         }
@@ -115,6 +145,8 @@ struct ArtistArtworkCollection: Decodable, Equatable {
     let name: String
     let biography: String
     let portrait: String
+    let biographyCredit: ArtistMetadataCredit?
+    let portraitCredit: ArtistMetadataCredit?
     let releaseCount: Int
     let choice: ArtistArtworkChoice
     var pictures: [ArtistArtworkPicture]
@@ -135,7 +167,7 @@ struct ArtistArtworkCollection: Decodable, Equatable {
     var pagePosition: Double { preferred == nil ? 0.65 : choice.position }
 
     func ambientPictures(includeCovers: Bool, usePreferred: Bool, shuffle: Bool) -> [ArtistArtworkPicture] {
-        let eligible = pictures.filter { $0.kind.canBeBackground && (includeCovers || $0.kind != .cover) }
+        let eligible = pictures.filter { $0.canUseAsBackground && (includeCovers || $0.kind != .cover) }
         let landscapes = eligible.filter {
             ($0.kind == .background || $0.kind == .promotional) && ($0.aspect ?? 1.6) >= 1.3
         }.sorted {
@@ -254,6 +286,11 @@ struct ArtistArtworkWindow: View {
 
     private enum Page { case gallery, image, artist }
 
+    private struct CollectionRequest: Equatable {
+        let artistID: Int64
+        let revision: UInt64
+    }
+
     private var collection: ArtistArtworkCollection? { library.artistArtwork[artistID] }
     private var selected: ArtistArtworkPicture? {
         if let resolved, resolved.id == selectedID { return resolved }
@@ -280,7 +317,7 @@ struct ArtistArtworkWindow: View {
         }
         .frame(minWidth: 480, minHeight: 365)
         .navigationTitle(collection.map { "\($0.name) · Artist Artwork" } ?? String(localized: "Artist Artwork"))
-        .task(id: artistID) {
+        .task(id: CollectionRequest(artistID: artistID, revision: library.artistArtworkRevision)) {
             library.start(session: session)
             await load()
         }
@@ -430,6 +467,9 @@ struct ArtistArtworkWindow: View {
     private var saveButton: some View {
         let restriction = selected.flatMap { picture -> String? in
             guard !picture.exportable else { return nil }
+            if picture.provider == "wikimedia" {
+                return String(localized: "Export with attribution is unavailable in this version.")
+            }
             if let source = picture.sourceLabel {
                 return String(localized: "\(source) hasn’t confirmed export rights for this image.")
             }
@@ -456,14 +496,14 @@ struct ArtistArtworkWindow: View {
                     position = collection.choice.pictureId == selectedID ? collection.choice.position : 0.65
                     page = .artist
                 }
-                .disabled(selected?.kind.canBeBackground != true)
+                .disabled(selected?.canUseAsBackground != true)
             }
             Button("Set as Artist Background") {
                 if page != .artist { position = collection.choice.pictureId == selectedID ? collection.choice.position : 0.65 }
                 changeBackground(.manual, picture: selected)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(isWorking || selected?.kind.canBeBackground != true)
+            .disabled(isWorking || selected?.canUseAsBackground != true)
         }
     }
 
@@ -479,6 +519,17 @@ struct ArtistArtworkWindow: View {
                 .frame(minHeight: 175)
                 .overlay { if isLoadingPreview { ProgressView() } }
                 HStack { Text(picture.title).font(.headline); Spacer(); saveButton }
+                if let credit = picture.credit {
+                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 5) {
+                        GridRow { Text("Source"); Link("Wikimedia Commons", destination: credit.source) }
+                        GridRow { Text("Photo"); Text(credit.author) }
+                        GridRow { Text("License"); Link(credit.license, destination: credit.licenseUrl) }
+                        if let changes = credit.changes {
+                            GridRow { Text("Changes"); Text(LocalizedStringKey(changes)) }
+                        }
+                    }
+                    .font(.callout)
+                }
                 DisclosureGroup("Image Information") {
                     Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 5) {
                         GridRow { Text("Category"); Text(picture.kind.title) }
@@ -535,9 +586,12 @@ struct ArtistArtworkWindow: View {
                             Text("\(collection.releaseCount) releases").foregroundStyle(.secondary)
                             Button { } label: { Label("Play Artist", systemImage: "play.fill") }
                                 .buttonStyle(.borderedProminent).disabled(true)
+                            if let credit = collection.portraitCredit {
+                                ArtistPortraitCredit(credit: credit)
+                            }
                         }
                     }
-                    ArtistBiographyView(biography: collection.biography)
+                    ArtistBiographyView(biography: collection.biography, credit: collection.biographyCredit)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .modifier(ArtistPageArtwork(picture: selected, position: position, viewportWidth: viewportWidth))

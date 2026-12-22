@@ -39,13 +39,16 @@ for architecture in $ARCHS; do
         *) echo "error: Unsupported macOS architecture: $architecture" >&2; exit 1 ;;
     esac
 
-    if [ "$profile" = release ]; then
-        "$cargo" build --locked --manifest-path "$workspace/Cargo.toml" --target "$target" \
-            --package huehuecoyotl-apple-api --release
-    else
-        "$cargo" build --locked --manifest-path "$workspace/Cargo.toml" --target "$target" \
-            --package huehuecoyotl-apple-api
+    features=
+    if [ "${COYOTL_MAC_APP_STORE:-NO}" = YES ]; then
+        features=mac-app-store
     fi
+    release=
+    if [ "$profile" = release ]; then
+        release=--release
+    fi
+    "$cargo" build --locked --manifest-path "$workspace/Cargo.toml" --target "$target" \
+        --package huehuecoyotl-apple-api ${features:+--features "$features"} ${release:+"$release"}
     set -- "$@" "$CARGO_TARGET_DIR/$target/$profile/libhuehuecoyotl_apple_api.a"
 done
 

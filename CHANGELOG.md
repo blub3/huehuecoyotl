@@ -4,6 +4,7 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 
 ## Unreleased
 
+- Build and test both macOS editions from the same commit, with key-free artist metadata in the Mac App Store configuration.
 - Start the native macOS client with local audio and video playback, direct HTTPS and HLS playback,
   and a shared AVFoundation Swift package for future iOS, iPadOS and tvOS clients.
 - Add native macOS Sources, Movies and Shows views using the Linux app's Rust scanner

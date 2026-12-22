@@ -114,9 +114,16 @@ async fn inspect_availability(mut collection: Collection) -> Result<Collection, 
 }
 
 async fn get_collection(inner: &Inner, artist: i64) -> Result<Collection, CoreError> {
+    let locale = inner.wikimedia.as_ref().map(|_| inner.language.clone());
     let value = inner
         .lib
-        .read(move |c| data::collection(c, artist))
+        .read(move |c| {
+            let mut collection = data::collection(c, artist)?;
+            if let (Some(collection), Some(locale)) = (&mut collection, locale.as_deref()) {
+                crate::open_artist::apply_collection(c, collection, locale)?;
+            }
+            Ok(collection)
+        })
         .await?
         .ok_or_else(unavailable)?;
     inspect_availability(value).await
@@ -192,7 +199,13 @@ fn response(request_id: u64, contents: serde_json::Value) -> Event {
 impl Core {
     pub fn artist_artwork(&self, request_id: u64, artist: i64, refresh: bool) {
         self.spawn(request_id, move |inner| async move {
-            if refresh {
+            if inner.wikimedia.is_some() {
+                if refresh {
+                    crate::open_artist::refresh(&inner, artist).await;
+                } else {
+                    crate::open_artist::enqueue(&inner, &[artist]).await;
+                }
+            } else if refresh {
                 inner.load_music_keys().await;
                 crate::extras::lookup_artist(&inner, artist)
                     .await
@@ -246,6 +259,7 @@ impl Core {
                     .into_iter()
                     .find(|p| {
                         Some(&p.id) == id.as_ref()
+                            && p.provider.as_deref() != Some("wikimedia")
                             && matches!(
                                 p.kind.as_str(),
                                 "background" | "promotional" | "portrait" | "cover"

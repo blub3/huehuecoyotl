@@ -253,6 +253,10 @@ pub trait MusicProvider: Send + Sync {
     async fn artist(&self, _id: &str) -> Result<Artist> {
         Err(crate::MetaError::NotFound)
     }
+    /// A unique Wikidata relationship on an already matched MusicBrainz artist.
+    async fn artist_wikidata(&self, _id: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
     /// Issue #105: the titles of an artist's release groups (albums, EPs, singles), to see
     /// which of the user's albums are theirs.
     async fn artist_groups(&self, _id: &str) -> Result<Vec<String>> {

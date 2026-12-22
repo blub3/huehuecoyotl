@@ -2093,7 +2093,11 @@ pub unsafe extern "C" fn coyotl_apple_open(
             return Err("The library path or language is not valid UTF-8.".to_owned());
         };
         let events = Arc::clone(&receiver);
-        Core::open(Path::new(directory), language, move |event| {
+        #[cfg(feature = "mac-app-store")]
+        let open = Core::open_app_store;
+        #[cfg(not(feature = "mac-app-store"))]
+        let open = Core::open;
+        open(Path::new(directory), language, move |event| {
             events.post(event)
         })
         .map_err(|error| error.message)
@@ -2187,16 +2191,25 @@ mod tests {
         }
 
         fn event(&self, matches: impl Fn(&Value) -> bool) -> Value {
+            self.event_with_outcome(matches, false)
+        }
+
+        fn event_with_outcome(
+            &self,
+            matches: impl Fn(&Value) -> bool,
+            expect_error: bool,
+        ) -> Value {
             let deadline = Instant::now() + Duration::from_secs(15);
             loop {
                 let event = self
                     .events
                     .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                     .expect("library event");
-                assert_ne!(event["type"], "error", "{event}");
                 if matches(&event) {
+                    assert_eq!(event["type"] == "error", expect_error, "{event}");
                     return event;
                 }
+                assert_ne!(event["type"], "error", "{event}");
             }
         }
     }
@@ -2247,13 +2260,23 @@ mod tests {
             json!({"theaudiodb": "none", "fanarttv": "none", "message": ""})
         );
         library.send(json!({"type": "authorize_music_key", "id": 202, "provider": "theaudiodb"}));
-        let absent_key = library.event(|event| event["request_id"] == 202);
-        assert_eq!(absent_key["type"], "music_keys");
-        assert_eq!(absent_key["music_keys"]["theaudiodb"], "none");
+        let store = cfg!(feature = "mac-app-store");
+        let absent_key = library.event_with_outcome(|event| event["request_id"] == 202, store);
         library
             .send(json!({"type": "set_music_key", "id": 203, "provider": "fanarttv", "key": ""}));
-        let cleared_key = library.event(|event| event["request_id"] == 203);
-        assert_eq!(cleared_key["music_keys"]["fanarttv"], "none");
+        let cleared_key = library.event_with_outcome(|event| event["request_id"] == 203, store);
+        if store {
+            for event in [absent_key, cleared_key] {
+                assert_eq!(
+                    event["message"],
+                    "This build uses key-free artist metadata."
+                );
+            }
+        } else {
+            assert_eq!(absent_key["type"], "music_keys");
+            assert_eq!(absent_key["music_keys"]["theaudiodb"], "none");
+            assert_eq!(cleared_key["music_keys"]["fanarttv"], "none");
+        }
 
         library.send(json!({"type": "add_folder", "id": 1, "path": root}));
         let added = library.event(|event| event["request_id"] == 1);

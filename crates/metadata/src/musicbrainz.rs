@@ -50,6 +50,12 @@ impl Limiter {
         }
         *next = Instant::now() + self.interval;
     }
+
+    /// Apply a server cooldown to every caller that shares this client.
+    pub(crate) async fn delay(&self, duration: Duration) {
+        let mut next = self.next.lock().await;
+        *next = (*next).max(Instant::now() + duration);
+    }
 }
 
 /// The User-Agent MusicBrainz asks for: `Name/version ( contact URL )`.
@@ -117,7 +123,9 @@ impl MusicBrainz {
                         .map(Duration::from_secs)
                         .unwrap_or(backoff);
                     tracing::info!(?wait, "MusicBrainz is busy; waiting");
-                    tokio::time::sleep(wait).await;
+                    self.limiter
+                        .delay(wait.min(Duration::from_secs(86_400)))
+                        .await;
                     backoff *= 2;
                 }
                 503 | 429 => return Err(MetaError::RateLimited(60)),
@@ -436,6 +444,28 @@ impl MusicProvider for MusicBrainz {
     async fn artist(&self, id: &str) -> Result<Artist> {
         let v = self.get(&format!("/artist/{id}"), &[]).await?;
         Ok(parse_artist(&v))
+    }
+
+    async fn artist_wikidata(&self, id: &str) -> Result<Option<String>> {
+        if !crate::wikimedia::valid_mbid(id) {
+            return Ok(None);
+        }
+        let value = self
+            .get(&format!("/artist/{id}"), &[("inc", "url-rels")])
+            .await?;
+        let ids = value["relations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|relation| relation["type"] == "wikidata")
+            .filter_map(|relation| relation["url"]["resource"].as_str())
+            .filter_map(crate::wikimedia::qid_from_url)
+            .collect::<std::collections::BTreeSet<_>>();
+        Ok(if ids.len() == 1 {
+            ids.into_iter().next()
+        } else {
+            None
+        })
     }
 
     async fn artist_groups(&self, id: &str) -> Result<Vec<String>> {

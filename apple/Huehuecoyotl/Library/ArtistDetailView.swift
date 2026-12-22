@@ -42,7 +42,7 @@ struct ArtistDetailView: View {
         return ArtistGalleryPage { viewportWidth in
             VStack(alignment: .leading, spacing: 24) {
                 artistHeader(artist)
-                ArtistBiographyView(biography: artist.biography).id(artist.id)
+                ArtistBiographyView(biography: artist.biography, credit: artist.biographyCredit, article: artist.biographyArticle).id(artist.id)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .modifier(ArtistPageArtwork(picture: artwork?.pageBackground, position: artwork?.pagePosition ?? 0.65,
@@ -89,6 +89,9 @@ struct ArtistDetailView: View {
                     } label: { Label("More Actions", systemImage: "ellipsis.circle") }
                     .fixedSize()
                 }
+                if let credit = artist.portraitCredit {
+                    ArtistPortraitCredit(credit: credit)
+                }
             }
         }
     }
@@ -115,6 +118,8 @@ struct ArtistBiographyView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = false
     let biography: String
+    var credit: ArtistMetadataCredit? = nil
+    var article: URL? = nil
 
     var body: some View {
         let fullText = biography.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -134,6 +139,21 @@ struct ArtistBiographyView: View {
                     .buttonStyle(.link)
                     .accessibilityValue(expanded ? Text("Expanded") : Text("Collapsed"))
                     .accessibilityIdentifier("artist-biography-toggle")
+                }
+                if let credit {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let article {
+                            Link("Read on Wikipedia", destination: article)
+                        }
+                        Link(credit.author, destination: credit.source)
+                        HStack(spacing: 5) {
+                            Link(credit.license, destination: credit.licenseUrl)
+                            if credit.changes != nil || (!expanded && preview != fullText) {
+                                Text("· Excerpt shortened").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .font(.caption)
                 }
             }
         }

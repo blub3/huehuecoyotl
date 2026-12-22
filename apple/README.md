@@ -290,3 +290,24 @@ can pass a local file or a direct stream to the same playback session.
 
 The Apple client uses AVFoundation for its native playback path, libmpv for
 local MKV and direct network streams, and the shared Rust core for the catalog.
+
+## Mac App Store metadata configuration
+
+Set `COYOTL_MAC_APP_STORE=YES` as an Xcode build setting to select key-free artist
+metadata and its credits. The packaging script accepts the same environment
+variable for a local Store-configuration DMG. This selects the provider and UI
+configuration. App Store distribution signing and submission are separate.
+
+When **Look Up Metadata Online** is enabled, MusicBrainz identifies artists and
+releases. Matched artists can receive a Wikipedia introduction and a Wikimedia
+Commons portrait via Wikidata. The queries send MusicBrainz IDs, Wikidata IDs,
+article titles and file names to those services. The biography and portrait
+retain their source and license in the local cache. The existing music and
+audiobook lookup preference also controls these requests. A stored opt-out
+continues to block online lookups.
+
+The Store configuration excludes TheAudioDB and Fanart.tv lookups and their
+credential controls. It preserves any existing local artwork and keeps source
+credits available for cached images. Commons portraits appear in credited artist
+views. Export and background assignment for those portraits require an
+attribution-aware workflow. The direct configuration uses its existing providers.

@@ -4,6 +4,9 @@ import UniformTypeIdentifiers
 
 enum LibrarySettingsSection: String, CaseIterable {
     case sources, metadata, storage, playback, renderers
+#if COYOTL_MAC_APP_STORE
+    case providerCredits
+#endif
 
     var title: LocalizedStringKey {
         switch self {
@@ -12,6 +15,9 @@ enum LibrarySettingsSection: String, CaseIterable {
         case .storage: "Storage"
         case .playback: "Playback"
         case .renderers: "Renderers"
+#if COYOTL_MAC_APP_STORE
+        case .providerCredits: "Legal & Credits"
+#endif
         }
     }
 
@@ -22,6 +28,9 @@ enum LibrarySettingsSection: String, CaseIterable {
         case .storage: "internaldrive"
         case .playback: "play.circle"
         case .renderers: "rectangle.on.rectangle"
+#if COYOTL_MAC_APP_STORE
+        case .providerCredits: "info.circle"
+#endif
         }
     }
 }
@@ -51,6 +60,9 @@ struct LibrarySettings: View {
                 case .storage: OfflineStorageSettings(library: library)
                 case .playback: playback
                 case .renderers: renderers
+#if COYOTL_MAC_APP_STORE
+                case .providerCredits: providerCredits
+#endif
                 }
             }
             .navigationTitle(section.title)
@@ -160,7 +172,14 @@ struct LibrarySettings: View {
                 } else if library.hasMetadataKey == true {
                     Label("TMDB connected", systemImage: "checkmark.circle")
                 }
+#if COYOTL_MAC_APP_STORE
+                if library.hasMetadataKey == false && !library.metadataNeedsKeychainAccess
+                    && !library.isSavingMetadataKey && library.metadataMessage == nil {
+                    LabeledContent("TMDB", value: String(localized: "No key configured"))
+                }
+#else
                 Link("Get a TMDB API key", destination: URL(string: "https://www.themoviedb.org/settings/api")!)
+#endif
             }
             Section("Music and Audiobook Metadata") {
                 Toggle("Look Up Metadata Online", isOn: Binding(
@@ -168,9 +187,22 @@ struct LibrarySettings: View {
                     set: { library.setAudioMetadataOnline($0) }
                 ))
                 .disabled(library.audioMetadataRequest != nil)
+#if COYOTL_MAC_APP_STORE
+                Text("Music matching uses MusicBrainz. Album covers come from Cover Art Archive. Matched artists can get biographies from Wikipedia and portraits from Wikimedia Commons. Open Library provides book details and covers.")
+                    .foregroundStyle(.secondary)
+                if library.audioMetadataOnline == false {
+                    Text("Online lookups are off. Saved artwork and details remain available.")
+                        .foregroundStyle(.secondary)
+                } else if library.audioMetadataOnline == true {
+                    Text("Lookups send titles, names or media IDs to the relevant provider.")
+                        .foregroundStyle(.secondary)
+                }
+#else
                 Text("Uses MusicBrainz for music and Open Library for audiobook titles, authors, descriptions, and covers.")
                     .foregroundStyle(.secondary)
+#endif
             }
+#if !COYOTL_MAC_APP_STORE
             Section("Artist Pictures and Biographies") {
                 Text("TheAudioDB supplies artist pictures and biographies. Fanart.tv supplies artist pictures, backgrounds, and logos. Each provider uses MusicBrainz IDs to find artists.")
                     .foregroundStyle(.secondary)
@@ -189,26 +221,51 @@ struct LibrarySettings: View {
                     ProgressView("Loading artist metadata settings…")
                 }
             }
+#endif
             MusicMatchingSettings(library: library)
-            Section("Credits") {
-                if let url = Bundle.main.url(forResource: "tmdb-blue-short", withExtension: "png"),
-                   let logo = NSImage(contentsOf: url) {
-                    Image(nsImage: logo)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 115)
-                        .accessibilityLabel("TMDB logo")
-                }
-                if let noticeURL = Bundle.main.url(forResource: "NOTICE", withExtension: nil),
-                   let notices = try? String(contentsOf: noticeURL, encoding: .utf8),
-                   let credit = notices.components(separatedBy: "\n\n")
-                    .first(where: { $0.hasPrefix("This product uses the TMDB API") }) {
-                    Text(credit.replacingOccurrences(of: "\n", with: " "))
-                        .foregroundStyle(.secondary)
-                }
-            }
+#if COYOTL_MAC_APP_STORE
+            Button("Provider Credits") { section = .providerCredits }
+#else
+            tmdbCredits
+#endif
         }
         .formStyle(.grouped)
+    }
+
+#if COYOTL_MAC_APP_STORE
+    private var providerCredits: some View {
+        Form {
+            Section("Metadata and artwork") {
+                LabeledContent("MusicBrainz and Wikidata", value: String(localized: "Artist and release identity"))
+                LabeledContent("Wikipedia", value: String(localized: "Artist biographies · CC BY-SA"))
+                LabeledContent("Wikimedia Commons", value: String(localized: "Artist portraits · file-specific licenses"))
+                LabeledContent("Cover Art Archive", value: String(localized: "Album covers · rights vary by image"))
+                LabeledContent("Open Library", value: String(localized: "Book details and covers"))
+            }
+            tmdbCredits
+        }
+        .formStyle(.grouped)
+    }
+#endif
+
+    private var tmdbCredits: some View {
+        Section("Credits") {
+            if let url = Bundle.main.url(forResource: "tmdb-blue-short", withExtension: "png"),
+               let logo = NSImage(contentsOf: url) {
+                Image(nsImage: logo)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 115)
+                    .accessibilityLabel("TMDB logo")
+            }
+            if let noticeURL = Bundle.main.url(forResource: "NOTICE", withExtension: nil),
+               let notices = try? String(contentsOf: noticeURL, encoding: .utf8),
+               let credit = notices.components(separatedBy: "\n\n")
+                .first(where: { $0.hasPrefix("This product uses the TMDB API") }) {
+                Text(credit.replacingOccurrences(of: "\n", with: " "))
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func save() {
@@ -218,6 +275,7 @@ struct LibrarySettings: View {
     }
 }
 
+#if !COYOTL_MAC_APP_STORE
 private struct ArtistMetadataProviderSettings: View {
     @ObservedObject var library: MediaLibrary
     let provider: ArtistMetadataProvider
@@ -275,6 +333,8 @@ private struct ArtistMetadataProviderSettings: View {
         key = ""
     }
 }
+
+#endif
 
 private struct OfflineStorageSettings: View {
     @ObservedObject var library: MediaLibrary

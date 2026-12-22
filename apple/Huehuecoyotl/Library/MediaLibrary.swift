@@ -435,6 +435,7 @@ final class MediaLibrary: ObservableObject {
 
     private var bridge: RustLibrary?
     @Published private(set) var artistArtwork: [Int64: ArtistArtworkCollection] = [:]
+    @Published private(set) var artistArtworkRevision: UInt64 = 0
     private var artworkRequests: [UInt64: CheckedContinuation<ArtistArtworkReply, Error>] = [:]
     private var artworkChanges: [Int64: UInt64] = [:]
     private var eventsTask: Task<Void, Never>?
@@ -607,7 +608,9 @@ final class MediaLibrary: ObservableObject {
         refreshRecent()
         refreshHome()
         bridge.submit(LibraryRequest(type: .keyStatus, id: nextID()))
+#if !COYOTL_MAC_APP_STORE
         refreshArtistMetadataKeys()
+#endif
         bridge.submit(LibraryRequest(type: .musicQueueState, id: nextID()))
 
         eventsTask = Task { [weak self, weak session] in
@@ -2279,6 +2282,9 @@ final class MediaLibrary: ObservableObject {
                 schedulePlaylistRefresh()
             }
         case .changed:
+#if COYOTL_MAC_APP_STORE
+            artistArtworkRevision &+= 1
+#endif
             refreshSources()
             refreshItems()
             refreshOfflineGroups()

@@ -68,3 +68,12 @@ python packaging/macos/package.py --app /path/to/Huehuecoyotl.app \
 ```
 
 The named Keychain profile is supplied locally. An accepted submission is stapled and verified before the public-named artifact is emitted. Before publication, validate the supported slices on the target hardware, test on a clean Mac, and include the corresponding libmpv source and licence material with the release. Publish only after maintainer approval. [Apple distribution and notarization guidance](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
+
+## Test the Mac App Store configuration
+
+Build an internal DMG from the key-free artist metadata configuration with
+`COYOTL_MAC_APP_STORE=YES`. Use a new versioned output directory. With this
+setting the Swift UI and Apple Rust bridge both select the Store provider
+policy. The default configuration remains the direct edition. This command
+produces a local ad hoc signed DMG for testing the Store feature configuration,
+with App Store signing and submission handled separately.

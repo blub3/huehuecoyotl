@@ -14,3 +14,7 @@ LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/../Frameworks
 OTHER_LDFLAGS = $(inherited) "$(DERIVED_FILE_DIR)/libhuehuecoyotl_apple_api.a" -L "$(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)" -lmpv -framework CoreAudio -framework OpenGL -framework Security -framework SystemConfiguration -lresolv
 SWIFT_OBJC_BRIDGING_HEADER = Huehuecoyotl/Library/AppleCore.h
 SWIFT_EMIT_LOC_STRINGS = YES
+
+COYOTL_MAC_APP_STORE = NO
+COYOTL_SWIFT_STORE_YES = COYOTL_MAC_APP_STORE
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) $(COYOTL_SWIFT_STORE_$(COYOTL_MAC_APP_STORE))

@@ -25,6 +25,7 @@ mod matching;
 mod music;
 mod music_matching;
 mod network;
+mod open_artist;
 mod playlists;
 mod playqueue;
 mod probe;
@@ -425,6 +426,8 @@ struct Inner {
     counted: Mutex<HashSet<u64>>,
     /// Issue #12: TheAudioDB and Fanart.tv, when the user entered keys.
     extras: RwLock<extras::Extras>,
+    wikimedia: Option<huehuecoyotl_metadata::wikimedia::Wikimedia>,
+    online_music_changed: tokio::sync::watch::Sender<()>,
     extras_loaded: tokio::sync::OnceCell<()>,
     artwork_download: tokio::sync::Mutex<()>,
 }
@@ -604,6 +607,21 @@ impl Core {
         sink: impl EventSink,
         music_preload: bool,
     ) -> CResult<Self> {
+        Self::open_with_artist_sources(data_dir, language, sink, music_preload, false)
+    }
+
+    /// The Store channel uses key-free artist providers and ignores legacy provider credentials.
+    pub fn open_app_store(data_dir: &Path, language: &str, sink: impl EventSink) -> CResult<Self> {
+        Self::open_with_artist_sources(data_dir, language, sink, true, true)
+    }
+
+    fn open_with_artist_sources(
+        data_dir: &Path,
+        language: &str,
+        sink: impl EventSink,
+        music_preload: bool,
+        store: bool,
+    ) -> CResult<Self> {
         init_logging(data_dir);
         let lib = Library::open(&data_dir.join("library.db"))?;
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -613,6 +631,15 @@ impl Core {
             .build()
             .map_err(|e| CoreError::new(ErrorKind::Internal, e.to_string()))?;
         tracing::info!(version = env!("CARGO_PKG_VERSION"), data_dir = %data_dir.display(), "core opened");
+        let wikimedia = if store {
+            rt.block_on(lib.write(open_artist::initialize))?;
+            Some(
+                huehuecoyotl_metadata::wikimedia::Wikimedia::new(env!("CARGO_PKG_VERSION"))
+                    .map_err(|error| CoreError::new(ErrorKind::Internal, error.to_string()))?,
+            )
+        } else {
+            None
+        };
         let inner = Arc::new(Inner {
             lib,
             local: LocalSource,
@@ -662,6 +689,8 @@ impl Core {
             music_preload,
             counted: Mutex::default(),
             extras: RwLock::default(),
+            wikimedia,
+            online_music_changed: tokio::sync::watch::channel(()).0,
             extras_loaded: tokio::sync::OnceCell::new(),
             artwork_download: tokio::sync::Mutex::new(()),
         });

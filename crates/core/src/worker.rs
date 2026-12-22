@@ -46,10 +46,14 @@ pub fn spawn_workers(inner: &Arc<Inner>) {
         (META_KINDS, true),
         (crate::probe::PROBE_KINDS, false),
         (MUSIC_KINDS, false),
+        (crate::open_artist::KINDS, false),
         (BOOK_KINDS, false),
         // Issue #150: moving the library, one file at a time, never holds up anything else.
         (crate::managed::LIBRARY_KINDS, false),
     ] {
+        if kinds == crate::open_artist::KINDS && inner.wikimedia.is_none() {
+            continue;
+        }
         let inner = inner.clone();
         tokio::spawn(async move {
             loop {
@@ -168,6 +172,16 @@ async fn run(inner: &Arc<Inner>, kind: &str, payload: &str) -> Outcome {
                 Err(e) => Err(e.to_string()),
             }
         }
+        crate::open_artist::JOB => match crate::open_artist::lookup(inner, &v).await {
+            Ok(()) => Ok(()),
+            Err(MetaError::RateLimited(seconds)) => {
+                return Outcome::Retry(
+                    "Artist metadata service is busy".into(),
+                    Some(seconds as i64),
+                );
+            }
+            Err(error) => Err(error.to_string()),
+        },
         // Issue #12: TheAudioDB and Fanart.tv.
         "music_artist" => match crate::extras::lookup_artist(inner, item_of(payload)).await {
             Ok(()) | Err(MetaError::NotFound) | Err(MetaError::Auth) => Ok(()),

@@ -43,7 +43,7 @@ fi
 
 xcodebuild -project "$root/apple/Huehuecoyotl.xcodeproj" -scheme Huehuecoyotl \
     -configuration Release -destination 'platform=macOS' -derivedDataPath "$derived" \
-    ARCHS="$arches" ONLY_ACTIVE_ARCH=NO \
+    ARCHS="$arches" ONLY_ACTIVE_ARCH=NO COYOTL_MAC_APP_STORE="${COYOTL_MAC_APP_STORE:-NO}" \
     CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM= \
     ${version:+MARKETING_VERSION="$version"} ${build_number:+CURRENT_PROJECT_VERSION="$build_number"}
 

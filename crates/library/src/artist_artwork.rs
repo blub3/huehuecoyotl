@@ -2,11 +2,11 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{DbError, Result};
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Picture {
     pub id: String,
@@ -22,6 +22,8 @@ pub struct Picture {
     pub byte_count: Option<i64>,
     pub original: bool,
     pub exportable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credit: Option<serde_json::Value>,
     #[serde(skip)]
     pub remote: Option<String>,
     #[serde(skip)]
@@ -56,6 +58,10 @@ pub struct Collection {
     pub name: String,
     pub biography: String,
     pub portrait: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub biography_credit: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub portrait_credit: Option<serde_json::Value>,
     pub release_count: u32,
     pub choice: BackgroundChoice,
     pub pictures: Vec<Picture>,
@@ -144,6 +150,7 @@ pub fn collection(c: &Connection, artist: i64) -> Result<Option<Collection>> {
                 digest: r.get(13)?,
                 cached_id: r.get(14)?,
                 thumbnail: None,
+                credit: None,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -235,6 +242,8 @@ pub fn collection(c: &Connection, artist: i64) -> Result<Option<Collection>> {
         name,
         biography,
         portrait,
+        biography_credit: None,
+        portrait_credit: None,
         release_count,
         choice,
         pictures,

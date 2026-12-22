@@ -170,6 +170,9 @@ struct MusicArtist: Decodable {
     let background: String?
     let image: String
     let biography: String
+    let biographyCredit: ArtistMetadataCredit?
+    let biographyArticle: URL?
+    let portraitCredit: ArtistMetadataCredit?
     let albums: [Release]
     let appearsOn: [Release]
     let names: ArtistNames

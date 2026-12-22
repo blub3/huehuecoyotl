@@ -517,17 +517,28 @@ impl Core {
     /// Issue #10: an artist's page: albums by release type and year, and "appears on".
     pub fn artist_detail(&self, request_id: u64, artist: i64) {
         self.spawn(request_id, move |inner| async move {
-            let d = inner
+            let locale = inner.wikimedia.as_ref().map(|_| inner.language.clone());
+            let json = inner
                 .lib
-                .read(move |c| music::artist_detail(c, artist))
+                .read(move |c| {
+                    music::artist_detail(c, artist)?
+                        .map(|detail| match locale.as_deref() {
+                            Some(locale) => crate::open_artist::apply_detail(c, detail, locale),
+                            None => Ok(serde_json::json!(detail)),
+                        })
+                        .transpose()
+                })
                 .await?
                 .ok_or_else(|| {
                     crate::CoreError::new(crate::ErrorKind::NotFound, format!("artist {artist}"))
                 })?;
+            if inner.wikimedia.is_some() {
+                crate::open_artist::enqueue(&inner, &[artist]).await;
+            }
             Ok(Event::MusicDetail {
                 request_id,
                 kind: "artist".into(),
-                json: serde_json::to_string(&d).unwrap_or_default(),
+                json: json.to_string(),
             })
         });
     }
@@ -581,6 +592,7 @@ impl Core {
                     Ok(())
                 })
                 .await?;
+            inner.online_music_changed.send_replace(());
             if on {
                 inner.wake.notify_waiters();
                 enqueue_lookups(&inner, &[]).await;

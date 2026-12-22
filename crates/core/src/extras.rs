@@ -106,6 +106,9 @@ impl Inner {
 
     /// At start-up: the stored keys (from the keystore; none with the keystore off).
     pub(crate) async fn load_music_keys(self: &Arc<Self>) {
+        if self.wikimedia.is_some() {
+            return;
+        }
         self.extras_loaded
             .get_or_init(|| async {
                 for &name in PROVIDERS {
@@ -156,6 +159,10 @@ fn keys_event(inner: &Inner, request_id: u64, message: &str) -> Event {
 /// Queue lookups of these artists (none: every artist not looked up yet), when an optional
 /// provider has a key and music information may go online.
 pub(crate) async fn enqueue_artists(inner: &Arc<Inner>, artists: &[i64]) {
+    if inner.wikimedia.is_some() {
+        crate::open_artist::enqueue(inner, artists).await;
+        return;
+    }
     if inner.extras().is_empty() {
         return;
     }
@@ -335,6 +342,9 @@ async fn mark_cover_origin(inner: &Inner, owner: i64, role: &'static str, origin
 /// Look an artist up at every provider with a key: image, background, logo and biography, and
 /// covers and disc art for the artist's albums.
 pub(crate) async fn lookup_artist(inner: &Arc<Inner>, artist: i64) -> Result<(), MetaError> {
+    if inner.wikimedia.is_some() {
+        return Ok(());
+    }
     let Some(t) = inner
         .lib
         .read(move |c| {
@@ -493,6 +503,12 @@ impl Core {
     pub fn authorize_music_key(&self, request_id: u64, provider: &str) {
         let provider = provider.to_string();
         self.spawn(request_id, move |inner| async move {
+            if inner.wikimedia.is_some() {
+                return Err(crate::CoreError::new(
+                    crate::ErrorKind::Unsupported,
+                    "This build uses key-free artist metadata.",
+                ));
+            }
             let name = requested_provider(&provider)?;
             inner.load_music_keys().await;
             let reference = credential(name);
@@ -531,6 +547,12 @@ impl Core {
     pub fn set_music_key(&self, request_id: u64, provider: &str, key: &str) {
         let (provider, key) = (provider.to_string(), key.trim().to_string());
         self.spawn(request_id, move |inner| async move {
+            if inner.wikimedia.is_some() {
+                return Err(crate::CoreError::new(
+                    crate::ErrorKind::Unsupported,
+                    "This build uses key-free artist metadata.",
+                ));
+            }
             let name = requested_provider(&provider)?;
             inner.load_music_keys().await;
             let shown = display_name(name);
