@@ -90,7 +90,7 @@ jobs:
           app="$RUNNER_TEMP/huehuecoyotl/Build/Products/Release/Huehuecoyotl.app"
           test -x "$app/Contents/MacOS/Huehuecoyotl"
           test -f "$app/Contents/Frameworks/libmpv.2.dylib"
-          xcrun lipo -verify_arch "$arch" "$app/Contents/MacOS/Huehuecoyotl"
+          xcrun lipo "$app/Contents/MacOS/Huehuecoyotl" -verify_arch "$arch"
 
   # SPEC 10 step 3: the protocol conformance suite against real servers in containers
   # (Samba, NFS-Ganesha, rclone for WebDAV and SFTP, vsftpd), plus the network library flow.
