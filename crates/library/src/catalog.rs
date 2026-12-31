@@ -597,7 +597,9 @@ const VISIBLE: &str = "(
     (i.kind IN ('movie','episode','track') AND EXISTS (SELECT 1 FROM file f WHERE f.item_id = i.id AND f.source_id != 1))
  OR (i.kind = 'album' AND EXISTS (SELECT 1 FROM item t JOIN file f ON f.item_id = t.id WHERE t.parent_id = i.id))
  OR (i.kind = 'artist' AND (EXISTS (SELECT 1 FROM item a JOIN item t ON t.parent_id = a.id JOIN file f ON f.item_id = t.id WHERE a.parent_id = i.id)
-                            OR EXISTS (SELECT 1 FROM credit c JOIN file f ON f.item_id = c.item_id WHERE c.artist_id = i.id)))
+                            OR EXISTS (SELECT 1 FROM credit c JOIN file f ON f.item_id = c.item_id WHERE c.artist_id = i.id)
+                            OR EXISTS (SELECT 1 FROM credit c JOIN item t ON t.parent_id = c.item_id
+                               JOIN file f ON f.item_id = t.id WHERE c.artist_id = i.id AND c.role = 'album_artist')))
  OR (i.kind = 'audiobook' AND EXISTS (SELECT 1 FROM book_file bf WHERE bf.book_id = i.id))
  OR (i.kind = 'person' AND EXISTS (SELECT 1 FROM book_credit bc WHERE bc.person_id = i.id))
  OR (i.kind = 'book_series' AND EXISTS (SELECT 1 FROM item b WHERE b.parent_id = i.id AND b.kind = 'audiobook'))

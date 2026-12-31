@@ -60,10 +60,10 @@ struct AlbumDetailView: View {
                 Text(album.title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                 if !album.artist.isEmpty {
                     if let openArtist, album.artistId > 0 {
-                        Button(album.artist) { openArtist(album.artistId) }.buttonStyle(.link)
-                            .accessibilityHint("Show artist")
+                        Button(album.artistCredit ?? album.artist) { openArtist(album.artistId) }.buttonStyle(.link)
+                            .accessibilityHint("Show primary artist")
                     } else {
-                        Text(album.artist).foregroundStyle(.secondary)
+                        Text(album.artistCredit ?? album.artist).foregroundStyle(.secondary)
                     }
                 }
                 let facts = [album.year.map(String.init) ?? "", album.releaseType.localizedCapitalized, album.genre,

@@ -125,6 +125,7 @@ struct MusicAlbum: Decodable {
     let id: Int64
     let title: String
     let artist: String
+    let artistCredit: String?
     let artistId: Int64
     let year: Int?
     let genre: String

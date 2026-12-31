@@ -65,6 +65,7 @@ pub(crate) fn facts(r: &Release) -> music::ReleaseFacts {
             .iter()
             .map(|a| (a.name.clone(), a.id.clone()))
             .collect(),
+        artist_joins: r.artists.iter().map(|artist| artist.join.clone()).collect(),
         tracks: r
             .media
             .iter()
@@ -174,8 +175,11 @@ pub(crate) async fn match_album(inner: &Arc<Inner>, mut album: i64) -> Result<()
                     if huehuecoyotl_library::matching::locked(c, album)? {
                         return Ok(None);
                     }
-                    let followed = music::apply_release(c, album, &f)?;
+                    let mut followed = music::apply_release(c, album, &f)?;
                     let kept = huehuecoyotl_library::versions::merge_same_release(c, album)?;
+                    if kept != album {
+                        followed.extend(music::apply_release(c, kept, &f)?);
+                    }
                     crate::music_matching::move_via(c, album, kept)?;
                     Ok(Some((kept, followed)))
                 })

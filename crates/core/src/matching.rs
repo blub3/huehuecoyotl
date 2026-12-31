@@ -365,10 +365,13 @@ async fn apply_release(
             if !allowed {
                 return Ok(None);
             }
-            let followed = music::replace_release(c, album, &f)?;
+            let mut followed = music::replace_release(c, album, &f)?;
             m::set_locked(c, album, matches!(choice, AlbumMatch::Manual { .. }))?;
             c.execute("DELETE FROM match_candidate WHERE item_id = ?1", [album])?;
             let new = versions::merge_same_release(c, album)?;
+            if new != album {
+                followed.extend(music::apply_release(c, new, &f)?);
+            }
             crate::music_matching::move_via(c, album, new)?;
             Ok(Some((new, followed)))
         })

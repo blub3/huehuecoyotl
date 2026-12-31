@@ -135,13 +135,23 @@ async fn apply_recording(
     lock: bool,
 ) -> Result<(), MetaError> {
     let (id, isrcs, credits) = (r.id.clone(), r.isrcs.clone(), credits(r));
+    let joins = r
+        .artists
+        .iter()
+        .map(|artist| artist.join.clone())
+        .collect::<Vec<_>>();
     let followed = inner
         .lib
         .write(move |c| {
             music::set_recording(c, track, &id, &isrcs, lock)?;
             // Only the song's own artists: the album artist is not changed by a song.
-            let followed =
-                music::follow_artists_of_track(c, track, &credits, &format!("track:{track}"))?;
+            let followed = music::follow_artists_of_track(
+                c,
+                track,
+                &credits,
+                &joins,
+                &format!("track:{track}"),
+            )?;
             Ok(followed)
         })
         .await

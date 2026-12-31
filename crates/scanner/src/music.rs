@@ -764,6 +764,61 @@ fn set_credits(
     Ok(ids)
 }
 
+/// A confirmed collaborative album can disambiguate a combined track artist tag.
+fn restore_combined_track_credit(
+    tx: &Transaction,
+    album: i64,
+    track: i64,
+    artists: &[Credit],
+) -> rusqlite::Result<bool> {
+    let [combined] = artists else {
+        return Ok(false);
+    };
+    let locked: bool = tx.query_row("SELECT locked FROM item WHERE id = ?1", [track], |r| {
+        r.get(0)
+    })?;
+    if locked {
+        return Ok(false);
+    }
+    let names: Vec<(String, String)> = {
+        let mut statement = tx.prepare(
+            "SELECT coalesce(a.files_title, a.title, ''), cr.join_phrase
+             FROM credit cr JOIN item a ON a.id = cr.artist_id
+             WHERE cr.item_id = ?1 AND cr.role = 'album_artist' ORDER BY cr.position",
+        )?;
+        statement
+            .query_map([album], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    if names.len() < 2 {
+        return Ok(false);
+    }
+    let combined_tag = normalize(&combined.name);
+    let joined = names
+        .iter()
+        .map(|(name, join)| format!("{name}{join}"))
+        .collect::<String>();
+    let plain = names
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if combined_tag != normalize(&joined) && combined_tag != normalize(&plain) {
+        return Ok(false);
+    }
+    tx.execute(
+        "DELETE FROM credit WHERE item_id = ?1 AND role = 'artist'",
+        [track],
+    )?;
+    tx.execute(
+        "INSERT INTO credit(item_id, artist_id, role, position, join_phrase)
+         SELECT ?2, artist_id, 'artist', position, join_phrase
+         FROM credit WHERE item_id = ?1 AND role = 'album_artist'",
+        params![album, track],
+    )?;
+    Ok(true)
+}
+
 /// Put one file's track into its album version and album (issue #63). Returns (album, whether
 /// the album is new).
 fn place(
@@ -852,7 +907,13 @@ fn place(
             (tx.last_insert_rowid(), album)
         }
     };
-    if !t.album_artists.is_empty() {
+    let matched_owner: bool = tx.query_row(
+        "SELECT i.match_state = 'matched' AND i.parent_id IS NOT NULL
+         FROM item i WHERE i.id = ?1",
+        [album],
+        |r| Ok(r.get::<_, Option<bool>>(0)?.unwrap_or(false)),
+    )?;
+    if !t.album_artists.is_empty() && !matched_owner {
         set_credits(
             tx,
             album,
@@ -952,7 +1013,16 @@ fn place(
     } else {
         &t.artists
     };
-    set_credits(tx, track, "artist", artists, &tg.mb_artists, now)?;
+    let matched_recording: bool = tx.query_row(
+        "SELECT coalesce(match_state, '') = 'matched' FROM item WHERE id = ?1",
+        [track],
+        |r| r.get(0),
+    )?;
+    if !matched_recording
+        && (!matched_owner || !restore_combined_track_credit(tx, album, track, artists)?)
+    {
+        set_credits(tx, track, "artist", artists, &tg.mb_artists, now)?;
+    }
     if let Some(mb) = &tg.mb_recording {
         tx.execute("DELETE FROM external_id WHERE item_id = ?1 AND provider = 'musicbrainz' AND kind = 'recording'", [track])?;
         tx.execute(
@@ -1003,6 +1073,15 @@ fn place(
 /// An album's artist (its `parent_id`): the first album artist; without one, the artist of all
 /// its tracks when they share one, else "Various Artists" (a compilation).
 fn settle_album(tx: &Transaction, album: i64) -> rusqlite::Result<()> {
+    // A matched release's ordered artists have already established its owner.
+    let matched_owner: bool = tx.query_row(
+        "SELECT match_state = 'matched' AND parent_id IS NOT NULL FROM item WHERE id = ?1",
+        [album],
+        |r| Ok(r.get::<_, Option<bool>>(0)?.unwrap_or(false)),
+    )?;
+    if matched_owner {
+        return Ok(());
+    }
     let tagged: Option<i64> = tx
         .query_row(
             "SELECT artist_id FROM credit WHERE item_id = ?1 AND role = 'album_artist' ORDER BY position LIMIT 1",

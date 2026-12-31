@@ -182,6 +182,7 @@ pub struct ReleaseFacts {
     pub date: Option<String>,
     /// (name, id) of the release's artists.
     pub artists: Vec<(String, String)>,
+    pub artist_joins: Vec<String>,
     /// (disc, position, title, recording id)
     pub tracks: Vec<(u32, u32, String, String)>,
     /// Issue #153: the release's barcode, and (disc, position, track id, ISRCs).
@@ -274,7 +275,8 @@ fn apply_release_facts(tx: &Connection, album: i64, r: &ReleaseFacts) -> Result<
         params![album, year],
     )?;
     // Issue #106: album artists without a match take the release's ids, by name.
-    let followed = follow_artists(tx, album, &r.artists, &format!("album:{album}"))?;
+    let mut followed = follow_artists(tx, album, &r.artists, &format!("album:{album}"))?;
+    reconcile_release_artists(tx, album, r, &mut followed)?;
     // Tracks.
     let local = {
         let mut st = tx.prepare(
@@ -332,6 +334,175 @@ fn apply_release_facts(tx: &Connection, album: i64, r: &ReleaseFacts) -> Result<
 /// release.
 const VARIOUS_MBID: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
 
+/// A confirmed release has one library owner and can credit several collaborators.
+/// Keep manual locks and compilations. Do not write tags back to media files.
+fn reconcile_release_artists(
+    c: &Connection,
+    album: i64,
+    release: &ReleaseFacts,
+    followed: &mut Vec<i64>,
+) -> Result<()> {
+    let (parent, locked, compilation): (Option<i64>, bool, bool) = c.query_row(
+        "SELECT a.parent_id, a.locked, coalesce(m.compilation, 0)
+         FROM item a LEFT JOIN music m ON m.item_id = a.id WHERE a.id = ?1",
+        [album],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    if locked || compilation || release.compilation || release.artists.is_empty() {
+        return Ok(());
+    }
+    let Some(resolved) = resolve_confirmed_credits(
+        c,
+        &release.artists,
+        &release.artist_joins,
+        &format!("album:{album}"),
+        followed,
+    )?
+    else {
+        return Ok(());
+    };
+    let primary = resolved[0].0;
+    if parent != Some(primary) {
+        c.execute(
+            "UPDATE item SET parent_id = ?2 WHERE id = ?1",
+            params![album, primary],
+        )?;
+    }
+    write_release_credits(c, album, "album_artist", &resolved)?;
+
+    // A verified joint release can also disambiguate a single combined track credit,
+    // but unrelated guest or manually matched tracks retain their own ordered credits.
+    if resolved.len() > 1 {
+        let names = release
+            .artists
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<String>();
+        let joined = release
+            .artists
+            .iter()
+            .zip(&resolved)
+            .map(|((name, _), (_, join))| format!("{name}{join}"))
+            .collect::<String>();
+        let tracks: Vec<i64> = {
+            let mut statement = c.prepare(
+                "SELECT t.id FROM item t WHERE t.parent_id = ?1 AND t.kind = 'track' AND t.locked = 0
+                 AND (SELECT count(*) FROM credit cr WHERE cr.item_id = t.id AND cr.role = 'artist') = 1",
+            )?;
+            statement
+                .query_map([album], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for track in tracks {
+            let tag = norm(&credit_line(c, track, "artist")?);
+            if tag == norm(&names) || tag == norm(&joined) {
+                write_release_credits(c, track, "artist", &resolved)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Resolve an authoritative ordered credit only when every artist identity is unambiguous.
+fn resolve_confirmed_credits(
+    c: &Connection,
+    artists: &[(String, String)],
+    joins: &[String],
+    via: &str,
+    followed: &mut Vec<i64>,
+) -> Result<Option<Vec<(i64, String)>>> {
+    if artists.is_empty() {
+        return Ok(None);
+    }
+    let mut candidates = Vec::new();
+    for (name, mbid) in artists {
+        if mbid.is_empty() || mbid.eq_ignore_ascii_case(VARIOUS_MBID) || name.trim().is_empty() {
+            return Ok(None);
+        }
+        let matching: Vec<i64> = {
+            let mut statement = c.prepare(
+                "SELECT DISTINCT a.id FROM item a JOIN external_id e ON e.item_id = a.id
+                 WHERE a.kind = 'artist' AND e.provider = 'musicbrainz' AND e.kind = 'artist'
+                  AND e.value = ?1 ORDER BY a.id",
+            )?;
+            statement
+                .query_map([mbid.to_lowercase()], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let key = crate::artists::key(name);
+        let id = match matching.as_slice() {
+            [id] => Some(*id),
+            [] => {
+                let existing: bool = c.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM item WHERE kind = 'artist' AND group_key = ?1)",
+                    [&key],
+                    |r| r.get(0),
+                )?;
+                // An existing unmatched or differently matched local artist needs review.
+                if existing {
+                    return Ok(None);
+                }
+                None
+            }
+            _ => return Ok(None),
+        };
+        candidates.push((name, mbid, key, id));
+    }
+    let mut resolved = Vec::new();
+    let mut created = std::collections::HashMap::new();
+    for (index, (name, mbid, key, existing)) in candidates.into_iter().enumerate() {
+        let id = if let Some(id) = existing {
+            id
+        } else {
+            // Avoid duplicate artists even when a release repeats a credit.
+            if let Some(id) = created.get(mbid) {
+                *id
+            } else {
+                c.execute(
+                    "INSERT INTO item(kind, title, sort_title, group_key, match_state, added_at, files_title, mb_title)
+                     VALUES ('artist', ?1, ?2, ?3, 'matched', ?4, ?1, ?1)",
+                    params![name, name.to_lowercase(), key, now_ms()],
+                )?;
+                let id = c.last_insert_rowid();
+                set_external(c, id, "artist", mbid)?;
+                crate::matching::set_matched_via(c, id, Some(via))?;
+                followed.push(id);
+                created.insert(mbid.clone(), id);
+                id
+            }
+        };
+        let join = joins.get(index).cloned().unwrap_or_else(|| {
+            if index + 1 == artists.len() {
+                String::new()
+            } else {
+                " & ".to_string()
+            }
+        });
+        resolved.push((id, join));
+    }
+    Ok(Some(resolved))
+}
+
+fn write_release_credits(
+    c: &Connection,
+    item: i64,
+    role: &str,
+    credits: &[(i64, String)],
+) -> Result<()> {
+    c.execute(
+        "DELETE FROM credit WHERE item_id = ?1 AND role = ?2",
+        params![item, role],
+    )?;
+    for (position, (artist, join)) in credits.iter().enumerate() {
+        c.execute(
+            "INSERT INTO credit(item_id, artist_id, role, position, join_phrase)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![item, artist, role, position as i64, join],
+        )?;
+    }
+    Ok(())
+}
+
 /// Issues #106 and #107: the artists credited on an album (its album artist and credits) or a
 /// song (its track artists) that have no match and are not locked take the id the release or
 /// recording gives the same name. `via` ("album:12", "track:40") is kept for the artist page.
@@ -381,9 +552,14 @@ pub fn follow_artists_of_track(
     c: &Connection,
     track: i64,
     credits: &[(String, String)],
+    joins: &[String],
     via: &str,
 ) -> Result<Vec<i64>> {
-    follow_artists(c, track, credits, via)
+    let mut followed = follow_artists(c, track, credits, via)?;
+    if let Some(resolved) = resolve_confirmed_credits(c, credits, joins, via, &mut followed)? {
+        write_release_credits(c, track, "artist", &resolved)?;
+    }
+    Ok(followed)
 }
 
 /// The albums of an artist that are not matched and not locked: looked up again once the artist
@@ -772,6 +948,7 @@ pub struct AlbumDetail {
     pub id: i64,
     pub title: String,
     pub artist: String,
+    pub artist_credit: String,
     pub artist_id: i64,
     pub year: Option<i64>,
     pub release_type: String,
@@ -860,6 +1037,10 @@ pub fn album_detail(
     let Some(mut d) = head else {
         return Ok(None);
     };
+    d.artist_credit = credit_line(c, album, "album_artist")?;
+    if d.artist_credit.is_empty() {
+        d.artist_credit = d.artist.clone();
+    }
     d.poster = art(c, album, "poster_grid")?;
     d.poster_full = art(c, album, "poster")?;
     d.disc = art(c, album, "disc")?;
@@ -1088,7 +1269,9 @@ pub fn artist_detail(c: &Connection, artist: i64) -> Result<Option<ArtistDetail>
         &format!(
             "SELECT DISTINCT {CARD_COLS} FROM item a LEFT JOIN music m ON m.item_id = a.id
              WHERE a.kind = 'album' AND coalesce(a.parent_id, 0) != ?1
-               AND EXISTS (SELECT 1 FROM item t JOIN credit cr ON cr.item_id = t.id WHERE t.parent_id = a.id AND cr.artist_id = ?1)
+               AND (EXISTS (SELECT 1 FROM credit cr WHERE cr.item_id = a.id AND cr.role = 'album_artist' AND cr.artist_id = ?1)
+                    OR EXISTS (SELECT 1 FROM item t JOIN credit cr ON cr.item_id = t.id
+                                WHERE t.parent_id = a.id AND t.kind = 'track' AND cr.role = 'artist' AND cr.artist_id = ?1))
              ORDER BY coalesce(a.year, 9999), a.sort_title"
         ),
         artist,
@@ -1219,6 +1402,109 @@ mod tests {
         );
         assert_eq!(group_of("", true), "compilation");
         assert_eq!(group_of("broadcast", false), "other");
+    }
+
+    #[test]
+    fn a_collaboration_has_one_owner_and_appears_for_the_other_artist() {
+        let mut c = db();
+        c.execute_batch(
+            "INSERT INTO credit(item_id, artist_id, role, position, join_phrase)
+             VALUES (11, 1, 'album_artist', 0, ' & '), (11, 2, 'album_artist', 1, '');
+             INSERT INTO external_id(item_id, provider, kind, value)
+             VALUES (1, 'musicbrainz', 'artist', 'artist-a'), (2, 'musicbrainz', 'artist', 'artist-b');",
+        ).unwrap();
+        let release = ReleaseFacts {
+            id: "shared-release".into(),
+            artists: vec![
+                ("Band B".into(), "artist-b".into()),
+                ("Aurora".into(), "artist-a".into()),
+            ],
+            artist_joins: vec![" & ".into(), "".into()],
+            ..Default::default()
+        };
+        apply_release(&mut c, 11, &release).unwrap();
+        let owner = artist_detail(&c, 2).unwrap().unwrap();
+        assert!(owner.albums.iter().any(|a| a.id == 11));
+        assert!(!owner.appears_on.iter().any(|a| a.id == 11));
+        let other = artist_detail(&c, 1).unwrap().unwrap();
+        assert!(!other.albums.iter().any(|a| a.id == 11));
+        assert_eq!(other.appears_on.iter().filter(|a| a.id == 11).count(), 1);
+        let album = album_detail(&c, 11, None, "quality", &Default::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(album.artist_id, 2);
+        assert_eq!(album.artist_credit, "Band B & Aurora");
+        assert_eq!(album.tracks[0].artists, "Aurora");
+        assert!(
+            artist_detail(&c, 3)
+                .unwrap()
+                .unwrap()
+                .albums
+                .iter()
+                .any(|a| a.id == 12)
+        );
+        c.execute("UPDATE item SET locked = 1 WHERE id = 11", [])
+            .unwrap();
+        let reverse = ReleaseFacts {
+            artists: release.artists.into_iter().rev().collect(),
+            ..release
+        };
+        apply_release(&mut c, 11, &reverse).unwrap();
+        assert_eq!(
+            album_detail(&c, 11, None, "quality", &Default::default())
+                .unwrap()
+                .unwrap()
+                .artist_id,
+            2
+        );
+    }
+
+    #[test]
+    fn a_confirmed_recording_resolves_a_combined_track_credit_without_reparenting_album() {
+        let c = db();
+        c.execute_batch(
+            "INSERT INTO item(id,kind,title,sort_title) VALUES (9,'artist','Aurora & Band B','aurora band b');
+             INSERT INTO external_id(item_id,provider,kind,value)
+             VALUES (1,'musicbrainz','artist','artist-a'), (2,'musicbrainz','artist','artist-b');
+             DELETE FROM credit WHERE item_id = 23;
+             INSERT INTO credit(item_id,artist_id,role,position) VALUES (23,9,'artist',0);",
+        ).unwrap();
+        follow_artists_of_track(
+            &c,
+            23,
+            &[
+                ("Aurora".into(), "artist-a".into()),
+                ("Band B".into(), "artist-b".into()),
+            ],
+            &[" & ".into(), "".into()],
+            "track:23",
+        )
+        .unwrap();
+        assert_eq!(credit_line(&c, 23, "artist").unwrap(), "Aurora & Band B");
+        let primary: i64 = c
+            .query_row(
+                "SELECT artist_id FROM credit WHERE item_id=23 AND role='artist' AND position=0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(primary, 1);
+        assert!(
+            artist_detail(&c, 3)
+                .unwrap()
+                .unwrap()
+                .albums
+                .iter()
+                .any(|a| a.id == 12)
+        );
+        assert!(
+            artist_detail(&c, 2)
+                .unwrap()
+                .unwrap()
+                .appears_on
+                .iter()
+                .any(|a| a.id == 12)
+        );
     }
 
     #[test]
