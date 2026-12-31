@@ -12,6 +12,9 @@ struct HuehuecoyotlApp: App {
     @State private var showsURLEntry = false
     @State private var fileError: String?
     @State private var settingsSection: LibrarySettingsSection = .sources
+    @AppStorage("setupReviewVersion") private var setupReviewVersion = ""
+    @State private var showsSetup = false
+    @State private var setupIsUpdate = false
 
     var body: some Scene {
         let session = appDelegate.session
@@ -53,7 +56,21 @@ struct HuehuecoyotlApp: App {
             } message: {
                 Text(fileError ?? "")
             }
-            .task { appDelegate.library.start(session: session) }
+            .sheet(isPresented: $showsSetup, onDismiss: {
+                setupReviewVersion = SetupReviewVersion.current
+            }) {
+                SetupWizard(library: appDelegate.library, session: session, isUpdate: setupIsUpdate) {
+                    showsSetup = false
+                }
+            }
+            .task {
+                let existingCatalog = appDelegate.library.hasExistingCatalog
+                appDelegate.library.start(session: session)
+                if setupReviewVersion != SetupReviewVersion.current {
+                    setupIsUpdate = !setupReviewVersion.isEmpty || existingCatalog
+                    showsSetup = true
+                }
+            }
             .onDisappear { appDelegate.library.stopPlayback(session: session) }
         }
         .defaultSize(width: 920, height: 600)
@@ -72,7 +89,12 @@ struct HuehuecoyotlApp: App {
         }
 
         Window("Settings", id: "settings") {
-            LibrarySettings(library: appDelegate.library, session: session, section: $settingsSection)
+            LibrarySettings(library: appDelegate.library, session: session, section: $settingsSection,
+                            reviewSetup: {
+                setupIsUpdate = true
+                openWindow(id: "player")
+                showsSetup = true
+            })
                 .task { appDelegate.library.start(session: session) }
         }
         .defaultSize(width: 780, height: 525)

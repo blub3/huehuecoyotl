@@ -578,6 +578,14 @@ final class MediaLibrary: ObservableObject {
         bookSleepTimer?.invalidate()
     }
 
+    var hasExistingCatalog: Bool {
+        let support = dataDirectory ?? (try? FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false
+        ))?.appendingPathComponent("Huehuecoyotl", isDirectory: true)
+        guard let support else { return false }
+        return FileManager.default.fileExists(atPath: support.appendingPathComponent("library.db").path)
+    }
+
     func start(session: MacPlaybackSession) {
         guard bridge == nil else { return }
         restoreBookmarks()

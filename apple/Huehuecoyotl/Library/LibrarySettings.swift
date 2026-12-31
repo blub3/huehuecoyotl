@@ -39,35 +39,52 @@ struct LibrarySettings: View {
     @ObservedObject var library: MediaLibrary
     @ObservedObject var session: MacPlaybackSession
     @Binding var section: LibrarySettingsSection
+    var showsNavigation = true
+    var reviewSetup: (() -> Void)? = nil
     @State private var key = ""
 
     var body: some View {
-        NavigationSplitView {
-            List(LibrarySettingsSection.allCases, id: \.self, selection: Binding<LibrarySettingsSection?>(
-                get: { section },
-                set: { if let selected = $0 { section = selected } }
-            )) { page in
-                Label(page.title, systemImage: page.icon).tag(page)
-            }
-            .listStyle(.sidebar)
-            .navigationTitle("Settings")
-            .navigationSplitViewColumnWidth(min: 140, ideal: 161, max: 190)
-        } detail: {
-            Group {
-                switch section {
-                case .sources: SourcesSettings(library: library, session: session)
-                case .metadata: metadata
-                case .storage: OfflineStorageSettings(library: library)
-                case .playback: playback
-                case .renderers: renderers
-#if COYOTL_MAC_APP_STORE
-                case .providerCredits: providerCredits
-#endif
+        if showsNavigation {
+            NavigationSplitView {
+                List(LibrarySettingsSection.allCases, id: \.self, selection: Binding<LibrarySettingsSection?>(
+                    get: { section },
+                    set: { if let selected = $0 { section = selected } }
+                )) { page in
+                    Label(page.title, systemImage: page.icon).tag(page)
                 }
+                .listStyle(.sidebar)
+                .navigationTitle("Settings")
+                .navigationSplitViewColumnWidth(min: 140, ideal: 161, max: 190)
+                .safeAreaInset(edge: .bottom) {
+                    if let reviewSetup {
+                        Button(action: reviewSetup) {
+                            Label("Review Setup…", systemImage: "checklist")
+                        }
+                        .buttonStyle(.borderless)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            } detail: {
+                settingsPage.navigationTitle(section.title)
             }
-            .navigationTitle(section.title)
+            .frame(minWidth: 700, minHeight: 450)
+        } else {
+            settingsPage
         }
-        .frame(minWidth: 700, minHeight: 450)
+    }
+
+    @ViewBuilder private var settingsPage: some View {
+        switch section {
+        case .sources: SourcesSettings(library: library, session: session)
+        case .metadata: metadata
+        case .storage: OfflineStorageSettings(library: library)
+        case .playback: playback
+        case .renderers: renderers
+#if COYOTL_MAC_APP_STORE
+        case .providerCredits: providerCredits
+#endif
+        }
     }
 
     private var renderers: some View {
@@ -406,5 +423,136 @@ private struct OfflineStorageSettings: View {
 
     private func size(_ bytes: UInt64) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+    }
+}
+
+
+struct SetupReviewVersion {
+    static func identity(version: String, build: String) -> String {
+        "\(version) (\(build))"
+    }
+
+    static var current: String {
+        let info = Bundle.main.infoDictionary
+        return identity(version: info?["CFBundleShortVersionString"] as? String ?? "",
+                        build: info?["CFBundleVersion"] as? String ?? "")
+    }
+}
+
+struct SetupWizard: View {
+    @ObservedObject var library: MediaLibrary
+    @ObservedObject var session: MacPlaybackSession
+    let isUpdate: Bool
+    let finish: () -> Void
+    @State private var step: Step = .sources
+
+    private enum Step: Int, CaseIterable {
+        case sources, metadata, storage, ready
+        var title: LocalizedStringKey {
+            switch self {
+            case .sources: "Sources"
+            case .metadata: "Metadata"
+            case .storage: "Storage"
+            case .ready: "Ready"
+            }
+        }
+        var section: LibrarySettingsSection? {
+            switch self {
+            case .sources: .sources
+            case .metadata: .metadata
+            case .storage: .storage
+            case .ready: nil
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .top, spacing: 0) {
+                VStack(alignment: .leading, spacing: 9) {
+                    Text(isUpdate ? "Review Setup" : "Get Started").font(.headline)
+                    ForEach(Step.allCases, id: \.self) { page in
+                        Button { step = page } label: {
+                            HStack {
+                                Image(systemName: page.rawValue < step.rawValue
+                                      ? "checkmark.circle.fill" : "\(page.rawValue + 1).circle")
+                                Text(page.title)
+                                Spacer()
+                            }
+                            .padding(8)
+                            .background(page == step ? Color.accentColor.opacity(0.18) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(page == step ? .isSelected : [])
+                    }
+                    Spacer()
+                }
+                .padding(16)
+                .frame(width: 162)
+                .frame(maxHeight: .infinity, alignment: .topLeading)
+                .background(.bar)
+                Divider()
+                VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(heading).font(.title2.bold())
+                        Text(explanation).foregroundStyle(.secondary)
+                    }
+                    .padding(20)
+                    if let section = step.section {
+                        LibrarySettings(library: library, session: session, section: .constant(section),
+                                        showsNavigation: false)
+                            .id(step)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        VStack(alignment: .leading, spacing: 12) {
+                            LabeledContent("Sources", value: String(localized: "\(library.sources.count) folders"))
+                            LabeledContent("Movie and Show Metadata",
+                                           value: library.hasMetadataKey == true ? String(localized: "Configured") : String(localized: "Optional"))
+                            LabeledContent("Storage", value: library.offlineStorageNeedsAccess
+                                           ? String(localized: "Needs attention") : String(localized: "Ready"))
+                            Text("You can change these choices later in Settings.").foregroundStyle(.secondary)
+                            Spacer()
+                        }
+                        .padding(20)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            Divider()
+            HStack {
+                Button("Later", action: finish).buttonStyle(.borderless)
+                Spacer()
+                Button("Back") {
+                    if let previous = Step(rawValue: step.rawValue - 1) { step = previous }
+                }
+                .disabled(step == .sources)
+                Button(step == .ready ? "Open Library" : "Continue") {
+                    if let next = Step(rawValue: step.rawValue + 1) { step = next }
+                    else { finish() }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding(16)
+        }
+        .frame(minWidth: 690, idealWidth: 770, minHeight: 470, idealHeight: 540)
+    }
+
+    private var heading: LocalizedStringKey {
+        switch step {
+        case .sources: isUpdate ? "Review your sources" : "Where is your media?"
+        case .metadata: "Make your library richer"
+        case .storage: "Choose offline storage"
+        case .ready: isUpdate ? "Your setup is reviewed" : "Your library is ready"
+        }
+    }
+
+    private var explanation: LocalizedStringKey {
+        switch step {
+        case .sources: isUpdate ? "Your saved sources are retained. Update sign-in only when needed." : "Choose folders on this Mac or connect to a network share."
+        case .metadata: "Choose online metadata and configure optional credentials for this edition."
+        case .storage: "Review where downloaded media is stored and how much space is available."
+        case .ready: "Your existing preferences are kept."
+        }
     }
 }
