@@ -75,6 +75,9 @@ struct HuehuecoyotlApp: App {
         }
         .defaultSize(width: 920, height: 600)
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("About Huehuecoyotl") { openWindow(id: "about") }
+            }
             CommandGroup(replacing: .newItem) {
                 Button("Open File…") { showsFilePicker = true }
                     .keyboardShortcut("o")
@@ -98,6 +101,19 @@ struct HuehuecoyotlApp: App {
                 .task { appDelegate.library.start(session: session) }
         }
         .defaultSize(width: 780, height: 525)
+
+        Window("About Huehuecoyotl", id: "about") {
+            HuehuecoyotlAbout {
+#if COYOTL_MAC_APP_STORE
+                settingsSection = .providerCredits
+#else
+                settingsSection = .metadata
+#endif
+                openWindow(id: "settings")
+            }
+        }
+        .defaultSize(width: 350, height: 330)
+        .windowResizability(.contentSize)
 
         WindowGroup("Artist Artwork", id: "artist-artwork", for: Int64.self) { $artist in
             if let artist {
@@ -134,5 +150,33 @@ private final class PlayerAppDelegate: NSObject, NSApplicationDelegate {
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
+    }
+}
+
+private struct HuehuecoyotlAbout: View {
+    let openCredits: () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(nsImage: NSApplication.shared.applicationIconImage)
+                .resizable()
+                .frame(width: 82, height: 82)
+                .accessibilityHidden(true)
+            Text("Huehuecoyotl").font(.title2.bold())
+            Text("Version \(SetupReviewVersion.current)")
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            Text("Developed by Björn Blankenhagen")
+            Link("blub3.com", destination: URL(string: "https://blub3.com")!)
+#if !COYOTL_MAC_APP_STORE
+            Link(destination: URL(string: "https://github.com/sponsors/blub3")!) {
+                Label("Sponsor development", systemImage: "heart")
+            }
+#endif
+            Divider().padding(.vertical, 4)
+            Button("Legal & Credits…", action: openCredits)
+        }
+        .padding(28)
+        .frame(minWidth: 350)
     }
 }
