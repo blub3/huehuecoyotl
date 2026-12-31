@@ -14,7 +14,7 @@ struct AlbumDetailView: View {
         Group {
             if let album = library.album, album.id == itemID {
                 ScrollViewReader { proxy in
-                    GalleryPage {
+                    GalleryPage(maxWidth: GalleryWidth.detail) {
                         albumHeader(album)
                         if let trackID, !album.tracks.contains(where: { $0.id == trackID }) {
                             Label("Choose a format that includes this track.", systemImage: "info.circle")

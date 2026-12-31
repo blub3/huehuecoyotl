@@ -52,12 +52,12 @@ struct ArtistDetailView: View {
                     GalleryHeading(title: "Discography")
                     ForEach(MusicArtist.Release.Kind.allCases, id: \.self) { kind in
                         if let albums = groups[kind] {
-                            releaseSection(kind.label, releases: albums)
+                            releaseSection(kind.label, releases: albums, section: kind.rawValue)
                         }
                     }
                 }
             }
-            if !artist.appearsOn.isEmpty { releaseSection("Appears On", releases: artist.appearsOn) }
+            if !artist.appearsOn.isEmpty { releaseSection("Appears On", releases: artist.appearsOn, section: "appearances") }
         }
     }
 
@@ -96,17 +96,18 @@ struct ArtistDetailView: View {
         }
     }
 
-    private func releaseSection(_ label: LocalizedStringKey, releases: [MusicArtist.Release]) -> some View {
+    private func releaseSection(_ label: LocalizedStringKey, releases: [MusicArtist.Release], section: String) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             Text(label).font(.headline).accessibilityAddTraits(.isHeader)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 125, maximum: 205), spacing: 14, alignment: .top)],
                       alignment: .leading, spacing: 16) {
-                ForEach(releases) { album in
+                ForEach(Array(releases.enumerated()), id: \.element.id) { index, album in
                     Button { showAlbum(album.id) } label: {
                         GalleryTile(title: album.title, subtitle: album.year.map(String.init) ?? "",
                                     artwork: album.poster, symbol: "music.note", shape: .square)
                     }
                     .buttonStyle(.plain)
+                    .galleryScrollItem(album.id, index: index, section: section)
                 }
             }
         }
@@ -131,7 +132,7 @@ struct ArtistBiographyView: View {
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 620, alignment: .leading)
+                    .frame(maxWidth: GalleryWidth.prose, alignment: .leading)
                 if preview != fullText {
                     Button(expanded ? "Show Less" : "Read More") {
                         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { expanded.toggle() }

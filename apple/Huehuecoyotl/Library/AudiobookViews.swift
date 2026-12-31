@@ -10,10 +10,12 @@ struct AudiobookDetailView: View {
     var body: some View {
         Group {
             if let book = library.book {
-                GalleryPage {
+                GalleryPage(maxWidth: GalleryWidth.detail) {
                     bookHeader(book)
                     if !book.description.isEmpty {
-                        Text(book.description).textSelection(.enabled)
+                        Text(book.description)
+                            .frame(maxWidth: GalleryWidth.prose, alignment: .leading)
+                            .textSelection(.enabled)
                     }
                     if !book.chapters.isEmpty {
                         let position = UInt64(max(0, book.positionMs))
@@ -116,19 +118,22 @@ struct AudiobookDetailView: View {
                 Text(group.title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
             }
             if let biography = group.biography, !biography.isEmpty {
-                Text(biography).textSelection(.enabled)
+                Text(biography)
+                    .frame(maxWidth: GalleryWidth.prose, alignment: .leading)
+                    .textSelection(.enabled)
             }
             VStack(alignment: .leading, spacing: 10) {
                 GalleryHeading(title: "Books")
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 140, maximum: 205), spacing: 14, alignment: .top)],
                           alignment: .leading, spacing: 16) {
-                    ForEach(group.books) { book in
+                    ForEach(Array(group.books.enumerated()), id: \.element.id) { index, book in
                         Button { showBook(book.id) } label: {
                             GalleryTile(title: book.title, subtitle: "", artwork: book.poster,
                                         symbol: "headphones", shape: .portrait,
                                         completed: book.finished ? "Finished" : nil)
                         }
                         .buttonStyle(.plain)
+                        .galleryScrollItem(book.id, index: index)
                     }
                 }
             }

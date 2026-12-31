@@ -2,7 +2,13 @@ import SwiftUI
 
 let galleryPageInset: CGFloat = 22
 
+enum GalleryWidth {
+    static let detail: CGFloat = 1050
+    static let prose: CGFloat = 620
+}
+
 struct GalleryPage<Content: View>: View {
+    var maxWidth: CGFloat = .infinity
     var loadNextBatch: (() -> Void)? = nil
     @ViewBuilder let content: () -> Content
     @Environment(\.libraryScrollPosition) private var scrollPosition
@@ -11,7 +17,7 @@ struct GalleryPage<Content: View>: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 24, content: content)
-                    .frame(maxWidth: 1050, alignment: .leading)
+                    .frame(maxWidth: maxWidth, alignment: .leading)
                     .padding(galleryPageInset)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                     .background {
@@ -103,6 +109,7 @@ struct GalleryHero<Content: View>: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 13))
+        .frame(maxWidth: GalleryWidth.detail, alignment: .leading)
     }
 }
 

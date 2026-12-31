@@ -58,11 +58,14 @@ struct LibraryCatalogView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         GalleryHeading(title: "\(group.kind.searchGroupTitle)")
                         if group.kind == .playlist {
-                            ForEach(group.hits) { hit in
-                                if case .playlist(let card) = hit {
-                                    LibrarySearchResultRow(hit: hit) { openPlaylist(card) }
+                            VStack(alignment: .leading, spacing: 10) {
+                                ForEach(group.hits) { hit in
+                                    if case .playlist(let card) = hit {
+                                        LibrarySearchResultRow(hit: hit) { openPlaylist(card) }
+                                    }
                                 }
                             }
+                            .frame(maxWidth: GalleryWidth.detail, alignment: .leading)
                         } else {
                             let items: [LibraryItem] = group.hits.compactMap { hit in
                                 if case .item(let item) = hit { item } else { nil }
@@ -107,7 +110,8 @@ struct LibraryCatalogView: View {
                 emptyCollection
             }
         } else {
-            GalleryPage(loadNextBatch: library.catalogPages.shouldPrefetch ? { library.loadCatalogPage() } : nil) {
+            GalleryPage(maxWidth: library.collection == .track ? GalleryWidth.detail : .infinity,
+                        loadNextBatch: library.catalogPages.shouldPrefetch ? { library.loadCatalogPage() } : nil) {
                 GalleryHeading(title: "\(library.collection.title)")
                 if library.collection == .track {
                     trackRows(library.items)
@@ -185,6 +189,7 @@ struct LibraryCatalogView: View {
                 .galleryScrollItem(item.id, index: index, section: item.kind.rawValue)
             }
         }
+        .frame(maxWidth: GalleryWidth.detail, alignment: .leading)
     }
 
     private func catalogTile(_ item: LibraryItem) -> some View {
@@ -195,6 +200,7 @@ struct LibraryCatalogView: View {
                         completed: item.isWatched ? (item.kind == .audiobook ? "Finished" : "Watched") : nil)
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("library-item-\(item.kind.rawValue)-\(item.id)")
         .contextMenu {
             if item.kind == .album {
                 Button("Play Album") { library.playMusic(itemID: item.id, session: session) }

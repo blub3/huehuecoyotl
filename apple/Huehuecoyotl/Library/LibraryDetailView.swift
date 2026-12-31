@@ -16,7 +16,8 @@ struct LibraryDetailView: View {
     var body: some View {
         Group {
             if let detail = library.detail, detail.item.id == itemID {
-                GalleryPage(loadNextBatch: detail.item.kind == .show && library.episodePages.shouldPrefetch
+                GalleryPage(maxWidth: GalleryWidth.detail,
+                            loadNextBatch: detail.item.kind == .show && library.episodePages.shouldPrefetch
                                 ? { library.loadEpisodePage() } : nil) {
                     header(detail)
                     if let file = selectedFile(in: detail) {
@@ -73,7 +74,9 @@ struct LibraryDetailView: View {
                 Text(detail.originalTitle).foregroundStyle(.white.opacity(0.86))
             }
             if !detail.item.overview.isEmpty {
-                Text(detail.item.overview).frame(maxWidth: 620, alignment: .leading).textSelection(.enabled)
+                Text(detail.item.overview)
+                    .frame(maxWidth: GalleryWidth.prose, alignment: .leading)
+                    .textSelection(.enabled)
             }
             if !detail.cast.isEmpty {
                 Text("Starring \(detail.cast.prefix(6).formatted(.list(type: .and)))")
@@ -198,7 +201,9 @@ struct LibraryDetailView: View {
                 }
             }
             if let season, !season.overview.isEmpty {
-                Text(season.overview).foregroundStyle(.secondary)
+                Text(season.overview)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: GalleryWidth.prose, alignment: .leading)
             }
             if let season, season.onDisk {
                 HStack {
@@ -270,6 +275,7 @@ struct LibraryDetailView: View {
                             Text(episode.overview)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
+                                .frame(maxWidth: GalleryWidth.prose, alignment: .leading)
                         }
                         if let minutes = episode.runtimeMin, minutes > 0 {
                             Text("\(minutes) min").foregroundStyle(.secondary)

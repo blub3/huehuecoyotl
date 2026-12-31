@@ -167,6 +167,12 @@ final class LibraryScrollPosition {
     weak var restoration: LibraryScrollRestoration.ScrollAnchor?
     let galleryItems = NSHashTable<GalleryScrollMarker.Marker>.weakObjects()
     private(set) var galleryAnchor: GalleryAnchor?
+    private var shouldRestore = false
+
+    func takeRestoration() -> Bool {
+        defer { shouldRestore = false }
+        return shouldRestore
+    }
 
     struct GalleryAnchor {
         let id: GalleryScrollItemID
@@ -185,6 +191,7 @@ final class LibraryScrollPosition {
 
     @MainActor
     func captureGalleryAnchor() {
+        shouldRestore = true
         galleryAnchor = nil
         guard let scroll = galleryScrollView, let document = scroll.documentView else { return }
         point = scroll.contentView.bounds.origin
@@ -299,6 +306,7 @@ struct LibraryScrollRestoration: NSViewRepresentable {
         private var requestedGalleryItem = false
         private var estimatedGalleryPosition = false
         private var galleryRestoreScheduled = false
+        private var scrollMonitor: Any?
         var revealGalleryItem: ((GalleryScrollItemID) -> Void)?
         var loadNextBatch: (() -> Void)?
         private var prefetchScheduled = false
@@ -310,8 +318,20 @@ struct LibraryScrollRestoration: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if window != nil { restore() }
+            if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor); self.scrollMonitor = nil }
+            if window != nil {
+                scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                    guard let self, self.pendingRestore != nil, let scroll = self.scroll,
+                          event.window === scroll.window,
+                          scroll.bounds.contains(scroll.convert(event.locationInWindow, from: nil)) else { return event }
+                    self.cancelRestoration()
+                    return event
+                }
+                restore()
+            }
         }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func layout() {
             super.layout()
@@ -323,8 +343,9 @@ struct LibraryScrollRestoration: NSViewRepresentable {
         func setPosition(_ position: LibraryScrollPosition?) {
             guard self.position !== position else { return }
             self.position = position
-            pendingRestore = position?.point
-            pendingGalleryAnchor = position?.galleryAnchor
+            let restoresPosition = position?.takeRestoration() == true
+            pendingRestore = restoresPosition ? position?.point : nil
+            pendingGalleryAnchor = restoresPosition ? position?.galleryAnchor : nil
             requestedGalleryItem = false
             estimatedGalleryPosition = false
             position?.restoration = self
@@ -354,7 +375,15 @@ struct LibraryScrollRestoration: NSViewRepresentable {
         }
 
         @objc private func liveScrollStarted(_ notification: Notification) {
+            cancelRestoration()
+        }
+
+        private func cancelRestoration() {
             pendingRestore = nil
+            pendingGalleryAnchor = nil
+            requestedGalleryItem = false
+            estimatedGalleryPosition = false
+            schedulePrefetch()
         }
 
         @objc private func clipBoundsChanged(_ notification: Notification) {
@@ -416,6 +445,7 @@ struct LibraryScrollRestoration: NSViewRepresentable {
             let constrained = clip.constrainBoundsRect(proposed)
             guard clamp || restoredGalleryItem || abs(constrained.origin.y - proposed.origin.y) <= 1 else { return }
             self.pendingRestore = nil
+            pendingGalleryAnchor = nil
             clip.scroll(to: constrained.origin)
             scroll.reflectScrolledClipView(clip)
         }
@@ -432,6 +462,7 @@ struct LibraryScrollRestoration: NSViewRepresentable {
         }
 
         deinit {
+            if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
             NotificationCenter.default.removeObserver(self)
         }
     }
