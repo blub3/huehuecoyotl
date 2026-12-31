@@ -4,13 +4,13 @@ struct LibraryDetailView: View {
     @ObservedObject var library: MediaLibrary
     let itemID: Int64
     @Binding var preferredSeason: Int64?
+    @Binding var selectedFileID: Int64?
     var restoredEpisodes: (season: Int64, contents: LibraryBatch<LibraryItem>.Contents)?
     let play: (Int64) -> Void
     let showEpisode: (LibraryItem) -> Void
     let fixMatch: (LibraryItem) -> Void
     var playFile: ((Int64, Int64) -> Void)? = nil
     var relatedEpisodes: [LibraryItem] = []
-    @State private var selectedFileID: Int64?
     @State private var showsFormats = false
 
     var body: some View {

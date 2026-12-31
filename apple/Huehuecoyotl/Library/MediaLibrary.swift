@@ -479,6 +479,7 @@ final class MediaLibrary: ObservableObject {
     private var detailID: Int64?
     private var detailKind: DetailKind = .video
     private var detailRequest: UInt64?
+    private var navigationDetailRequest: (id: UInt64, reply: (VideoDetail?) -> Void)?
     private var albumVersionID: Int64?
     private var needsDetailRefresh = false
     private var seasonID: Int64?
@@ -1011,6 +1012,14 @@ final class MediaLibrary: ObservableObject {
         } else {
             isSearching = false
         }
+    }
+
+    /// Look up a parent without replacing the visible detail or its playback state.
+    func resolveNavigationDetail(_ itemID: Int64, reply: @escaping (VideoDetail?) -> Void) {
+        guard let bridge else { reply(nil); return }
+        let id = nextID()
+        navigationDetailRequest = (id, reply)
+        bridge.submit(.init(type: .detail, id: id, itemId: itemID))
     }
 
     func showDetails(_ itemID: Int64?, kind: DetailKind = .video) {
@@ -2028,7 +2037,13 @@ final class MediaLibrary: ObservableObject {
                 loadCatalogPage()
             }
         case .detail:
-            guard let id = event.requestId, let detail = event.detail else { return }
+            guard let id = event.requestId else { return }
+            if let lookup = navigationDetailRequest, lookup.id == id {
+                navigationDetailRequest = nil
+                lookup.reply(event.detail)
+                return
+            }
+            guard let detail = event.detail else { return }
             if id == inspectedEpisodeRequest {
                 inspectedEpisodeRequest = nil
                 inspectedEpisode = detail
@@ -2444,6 +2459,10 @@ final class MediaLibrary: ObservableObject {
                 return
             } else if bookPlayRequest == id {
                 bookPlayRequest = nil
+            } else if let lookup = navigationDetailRequest, lookup.id == id {
+                navigationDetailRequest = nil
+                lookup.reply(nil)
+                return
             } else if inspectedEpisodeRequest == id {
                 inspectedEpisodeRequest = nil
                 if inspectedEpisode == nil {

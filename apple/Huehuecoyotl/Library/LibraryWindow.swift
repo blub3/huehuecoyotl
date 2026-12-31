@@ -32,7 +32,7 @@ struct LibraryWindow: View {
     @Namespace private var listeningArtwork
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private enum Destination: Hashable {
+    private enum Destination: String {
         case home, movies, shows, music, audiobooks, downloads
     }
 
@@ -41,6 +41,13 @@ struct LibraryWindow: View {
         case collection(MediaLibrary.Collection)
         case playlist(String)
         case details(Int64, MediaLibrary.DetailKind, track: Int64?)
+
+        var isRoot: Bool {
+            switch self {
+            case .home, .downloads, .collection: true
+            default: false
+            }
+        }
     }
 
     private struct Visit {
@@ -52,6 +59,7 @@ struct LibraryWindow: View {
         var episodePage: (season: Int64, contents: LibraryBatch<LibraryItem>.Contents)?
         var relatedEpisodes: [LibraryItem] = []
         var format: Int64?
+        var videoFile: Int64?
         var options: CatalogOptions?
         var catalogPage: LibraryBatch<LibraryItem>.Contents?
         var query = ""
@@ -73,10 +81,29 @@ struct LibraryWindow: View {
         return (track, playback)
     }
 
+    private var backOrigin: Visit? {
+        guard !showsPlayerFullscreen, !visit.surface.isRoot else { return nil }
+        return backward.last
+    }
+
+    private var canGoForward: Bool { !showsPlayerFullscreen && !forward.isEmpty }
+
     private var sidebarSelection: Binding<Destination?> {
         Binding(get: { visit.destination }, set: { destination in
             if let destination { openDestination(destination) }
         })
+    }
+
+    private func sidebarRow(_ title: LocalizedStringKey, icon: String, destination: Destination) -> some View {
+        // A button can activate the current section without changing the List selection.
+        Button { openDestination(destination) } label: {
+            Label(title, systemImage: icon)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("library-sidebar-\(destination.rawValue)")
+        .tag(destination)
     }
 
     private struct SidebarNavigationBounds: PreferenceKey {
@@ -117,12 +144,12 @@ struct LibraryWindow: View {
             set: { if !videoPresentation.isActive { columnVisibility = $0 } }
         )) {
             List(selection: sidebarSelection) {
-                Label("Home", systemImage: "house").tag(Destination.home)
-                Label("Movies", systemImage: "film").tag(Destination.movies)
-                Label("Shows", systemImage: "tv").tag(Destination.shows)
-                Label("Music", systemImage: "music.note").tag(Destination.music)
-                Label("Audiobooks", systemImage: "headphones").tag(Destination.audiobooks)
-                Label("Downloads", systemImage: "arrow.down.circle").tag(Destination.downloads)
+                sidebarRow("Home", icon: "house", destination: .home)
+                sidebarRow("Movies", icon: "film", destination: .movies)
+                sidebarRow("Shows", icon: "tv", destination: .shows)
+                sidebarRow("Music", icon: "music.note", destination: .music)
+                sidebarRow("Audiobooks", icon: "headphones", destination: .audiobooks)
+                sidebarRow("Downloads", icon: "arrow.down.circle", destination: .downloads)
                     .anchorPreference(key: SidebarNavigationBounds.self, value: .bounds) { $0 }
             }
             .listStyle(.sidebar)
@@ -217,13 +244,14 @@ struct LibraryWindow: View {
             guard let receipt else { return }
             backward.removeAll { $0.surface == .details(receipt.drop, .artist, track: nil) }
             forward.removeAll { $0.surface == .details(receipt.drop, .artist, track: nil) }
-            openDetail(receipt.keep, kind: .artist, title: receipt.keepName, replacing: true)
+            if visit.surface == .details(receipt.drop, .artist, track: nil) {
+                openDetail(receipt.keep, kind: .artist, title: receipt.keepName, replacing: true)
+            }
         }
         .onChange(of: library.playlistKey) { key in
             switch visit.surface {
             case .playlist where key == nil:
-                goBack()
-                _ = forward.popLast()
+                goBack(discardingCurrent: true)
             case .collection(.playlist), .playlist:
                 guard let key, visit.surface != .playlist(key) else { return }
                 if let card = library.musicPlaylist?.card, card.key == key {
@@ -359,6 +387,7 @@ struct LibraryWindow: View {
             catalogView(search: .init(query: visit.query, groups: searchGroups, loading: searchLoading))
         case .details(let id, .video, _):
             LibraryDetailView(library: library, itemID: id, preferredSeason: $visit.season,
+                              selectedFileID: $visit.videoFile,
                               restoredEpisodes: visit.episodePage,
                               play: { library.play(itemID: $0, session: session) },
                               showEpisode: showEpisode, fixMatch: { library.beginMatching($0) },
@@ -383,7 +412,7 @@ struct LibraryWindow: View {
 
     @ViewBuilder
     private var contextRow: some View {
-        if let origin = backward.last, !showsPlayerFullscreen {
+        if let origin = backOrigin {
             Button { goBack() } label: {
                 Label(origin.title, systemImage: "chevron.left")
                     .lineLimit(1)
@@ -615,7 +644,9 @@ struct LibraryWindow: View {
     private var visitTitle: String {
         switch visit.surface {
         case .details(_, .artist, _): return library.artist?.title ?? visit.title
-        case .details(_, .album, _): return library.album?.title ?? visit.title
+        case .details(_, .album, let track):
+            if let track { return library.album?.tracks.first(where: { $0.id == track })?.title ?? visit.title }
+            return library.album?.title ?? visit.title
         case .details(_, .book, _): return library.book?.title ?? visit.title
         case .details(_, .bookGroup, _), .details(_, .bookSeries, _): return library.bookGroup?.title ?? visit.title
         case .details(_, .video, _):
@@ -640,7 +671,7 @@ struct LibraryWindow: View {
             current.options = originalCollectionOptions ?? library.options
             if originalCollectionOptions == nil { current.catalogPage = library.catalogPages.contents }
         case .details(_, .album, _):
-            current.format = library.album?.versionId
+            current.format = library.album?.versionId ?? current.format
         case .details(_, .video, _):
             current.season = visit.season ?? library.selectedSeasonID
             current.episodePage = library.selectedSeasonID.map { ($0, library.episodePages.contents) }
@@ -649,8 +680,8 @@ struct LibraryWindow: View {
         return current
     }
 
-    private func navigate(_ next: Visit, replacing: Bool = false, force: Bool = false) {
-        guard force || visit.surface != next.surface || visit.destination != next.destination else { return }
+    private func navigate(_ next: Visit, replacing: Bool = false) {
+        guard visit.surface != next.surface || visit.destination != next.destination else { return }
         let origin = captureVisit()
         closeSearch(restoreCollection: true)
         if !replacing {
@@ -659,6 +690,22 @@ struct LibraryWindow: View {
         }
         forward.removeAll()
         activate(next)
+    }
+
+    private func openRoot(_ next: Visit) {
+        backward.removeAll()
+        forward.removeAll()
+        closeSearch(restoreCollection: true)
+        activate(next)
+        if case .collection = next.surface, !library.options.terms.isEmpty {
+            var options = library.options
+            options.text = ""
+            library.setOptions(options)
+            visit.query = ""
+            visit.scope = .library
+            searchText = ""
+            searchScope = .library
+        }
     }
 
     private func activate(_ next: Visit) {
@@ -693,30 +740,30 @@ struct LibraryWindow: View {
         }
     }
 
-    private func goBack() {
-        guard let next = backward.popLast() else { return }
-        forward.append(captureVisit())
+    @discardableResult
+    private func goBack(discardingCurrent: Bool = false) -> Bool {
+        guard let next = backOrigin else { return false }
+        backward.removeLast()
+        if discardingCurrent { forward.removeAll() }
+        else { forward.append(captureVisit()) }
         closeSearch(restoreCollection: true)
         activate(next)
+        return true
     }
 
-    private func goForward() {
-        guard let next = forward.popLast() else { return }
+    @discardableResult
+    private func goForward() -> Bool {
+        guard canGoForward, let next = forward.popLast() else { return false }
         backward.append(captureVisit())
         closeSearch(restoreCollection: true)
         activate(next)
+        return true
     }
 
     private func openDestination(_ destination: Destination) {
-        if destination == visit.destination, !showsPlayer, !showsSuggestions {
-            switch visit.surface {
-            case .home, .downloads, .collection: return
-            default: break
-            }
-        }
         switch destination {
-        case .home: navigate(Visit(.home, title: String(localized: "Home")))
-        case .downloads: navigate(Visit(.downloads, destination: .downloads, title: String(localized: "Downloads")))
+        case .home: openRoot(Visit(.home, title: String(localized: "Home")))
+        case .downloads: openRoot(Visit(.downloads, destination: .downloads, title: String(localized: "Downloads")))
         case .movies: openCollection(.movie)
         case .shows: openCollection(.show)
         case .music: openCollection(musicSection)
@@ -729,7 +776,7 @@ struct LibraryWindow: View {
         if kind.isAudiobook { bookSection = kind }
         let destination: Destination = kind.isMusic ? .music : kind.isAudiobook ? .audiobooks :
             kind == .movie ? .movies : .shows
-        navigate(Visit(.collection(kind), destination: destination, title: String(localized: kind.title)))
+        openRoot(Visit(.collection(kind), destination: destination, title: String(localized: kind.title)))
     }
 
     private func openPlayer() {
@@ -737,8 +784,7 @@ struct LibraryWindow: View {
     }
 
     private func returnFromPlayer() {
-        if !backward.isEmpty { goBack() }
-        else { activate(Visit(.home, title: String(localized: "Home"))) }
+        if !goBack() { openDestination(visit.destination) }
     }
 
     private func openQueue(music: Bool) {
@@ -1025,6 +1071,7 @@ private extension LibraryWindow {
     func runSearch() {
         if case .collection(let kind) = searchScope, visit.surface == .collection(kind) {
             if originalCollectionOptions == nil {
+                visit.scroll.captureGalleryAnchor()
                 originalCollectionOptions = library.options
                 originalCollectionScroll = visit.scroll
                 visit.catalogPage = library.catalogPages.contents
@@ -1072,12 +1119,14 @@ private extension LibraryWindow {
     func submitSearch() {
         guard !searchTerms.isEmpty else { return }
         rememberSearch()
-        if case .collection(let kind) = searchScope {
-            var next = Visit(.collection(kind), destination: visit.destination, title: String(localized: kind.title))
-            next.options = library.options
-            next.query = searchTerms
-            next.scope = searchScope
-            navigate(next, force: true)
+        if case .collection(let kind) = searchScope, visit.surface == .collection(kind) {
+            visit.query = searchTerms
+            visit.scope = searchScope
+            visit.catalogPage = nil
+            originalCollectionOptions = nil
+            originalCollectionScroll = nil
+            forward.removeAll()
+            closeSearch(restoreCollection: false)
         } else if visit.surface == .search {
             visit.query = searchTerms
             visit.scope = searchScope
@@ -1091,12 +1140,68 @@ private extension LibraryWindow {
     }
 
     func openSearchHit(_ hit: LibrarySearchHit) {
-        if showsSuggestions {
-            submitSearch()
-        }
+        if !searchTerms.isEmpty { rememberSearch() }
         switch hit {
-        case .item(let item): showCatalogItem(item)
-        case .playlist(let card): openPlaylist(card)
+        case .playlist(let card):
+            openCollection(.playlist)
+            openPlaylist(card)
+        case .item(let item):
+            switch item.kind {
+            case .track:
+                openCollection(.album)
+                guard let album = item.parentId else { showCatalogItem(item); return }
+                openDetail(album, kind: .album, title: item.subtitle.isEmpty ? nil : item.subtitle)
+                openDetail(album, kind: .album, title: item.title, track: item.id)
+            case .album:
+                openCollection(.album)
+                showCatalogItem(item)
+            case .artist:
+                openCollection(.artist)
+                showCatalogItem(item)
+            case .show:
+                openCollection(.show)
+                showCatalogItem(item)
+            case .episode:
+                openCollection(.show)
+                let target = visit.id
+                if let season = item.parentId {
+                    library.resolveNavigationDetail(season) { detail in
+                        guard visit.id == target else { return }
+                        if let detail, let show = detail.item.parentId {
+                            var parent = Visit(.details(show, .video, track: nil), destination: .shows,
+                                               title: detail.parentTitle.isEmpty ? String(localized: "Show") : detail.parentTitle)
+                            parent.season = season
+                            navigate(parent)
+                        }
+                        showCatalogItem(item)
+                    }
+                } else {
+                    showCatalogItem(item)
+                }
+            case .season:
+                openCollection(.show)
+                if let show = item.parentId {
+                    var parent = Visit(.details(show, .video, track: nil), destination: .shows,
+                                       title: String(localized: "Show"))
+                    parent.season = item.id
+                    navigate(parent)
+                }
+            case .movie, .video:
+                openCollection(.movie)
+                showCatalogItem(item)
+            case .audiobook:
+                openCollection(.audiobook)
+                if let series = item.parentId {
+                    openDetail(series, kind: .bookSeries, title: nil)
+                }
+                showCatalogItem(item)
+            case .person:
+                openCollection(.author)
+                showCatalogItem(item)
+            case .bookSeries:
+                openCollection(.bookSeries)
+                showCatalogItem(item)
+            }
         }
     }
 
@@ -1105,14 +1210,14 @@ private extension LibraryWindow {
         let editingText = window.firstResponder is NSTextView || window.firstResponder is NSTextField
         if event.type == .swipe {
             guard !editingText, !showsSuggestions, abs(event.deltaX) > abs(event.deltaY) else { return false }
-            if event.deltaX > 0, !backward.isEmpty { goBack(); return true }
-            if event.deltaX < 0, !forward.isEmpty { goForward(); return true }
+            if event.deltaX > 0 { return goBack() }
+            if event.deltaX < 0 { return goForward() }
             return false
         }
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if modifiers == .command && !editingText && !searchFocused {
-            if event.keyCode == 123, !backward.isEmpty { goBack(); return true }
-            if event.keyCode == 124, !forward.isEmpty { goForward(); return true }
+            if event.keyCode == 123 { return goBack() }
+            if event.keyCode == 124 { return goForward() }
         }
         guard modifiers.isEmpty, showsSuggestions else { return false }
         if event.keyCode == 53 { cancelSearch(); return true }
@@ -1141,8 +1246,8 @@ private extension LibraryWindow {
             if case .playlist = visit.surface { return true }
             return kind == .playlist
         }()
-        let backAction: (() -> Void)? = backward.isEmpty ? nil : { goBack() }
-        let forwardAction: (() -> Void)? = forward.isEmpty ? nil : { goForward() }
+        let backAction: (() -> Void)? = backOrigin == nil ? nil : { _ = goBack() }
+        let forwardAction: (() -> Void)? = canGoForward ? { _ = goForward() } : nil
         let sources = LibraryMenuAction(id: "sources", title: "Sources Settings…",
                                         enabled: !library.isChangingSource) { openSettings() }
         let playlist: LibraryMenuAction? = inPlaylists
