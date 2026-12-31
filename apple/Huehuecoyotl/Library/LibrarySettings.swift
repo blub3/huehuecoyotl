@@ -156,7 +156,7 @@ struct LibrarySettings: View {
                         Button("Use Saved Key…") { library.authorizeMetadataKey() }
                             .disabled(library.isSavingMetadataKey)
                     }
-                    SecureField(library.hasMetadataKey == true ? "Replace TMDB API key" : "TMDB API key", text: $key)
+                    CredentialField(String(localized: "TMDB API key"), prompt: library.hasMetadataKey == true ? String(localized: "Enter replacement key") : String(localized: "Enter API key"), text: $key, secure: true)
                         .onSubmit { save() }
                     Button("Save Key") { save() }
                         .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || library.isSavingMetadataKey)
@@ -286,7 +286,7 @@ private struct ArtistMetadataProviderSettings: View {
         VStack(alignment: .leading, spacing: 7) {
             LabeledContent(provider.name) { Text(statusLabel) }
             HStack {
-                SecureField("API key", text: $key)
+                CredentialField(String(localized: "API key"), prompt: String(localized: "Enter API key"), text: $key, secure: true)
                     .accessibilityLabel("\(provider.name) API key")
                     .onSubmit { save() }
                 Button("Save Key") { save() }

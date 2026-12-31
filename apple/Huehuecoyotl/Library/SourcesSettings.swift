@@ -175,7 +175,7 @@ struct SourcesSettings: View {
         .sheet(item: $signInShare, onDismiss: { password = "" }) { share in
             VStack(alignment: .leading, spacing: 14) {
                 Text("Update Sign-In for \(share.name)").font(.title2.bold())
-                SecureField("Password", text: $password)
+                CredentialField(String(localized: "Password"), prompt: String(localized: "Enter password"), text: $password, secure: true)
                 HStack {
                     Spacer()
                     Button("Cancel") { signInShare = nil }.keyboardShortcut(.cancelAction)

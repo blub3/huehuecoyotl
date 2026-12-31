@@ -119,21 +119,24 @@ struct NetworkBrowser: View {
                         Text(transport.title).tag(transport)
                     }
                 }
-                TextField("Server", text: $spec.host, prompt: Text("nas.local"))
-                TextField("Port", text: $port, prompt: Text("Default"))
-                TextField(spec.protocol.location, text: $spec.share)
+                CredentialField(String(localized: "Server"), prompt: "nas.local", text: $spec.host)
+                CredentialField(String(localized: "Port"), prompt: String(localized: "Default"), text: $port)
+                CredentialField(spec.protocol.location, prompt: String(localized: "Enter location"), text: $spec.share)
                 if spec.protocol != .nfs {
-                    TextField(spec.protocol == .s3 ? "Access Key ID" : "User Name", text: $spec.user)
-                    SecureField(spec.protocol == .s3 ? "Secret Access Key" : "Password", text: $password)
+                    Text("Authentication").font(.headline)
+                    CredentialField(spec.protocol == .s3 ? String(localized: "Access Key ID") : String(localized: "User Name"),
+                                    prompt: String(localized: "Enter user name or key ID"), text: $spec.user)
+                    CredentialField(spec.protocol == .s3 ? String(localized: "Secret Access Key") : String(localized: "Password"),
+                                    prompt: String(localized: "Enter password or secret key"), text: $password, secure: true)
                 }
                 if spec.protocol == .smb {
                     smbSharePicker
                 }
                 if spec.protocol == .sftp {
-                    TextField("Server Fingerprint", text: Binding(
+                    CredentialField(String(localized: "Server Fingerprint"), prompt: "SHA256:…", text: Binding(
                         get: { spec.hostKey ?? "" },
                         set: { spec.hostKey = $0 }
-                    ), prompt: Text("SHA256:…"))
+                    ))
                 }
                 if spec.protocol.supportsTLS {
                     Toggle("Use TLS", isOn: $spec.tls)
@@ -142,7 +145,7 @@ struct NetworkBrowser: View {
                     Toggle("Implicit TLS", isOn: $spec.implicitTLS)
                 }
                 if spec.protocol == .s3 {
-                    TextField("Region", text: Binding(
+                    CredentialField(String(localized: "Region"), prompt: String(localized: "Enter region"), text: Binding(
                         get: { spec.region ?? "" },
                         set: { spec.region = $0 }
                     ))
@@ -332,5 +335,49 @@ struct NetworkBrowser: View {
             : nil
         library.connectNetwork(connection, password: connection.protocol == .nfs ? "" : password)
         password = ""
+    }
+}
+
+/// Explicit field boundaries remain visible inside grouped settings forms.
+struct CredentialField: View {
+    let title: String
+    let prompt: String
+    @Binding var text: String
+    var secure = false
+    @FocusState private var focused: Bool
+
+    init(_ title: String, prompt: String, text: Binding<String>, secure: Bool = false) {
+        self.title = title
+        self.prompt = prompt
+        _text = text
+        self.secure = secure
+    }
+
+    var body: some View {
+        LabeledContent {
+            Group {
+                if secure {
+                    SecureField(title, text: $text, prompt: Text(prompt))
+                } else {
+                    TextField(title, text: $text, prompt: Text(prompt))
+                }
+            }
+            .labelsHidden()
+            .textFieldStyle(.plain)
+            .focused($focused)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .frame(minWidth: 140, maxWidth: .infinity, alignment: .leading)
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+            .overlay {
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(focused ? Color.accentColor : Color(nsColor: .separatorColor),
+                                  lineWidth: focused ? 2 : 1)
+                    .allowsHitTesting(false)
+            }
+            .accessibilityLabel(title)
+        } label: {
+            Text(title)
+        }
     }
 }
