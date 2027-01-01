@@ -6,7 +6,7 @@ permissions: {}
 jobs:
   install-and-launch:
     runs-on: macos-15
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Verify and install the published disk image
         shell: bash
@@ -67,5 +67,136 @@ jobs:
           exit(1)
           SWIFT
           swiftc verify-launch.swift -o verify-launch
-          open -n -a /Applications/Huehuecoyotl.app
+          # Use a completed setup review for the playback smoke test on this disposable runner.
+          open -n -a /Applications/Huehuecoyotl.app --args -setupReviewVersion "3.2.0 (22)"
           ./verify-launch
+      - name: Generate generic playback samples and compile the probes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          command -v ffmpeg || brew install ffmpeg
+          ffmpeg -hide_banner -loglevel error -f lavfi -i sine=frequency=440:sample_rate=48000:duration=12 -c:a pcm_s16le sample-audio.wav
+          ffmpeg -hide_banner -loglevel error -f lavfi -i color=red:s=640x360:r=24:d=4 \
+            -f lavfi -i color=lime:s=640x360:r=24:d=6 \
+            -filter_complex '[0:v][1:v]concat=n=2:v=1:a=0' -c:v libx264 -pix_fmt yuv420p -an sample-video.mkv
+          say -r 125 -o narration.aiff 'Chapter one. This is a fictional audiobook playback sample. A visitor walks through a quiet garden, notices a small bird, and watches the morning clouds. Chapter two. The visitor returns home, opens a notebook, and records the events of the day. This test narration contains only generic original text.'
+          cat > chapters.ffmeta <<'METADATA'
+          ;FFMETADATA1
+          title=Book A
+          artist=Author A
+          [CHAPTER]
+          TIMEBASE=1/1000
+          START=0
+          END=10000
+          title=Chapter 1
+          [CHAPTER]
+          TIMEBASE=1/1000
+          START=10000
+          END=20000
+          title=Chapter 2
+          METADATA
+          ffmpeg -hide_banner -loglevel error -i narration.aiff -i chapters.ffmeta \
+            -map 0:a -map_metadata 1 -map_chapters 1 -c:a aac -b:a 96k -f mp4 sample-audiobook.m4b
+          test "$(ffprobe -v error -show_entries chapter=id -of csv=p=0 sample-audiobook.m4b | wc -l | tr -d ' ')" = 2
+          cat > playback-probe.swift <<'SWIFT'
+          import AppKit
+          import CoreAudio
+
+          func audioOutputIsRunning(_ pid: pid_t) -> Bool {
+              var pid = pid
+              var process = AudioObjectID(kAudioObjectUnknown)
+              var size = UInt32(MemoryLayout.size(ofValue: process))
+              var address = AudioObjectPropertyAddress(
+                  mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
+                  mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+              guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
+                  UInt32(MemoryLayout.size(ofValue: pid)), &pid, &size, &process) == 0,
+                  process != kAudioObjectUnknown else { return false }
+              address.mSelector = kAudioProcessPropertyIsRunningOutput
+              var running: UInt32 = 0
+              size = UInt32(MemoryLayout.size(ofValue: running))
+              return AudioObjectGetPropertyData(process, &address, 0, nil, &size, &running) == 0 && running != 0
+          }
+
+          if ["audio", "audiobook", "idle"].contains(CommandLine.arguments[1]) {
+              let mode = CommandLine.arguments[1]
+              let deadline = Date().addingTimeInterval(20)
+              var consecutive = 0
+              while Date() < deadline {
+                  let app = NSRunningApplication.runningApplications(withBundleIdentifier: "io.github.blub3.Huehuecoyotl")
+                      .first { !$0.isTerminated && $0.executableArchitecture == NSBundleExecutableArchitectureARM64 }
+                  let outputActive = app.map { audioOutputIsRunning($0.processIdentifier) }
+                  let expected = mode != "idle"
+                  consecutive = outputActive == expected ? consecutive + 1 : 0
+                  if consecutive >= 5 {
+                      print(mode == "idle" ? "Native arm64 app audio output is idle." : "Generic \(mode) sample activated sustained Core Audio output on the native arm64 app.")
+                      exit(0)
+                  }
+                  Thread.sleep(forTimeInterval: 0.25)
+              }
+              print("Expected Core Audio output state was not observed for \(mode).")
+              exit(1)
+          }
+
+          guard let data = try? Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])),
+                let bitmap = NSBitmapImageRep(data: data) else { exit(2) }
+          var red = 0
+          var green = 0
+          var total = 0
+          for y in stride(from: 0, to: bitmap.pixelsHigh, by: 12) {
+              for x in stride(from: 0, to: bitmap.pixelsWide, by: 12) {
+                  guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(NSColorSpace.deviceRGB) else { continue }
+                  total += 1
+                  if c.redComponent > 0.75 && c.greenComponent < 0.20 && c.blueComponent < 0.20 { red += 1 }
+                  if c.greenComponent > 0.75 && c.redComponent < 0.20 && c.blueComponent < 0.20 { green += 1 }
+              }
+          }
+          guard total > 0 else { exit(2) }
+          if red * 20 > total { print("red") }
+          else if green * 20 > total { print("green") }
+          else { print("neither") }
+          SWIFT
+          swiftc playback-probe.swift -o playback-probe
+      - name: Play a generic WAV sample
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          ./playback-probe idle
+          open -a /Applications/Huehuecoyotl.app sample-audio.wav
+          ./playback-probe audio
+      - name: Play a generic MKV sample and verify the frame transition
+        if: success() || failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          test -x playback-probe
+          seen_red=false
+          screencapture -x baseline.png
+          test "$(./playback-probe video baseline.png)" = neither
+          open -a /Applications/Huehuecoyotl.app sample-video.mkv
+          for attempt in {1..15}; do
+            screencapture -x frame.png
+            color=$(./playback-probe video frame.png)
+            echo "Frame check $attempt: $color"
+            if [[ "$color" == red ]]; then seen_red=true; fi
+            if [[ "$color" == green && "$seen_red" == true ]]; then
+              echo "Generic H.264 MKV playback rendered the expected red-to-green frame transition."
+              exit 0
+            fi
+            sleep 0.5
+          done
+          exit 1
+      - name: Play a generic chaptered M4B audiobook sample
+        if: success() || failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          test -x playback-probe
+          test -s sample-audiobook.m4b
+          ./playback-probe idle
+          open -a /Applications/Huehuecoyotl.app sample-audiobook.m4b
+          ./playback-probe audiobook
