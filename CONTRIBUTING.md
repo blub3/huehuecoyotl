@@ -26,6 +26,12 @@ CI rejects pull requests with unsigned commits. There is no CLA.
   logic and I/O (SPEC section 2, principle 3).
 - No GPL dependencies, and only the Qt modules listed in `cmake/QtModuleAllowlist.cmake`.
 
+## Public developer identity
+
+Use the public handle **blub3** for all app-facing developer credits and About
+panels. Keep personal names out of the application UI in every distribution
+configuration.
+
 ## Test result privacy
 
 Use generic labels such as **Movie A**, **Show B**, and **Season 1, Episode 3** in

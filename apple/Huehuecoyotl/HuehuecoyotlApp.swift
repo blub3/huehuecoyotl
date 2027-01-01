@@ -166,7 +166,7 @@ private struct HuehuecoyotlAbout: View {
             Text("Version \(SetupReviewVersion.current)")
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
-            Text("Developed by Björn Blankenhagen")
+            Text("Developed by blub3")
             Link("blub3.com", destination: URL(string: "https://blub3.com")!)
 #if !COYOTL_MAC_APP_STORE
             Link(destination: URL(string: "https://github.com/sponsors/blub3")!) {
