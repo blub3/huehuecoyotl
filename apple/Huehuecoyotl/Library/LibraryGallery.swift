@@ -132,7 +132,7 @@ struct GalleryShelf<Content: View>: View {
                 HStack(alignment: .top, spacing: 14, content: content)
                     .padding(3)
             }
-            .scrollIndicators(.automatic)
+            .scrollIndicators(.never)
         }
     }
 }
