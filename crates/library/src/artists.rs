@@ -554,8 +554,10 @@ pub fn merge_by_hand(c: &Connection, keep: i64, drop: i64) -> Result<Undo> {
 /// Undo a merge by hand: the artist comes back with its albums, credits, IDs, artwork and keys,
 /// and the kept artist is as it was.
 pub fn undo(c: &Connection, u: &Undo) -> Result<()> {
-    if exists(c, u.drop)? {
-        return Ok(());
+    if exists(c, u.drop)? || !exists(c, u.keep)? {
+        return Err(crate::DbError::Other(
+            "The artist entries changed after the merge.".into(),
+        ));
     }
     let cols: Vec<&str> = u.drop_row.iter().map(|(n, _)| n.as_str()).collect();
     let marks: Vec<String> = (1..=cols.len()).map(|i| format!("?{i}")).collect();
@@ -583,14 +585,14 @@ pub fn undo(c: &Connection, u: &Undo) -> Result<()> {
     )?;
     for a in &u.albums {
         c.execute(
-            "UPDATE item SET parent_id = ?1 WHERE id = ?2",
-            params![u.drop, a],
+            "UPDATE item SET parent_id = ?1 WHERE id = ?2 AND parent_id = ?3",
+            params![u.drop, a, u.keep],
         )?;
     }
     for (item, role, pos) in &u.credits {
         c.execute(
-            "UPDATE credit SET artist_id = ?1 WHERE item_id = ?2 AND role = ?3 AND position = ?4",
-            params![u.drop, item, role, pos],
+            "UPDATE credit SET artist_id = ?1 WHERE item_id = ?2 AND role = ?3 AND position = ?4 AND artist_id = ?5",
+            params![u.drop, item, role, pos, u.keep],
         )?;
     }
     c.execute(
@@ -606,7 +608,10 @@ pub fn undo(c: &Connection, u: &Undo) -> Result<()> {
         }
     }
     for (rowid, vals) in &u.drop_art {
-        c.execute("DELETE FROM artwork WHERE rowid = ?1", [rowid])?;
+        c.execute(
+            "DELETE FROM artwork WHERE rowid = ?1 AND item_id = ?2",
+            params![rowid, u.keep],
+        )?;
         c.execute(
             "INSERT INTO artwork(item_id, role, remote_path, local_path, width, height, color) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![u.drop, vals[0], vals[1], vals[2], vals[3], vals[4], vals[5]],

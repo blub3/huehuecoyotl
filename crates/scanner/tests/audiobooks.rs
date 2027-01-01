@@ -317,6 +317,44 @@ async fn audiobook_folders_become_books() {
         .unwrap();
     assert_eq!((r.books, r.read, r.removed), (11, 0, 0));
     assert_eq!(read.load(Ordering::Relaxed), 0);
+
+    // A cached signature must not skip a book whose indexed file disappeared.
+    lib.write(|c| {
+        c.execute(
+            "DELETE FROM file WHERE id = (SELECT min(id) FROM file WHERE source_id = 2)",
+            [],
+        )?;
+        huehuecoyotl_library::books::prune(c)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let recovered = scan_audiobook_source(&lib, &src, 2, &VPath::new(b.to_string_lossy()))
+        .await
+        .unwrap();
+    assert_eq!((recovered.books, recovered.read), (11, 1));
+    // Reproduce an older catalog with every signature still present and no book files.
+    lib.write(|c| {
+        c.execute("DELETE FROM file WHERE source_id = 2", [])?;
+        huehuecoyotl_library::books::prune(c)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let recovered = scan_audiobook_source(&lib, &src, 2, &VPath::new(b.to_string_lossy()))
+        .await
+        .unwrap();
+    assert_eq!((recovered.books, recovered.read), (11, 11));
+    assert_eq!(
+        rows(&lib, "SELECT CAST(count(*) AS TEXT) FROM book").await,
+        ["11"]
+    );
+    read.store(0, Ordering::Relaxed);
+    let unchanged = scan_audiobook_source(&lib, &src, 2, &VPath::new(b.to_string_lossy()))
+        .await
+        .unwrap();
+    assert_eq!(unchanged.read, 0);
+    assert_eq!(read.load(Ordering::Relaxed), 0);
     std::fs::remove_file(b.join("Twelve Author/Twelve Parts/12.mp3")).unwrap();
     std::fs::remove_dir_all(b.join("Broken Author")).unwrap();
     let r = scan_audiobook_source(&lib, &src, 2, &VPath::new(b.to_string_lossy()))
@@ -331,4 +369,19 @@ async fn audiobook_folders_become_books() {
     )
     .await;
     assert!(persons.is_empty(), "the author of a removed book is pruned");
+    lib.write(|c| huehuecoyotl_library::catalog::remove_library(c, 2))
+        .await
+        .unwrap();
+    assert_eq!(
+        rows(&lib, "SELECT CAST(count(*) AS TEXT) FROM book").await,
+        ["0"]
+    );
+    assert_eq!(
+        rows(
+            &lib,
+            "SELECT CAST(count(*) AS TEXT) FROM setting WHERE key LIKE 'book_scan:b:2:%'"
+        )
+        .await,
+        ["0"]
+    );
 }

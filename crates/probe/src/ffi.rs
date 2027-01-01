@@ -60,6 +60,7 @@ pub struct Ffmpeg {
         unsafe extern "C" fn(*const AVChannelLayout, *mut c_char, usize) -> c_int,
     pub av_color_transfer_name: unsafe extern "C" fn(c_int) -> *const c_char,
     pub av_color_primaries_name: unsafe extern "C" fn(c_int) -> *const c_char,
+    pub av_color_space_name: unsafe extern "C" fn(c_int) -> *const c_char,
     pub avcodec_get_name: unsafe extern "C" fn(c_int) -> *const c_char,
     pub avcodec_profile_name: unsafe extern "C" fn(c_int, c_int) -> *const c_char,
     pub av_packet_side_data_get:
@@ -198,6 +199,7 @@ fn load() -> Result<Ffmpeg, String> {
         av_channel_layout_describe: sym!(avutil, av_channel_layout_describe),
         av_color_transfer_name: sym!(avutil, av_color_transfer_name),
         av_color_primaries_name: sym!(avutil, av_color_primaries_name),
+        av_color_space_name: sym!(avutil, av_color_space_name),
         avcodec_get_name: sym!(avcodec, avcodec_get_name),
         avcodec_profile_name: sym!(avcodec, avcodec_profile_name),
         av_packet_side_data_get: sym!(avcodec, av_packet_side_data_get),

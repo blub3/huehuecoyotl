@@ -141,6 +141,15 @@ pub(crate) async fn overview(inner: &Arc<Inner>) -> CResult<Value> {
     let (own, place, copies) = library;
     let scanning = inner.scanning.lock().unwrap().clone();
     let offline = inner.offline.lock().unwrap().clone();
+    let connected_sources: std::collections::HashSet<_> =
+        inner.remotes.lock().unwrap().keys().copied().collect();
+    let connected_empty_shares: std::collections::HashSet<_> = inner
+        .empty_share_remotes
+        .lock()
+        .unwrap()
+        .keys()
+        .copied()
+        .collect();
     let folder =
         |id: i64, name: &str, root: &str, url: String, content: &str, files: i64, last: i64| {
             json!({
@@ -220,6 +229,8 @@ pub(crate) async fn overview(inner: &Arc<Inner>) -> CResult<Value> {
                 "pathStyle": cfg.path_style,
                 "url": cfg.display_url(),
                 "online": !s.folders.iter().any(|f| offline.contains(&f.source_id)),
+                "connected": connected_empty_shares.contains(&s.id) ||
+                    s.folders.iter().any(|f| connected_sources.contains(&f.source_id)),
                 "folders": folders,
             })
         })
@@ -314,6 +325,7 @@ pub(crate) async fn add_folders(
             .unwrap()
             .entry(id)
             .or_insert_with(|| src.clone());
+        inner.empty_share_remotes.lock().unwrap().remove(&share);
         if created {
             enqueue_scan(inner, id, jobs::priority::USER).await;
             added.push(id);
@@ -358,6 +370,7 @@ pub(crate) async fn remove_share(inner: &Arc<Inner>, share: i64) -> CResult<()> 
         inner.forget_source(id);
     }
     let reference = inner.lib.write(move |c| shares::remove(c, share)).await?;
+    inner.empty_share_remotes.lock().unwrap().remove(&share);
     if let Some(r) = reference {
         let _ = tokio::task::spawn_blocking(move || secrets::delete_secrets(&r)).await;
     }
@@ -365,7 +378,7 @@ pub(crate) async fn remove_share(inner: &Arc<Inner>, share: i64) -> CResult<()> 
     Ok(())
 }
 
-/// A connection to a share: one of its folders', else a new one with the share's password.
+/// A saved share can stay connected without any scan folders.
 pub(crate) async fn share_connection(
     inner: &Arc<Inner>,
     share: i64,
@@ -378,10 +391,19 @@ pub(crate) async fn share_connection(
     if let Some(f) = found.folders.first() {
         return inner.remote_source(f.source_id).await;
     }
+    if let Some(src) = inner.empty_share_remotes.lock().unwrap().get(&share) {
+        return Ok(src.clone());
+    }
     let mut c: RemoteConfig = serde_json::from_str(&found.config_json)
         .map_err(|e| CoreError::new(ErrorKind::Internal, format!("share {share} settings: {e}")))?;
-    crate::network::load_secrets(&mut c, shares::credential_ref(share)).await;
-    crate::network::connect_config(c).await
+    crate::network::load_secrets(&mut c, shares::credential_ref(share)).await?;
+    let src = crate::network::connect_config(c).await?;
+    inner
+        .empty_share_remotes
+        .lock()
+        .unwrap()
+        .insert(share, src.clone());
+    Ok(src)
 }
 
 // ---- browsing a share (issue #120) -------------------------------------------------------------
@@ -515,7 +537,15 @@ pub(crate) async fn browse(inner: &Arc<Inner>, target: Target, path: &str) -> CR
         None => vec![],
     };
     let dir = VPath::new(if path.is_empty() { "/" } else { path });
-    let listing = src.list(&dir).await?;
+    let listing = match src.list(&dir).await {
+        Ok(listing) => listing,
+        Err(error) => {
+            if let Some(share) = share {
+                inner.empty_share_remotes.lock().unwrap().remove(&share);
+            }
+            return Err(error.into());
+        }
+    };
     let mut subs: Vec<_> = listing
         .into_iter()
         .filter(|e| e.is_dir && !e.name.starts_with('.'))
@@ -781,7 +811,13 @@ pub(crate) async fn edit(
     // Issue #198: an empty passphrase keeps the stored one, as the password does.
     let new_passphrase = !cfg.client_passphrase.is_empty();
     let mut stored = cfg.clone();
-    crate::network::load_secrets(&mut stored, shares::credential_ref(share)).await;
+    crate::network::load_secrets_with_access(
+        &mut stored,
+        shares::credential_ref(share),
+        secrets::KeychainAccess::UserRequested,
+        new_password.then(|| password.to_string()),
+    )
+    .await?;
     cfg.password = if new_password {
         password.to_string()
     } else {
@@ -884,6 +920,7 @@ pub(crate) async fn edit(
             .lib
             .write(move |c| shares::join(c, share, from))
             .await?;
+        inner.empty_share_remotes.lock().unwrap().remove(&from);
         folder_ids.extend(moved);
         if let Some(r) = reference {
             tokio::task::spawn_blocking(move || secrets::delete_secrets(&r))
@@ -912,6 +949,15 @@ pub(crate) async fn edit(
             cfg.client_passphrase.clone(),
         )
         .await;
+    }
+    if folder_ids.is_empty() {
+        inner
+            .empty_share_remotes
+            .lock()
+            .unwrap()
+            .insert(share, src.clone());
+    } else {
+        inner.empty_share_remotes.lock().unwrap().remove(&share);
     }
     for id in folder_ids {
         inner.forget_source(id);
@@ -1163,6 +1209,70 @@ impl Core {
     pub fn share_remove(&self, request_id: u64, share: i64) {
         self.spawn(request_id, move |inner| async move {
             remove_share(&inner, share).await?;
+            Ok(overview_event(request_id, overview(&inner).await?))
+        });
+    }
+
+    /// Replace the password using the saved settings and verify access before storing it.
+    pub fn share_update_password(&self, request_id: u64, share: i64, password: &str) {
+        self.connect_saved_share(request_id, share, Some(password.to_owned()));
+    }
+
+    /// An explicit request to authorize the saved sign-in and reconnect the share.
+    pub fn share_authorize(&self, request_id: u64, share: i64) {
+        self.connect_saved_share(request_id, share, None);
+    }
+
+    fn connect_saved_share(&self, request_id: u64, share: i64, password: Option<String>) {
+        self.spawn(request_id, move |inner| async move {
+            let config = inner
+                .lib
+                .read(move |c| Ok(shares::get(c, share)?.map(|s| s.config_json)))
+                .await?
+                .ok_or_else(|| {
+                    CoreError::new(ErrorKind::NotFound, "The share is no longer saved.")
+                })?;
+            let mut cfg: RemoteConfig = serde_json::from_str(&config).map_err(|e| {
+                CoreError::new(ErrorKind::Internal, format!("invalid share settings: {e}"))
+            })?;
+            let reference = shares::credential_ref(share);
+            crate::network::load_secrets_with_access(
+                &mut cfg,
+                reference.clone(),
+                secrets::KeychainAccess::UserRequested,
+                password.clone(),
+            )
+            .await?;
+            let src = crate::network::connect_config(cfg).await?;
+            src.stat(&VPath::new("/")).await?;
+            if let Some(password) = password {
+                tokio::task::spawn_blocking(move || {
+                    secrets::store_password_with_access(
+                        &reference,
+                        &password,
+                        secrets::KeychainAccess::UserRequested,
+                    )
+                })
+                .await
+                .map_err(|e| CoreError::new(ErrorKind::Internal, e.to_string()))?
+                .map_err(|e| CoreError::new(ErrorKind::Auth, e.to_string()))?;
+            }
+            let ids = inner
+                .lib
+                .read(move |c| shares::folder_ids(c, share))
+                .await?;
+            if ids.is_empty() {
+                inner
+                    .empty_share_remotes
+                    .lock()
+                    .unwrap()
+                    .insert(share, src.clone());
+            }
+            for id in ids {
+                inner.remotes.lock().unwrap().insert(id, src.clone());
+                inner.set_online(id, true);
+            }
+            inner.mark_changed();
             Ok(overview_event(request_id, overview(&inner).await?))
         });
     }

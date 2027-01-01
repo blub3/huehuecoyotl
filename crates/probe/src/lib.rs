@@ -92,6 +92,8 @@ pub struct Video {
     pub hdr: Option<String>,
     /// Dolby Vision profile (5, 7, 8) and its base-layer compatibility (e.g. "8.1").
     pub dv_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_space: Option<String>,
     pub primaries: Option<String>,
     pub transfer: Option<String>,
     pub bitrate: Option<Bitrate>,
@@ -113,6 +115,8 @@ pub struct Audio {
     pub bitrate: Option<Bitrate>,
     pub default: bool,
     pub forced: bool,
+    #[serde(default)]
+    pub commentary: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -516,7 +520,23 @@ unsafe fn read_info(
                 } else {
                     match p.color_trc {
                         ffi::AVColorTransferCharacteristic_AVCOL_TRC_SMPTE2084 => {
-                            Some("HDR10".into())
+                            // SAFETY: coded side data is an array of `nb_coded_side_data` entries.
+                            let hdr10_plus = unsafe {
+                                (ff.av_packet_side_data_get)(
+                                    p.coded_side_data,
+                                    p.nb_coded_side_data,
+                                    ffi::AVPacketSideDataType_AV_PKT_DATA_DYNAMIC_HDR10_PLUS
+                                        as c_int,
+                                )
+                            };
+                            Some(
+                                if hdr10_plus.is_null() {
+                                    "HDR10"
+                                } else {
+                                    "HDR10+"
+                                }
+                                .into(),
+                            )
                         }
                         ffi::AVColorTransferCharacteristic_AVCOL_TRC_ARIB_STD_B67 => {
                             Some("HLG".into())
@@ -549,6 +569,9 @@ unsafe fn read_info(
                     hdr,
                     dv_profile: dv,
                     // SAFETY: names for any colour id are static strings (null when unknown).
+                    color_space: cstr(unsafe { (ff.av_color_space_name)(p.color_space as c_int) })
+                        .filter(|n| n != "unknown" && n != "reserved"),
+                    // SAFETY: as above.
                     primaries: cstr(unsafe {
                         (ff.av_color_primaries_name)(p.color_primaries as c_int)
                     })
@@ -584,6 +607,7 @@ unsafe fn read_info(
                     bitrate: stream_rate,
                     default: disp & ffi::AV_DISPOSITION_DEFAULT != 0,
                     forced: disp & ffi::AV_DISPOSITION_FORCED != 0,
+                    commentary: disp & ffi::AV_DISPOSITION_COMMENT != 0,
                     codec,
                 });
             }
@@ -693,6 +717,7 @@ pub fn from_mpv(v: &serde_json::Value) -> ProbeInfo {
                         "hlg" => Some("HLG".into()),
                         _ => None,
                     },
+                    color_space: s(&vp, "colormatrix"),
                     primaries: s(&vp, "primaries"),
                     transfer: Some(gamma).filter(|g| !g.is_empty()),
                     bitrate: rate(t),
@@ -713,6 +738,7 @@ pub fn from_mpv(v: &serde_json::Value) -> ProbeInfo {
                     bitrate: rate(t),
                     default: b(t, "default"),
                     forced: b(t, "forced"),
+                    commentary: b(t, "commentary"),
                     ..Default::default()
                 });
             }

@@ -94,6 +94,15 @@ async fn grants(inner: &Arc<Inner>) -> CResult<Value> {
         .unwrap_or_else(|| json!({})))
 }
 
+// Apple clients obtain scoped access to the actual catalog folder for each save.
+async fn edit_roots(inner: &Arc<Inner>, args: &Value) -> CResult<Value> {
+    if args["nativeFolderAccess"] == true {
+        Ok(Value::Null)
+    } else {
+        grants(inner).await
+    }
+}
+
 /// Issue #225: a file inside an archive. Its tags are read, never written: archives are
 /// read-only.
 fn in_archive(f: &EditFile) -> bool {
@@ -157,13 +166,13 @@ const FIELDS: [&str; 7] = [
 async fn read_all(
     inner: &Arc<Inner>,
     files: &[EditFile],
+    granted: &Value,
 ) -> CResult<Vec<(EditFile, Option<serde_json::Map<String, Value>>)>> {
     let rs = roots(inner, files).await?;
-    let granted = grants(inner).await?;
     let mut out = Vec::with_capacity(files.len());
     for f in files {
         let m = match rs.get(&f.source) {
-            Some(r) => match place(inner, f, r, &granted).await {
+            Some(r) => match place(inner, f, r, granted).await {
                 Ok((src, p)) => tags::read(&*src, &p, f.size as u64)
                     .await
                     .ok()
@@ -187,7 +196,7 @@ async fn scope_values(inner: &Arc<Inner>, args: &Value) -> CResult<Value> {
     let id = args["id"].as_i64().unwrap_or(0);
     let sc = scope.clone();
     let files = inner.lib.read(move |c| tag_edit::files(c, &sc, id)).await?;
-    let rows = read_all(inner, &files).await?;
+    let rows = read_all(inner, &files, &edit_roots(inner, args).await?).await?;
     let mut fields = serde_json::Map::new();
     for k in FIELDS {
         let vals: HashSet<String> = rows
@@ -242,6 +251,15 @@ fn after(ch: &Changes, k: &str) -> Option<String> {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TargetVersion {
+    file_id: i64,
+    file: String,
+    size: i64,
+    mtime: i64,
+}
+
 async fn preview(inner: &Arc<Inner>, args: &Value) -> CResult<Value> {
     let scope = args["scope"].as_str().unwrap_or("album").to_string();
     let id = args["id"].as_i64().unwrap_or(0);
@@ -249,9 +267,12 @@ async fn preview(inner: &Arc<Inner>, args: &Value) -> CResult<Value> {
     let sc = scope.clone();
     let files = inner.lib.read(move |c| tag_edit::files(c, &sc, id)).await?;
     let rs = roots(inner, &files).await?;
-    let rows = read_all(inner, &files).await?;
+    let rows = read_all(inner, &files, &edit_roots(inner, args).await?).await?;
     let known_ro = inner.read_only_sources.lock().unwrap().clone();
     let mut changes = Vec::new();
+    let mut targets = Vec::new();
+    let mut local_sources = std::collections::BTreeMap::new();
+    let mut omitted_rows = 0;
     let (mut will, mut same, mut ro, mut off, mut packed) = (0, 0, 0, 0, 0);
     let mut ro_names = HashSet::new();
     let mut off_names = HashSet::new();
@@ -274,7 +295,9 @@ async fn preview(inner: &Arc<Inner>, args: &Value) -> CResult<Value> {
             packed += 1;
             continue;
         }
-        if known_ro.contains(&f.source) {
+        let local = rs.get(&f.source).filter(|r| r.0 == "local");
+        if known_ro.contains(&f.source) && !(args["nativeFolderAccess"] == true && local.is_some())
+        {
             ro += 1;
             ro_names.insert(name);
             continue;
@@ -284,9 +307,24 @@ async fn preview(inner: &Arc<Inner>, args: &Value) -> CResult<Value> {
             continue;
         }
         will += 1;
+        if args["nativeFolderAccess"] == true {
+            targets.push(TargetVersion {
+                file_id: f.file,
+                file: f.path.clone(),
+                size: f.size,
+                mtime: f.mtime,
+            });
+            if let Some(root) = local {
+                local_sources.entry(f.source).or_insert_with(
+                    || json!({ "id": f.source, "name": root.2, "root": root.1.as_str() }),
+                );
+            }
+        }
         for (k, was, now) in diffs {
             if changes.len() < 200 {
                 changes.push(json!({ "file": f.path, "field": k, "before": was, "after": now }));
+            } else {
+                omitted_rows += 1;
             }
         }
     }
@@ -294,7 +332,8 @@ async fn preview(inner: &Arc<Inner>, args: &Value) -> CResult<Value> {
         "scope": scope, "id": id, "files": rows.len(), "willChange": will, "same": same,
         "readOnly": ro, "readOnlyNames": ro_names.into_iter().collect::<Vec<_>>(),
         "offline": off, "offlineNames": off_names.into_iter().collect::<Vec<_>>(),
-        "inArchive": packed, "rows": changes,
+        "inArchive": packed, "rows": changes, "omittedRows": omitted_rows,
+        "targets": targets, "localSources": local_sources.into_values().collect::<Vec<_>>(),
     }))
 }
 
@@ -381,7 +420,7 @@ async fn write_one(
         return fail(e);
     }
     let p = temp.to_path_buf();
-    let tagged = tokio::task::spawn_blocking(move || copy_tags::write_tags(&p, &t, None)).await;
+    let tagged = tokio::task::spawn_blocking(move || copy_tags::edit_tags(&p, &t)).await;
     match tagged {
         Ok(Ok(())) => {}
         Ok(Err(e)) => return Outcome::Failed(e.to_string()),
@@ -406,10 +445,27 @@ async fn write_one(
 }
 
 async fn write(inner: &Arc<Inner>, args: &Value) -> CResult<Value> {
+    let _write_guard = inner.tag_writes.lock().await;
     let scope = args["scope"].as_str().unwrap_or("album").to_string();
     let id = args["id"].as_i64().unwrap_or(0);
     let ch = parse_changes(args, &scope)?;
     let write_ids = args["writeIds"] == true;
+    let native = args["nativeFolderAccess"] == true;
+    let mut targets: HashMap<_, _> = if native {
+        serde_json::from_value::<Vec<TargetVersion>>(args["targets"].clone())
+            .map_err(|e| CoreError::new(ErrorKind::Unsupported, e.to_string()))?
+            .into_iter()
+            .map(|version| (version.file_id, version))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    let writable_sources: HashSet<_> = args["writableSources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_i64)
+        .collect();
     let only: Option<HashSet<i64>> = args["only"]
         .as_array()
         .map(|a| a.iter().filter_map(Value::as_i64).collect());
@@ -418,21 +474,38 @@ async fn write(inner: &Arc<Inner>, args: &Value) -> CResult<Value> {
     if let Some(o) = &only {
         files.retain(|f| o.contains(&f.file));
     }
+    if native {
+        files.retain(|f| targets.contains_key(&f.file));
+    }
     let rs = roots(inner, &files).await?;
-    let granted = grants(inner).await?;
+    let granted = edit_roots(inner, args).await?;
     let dir = inner.data_dir.join("tag-edit");
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(VfsError::from)?;
+    let scratch = tempfile::tempdir_in(dir).map_err(VfsError::from)?;
     let (mut written, mut failed, mut read_only, mut offline) = (vec![], vec![], vec![], vec![]);
     let mut same = 0;
     for f in &files {
+        if let Some(target) = targets.remove(&f.file)
+            && (target.size != f.size || target.mtime != f.mtime)
+        {
+            failed.push(json!({ "fileId": f.file, "file": f.path, "reason": "changed" }));
+            continue;
+        }
         let Some(root) = rs.get(&f.source) else {
             offline.push(json!({ "file": f.path, "source": "" }));
             continue;
         };
         if in_archive(f) {
             failed.push(json!({ "fileId": f.file, "file": f.path, "reason": "archive" }));
+            continue;
+        }
+        if native && root.0 == "local" && !writable_sources.contains(&f.source) {
+            read_only.push(
+                json!({ "file": f.path, "source": root.2, "sourceId": f.source,
+                                  "local": true, "root": root.1.as_str() }),
+            );
             continue;
         }
         // Nothing to do for a file that already has these values.
@@ -463,7 +536,7 @@ async fn write(inner: &Arc<Inner>, args: &Value) -> CResult<Value> {
         };
         let t = copy_tags_for(&ch, ids);
         let ext = f.path.rsplit('.').next().unwrap_or("bin");
-        let temp = dir.join(format!("{}.{ext}", f.file));
+        let temp = scratch.path().join(format!("{}.{ext}", f.file));
         let result = write_one(inner, f, root, &granted, t, &temp).await;
         let _ = tokio::fs::remove_file(&temp).await;
         match result {
@@ -480,6 +553,9 @@ async fn write(inner: &Arc<Inner>, args: &Value) -> CResult<Value> {
                 failed.push(json!({ "fileId": f.file, "file": f.path, "reason": reason }));
             }
         }
+    }
+    for target in targets.into_values() {
+        failed.push(json!({ "fileId": target.file_id, "file": target.file, "reason": "gone" }));
     }
     let done = written.len();
     if done > 0 {

@@ -55,6 +55,7 @@ fn mkv(dir: &Path) -> PathBuf {
     let srt = dir.join("en.srt");
     std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:01,000\nHello\n").unwrap();
     let out = dir.join("Example.2160p.HDR10.mkv");
+    let encoded = dir.join("encoded.mkv");
     let o = out.to_string_lossy().to_string();
     let s = srt.to_string_lossy().to_string();
     ffmpeg(&[
@@ -127,11 +128,22 @@ fn mkv(dir: &Path) -> PathBuf {
         "-disposition:a:0",
         "default",
         "-disposition:a:1",
-        "0",
+        "comment",
         "-disposition:s:0",
         "forced",
         "-disposition:s:1",
         "0",
+        encoded.to_str().unwrap(),
+    ]);
+    // Remux after FFmpeg reads the HEVC headers so the Matroska Colour element carries
+    // the transfer and primaries even with encoders that initially write only the matrix.
+    ffmpeg(&[
+        "-i",
+        encoded.to_str().unwrap(),
+        "-map",
+        "0",
+        "-c",
+        "copy",
         &o,
     ]);
     out
@@ -163,6 +175,7 @@ fn mkv_hevc_hdr10_with_tracks() {
         (Some("HDR10"), Some("16:9"), Some(23.976))
     );
     assert_eq!(v.transfer.as_deref(), Some("smpte2084"));
+    assert_eq!(v.color_space.as_deref(), Some("bt2020nc"));
     let a: Vec<_> = i
         .audio
         .iter()
@@ -188,6 +201,8 @@ fn mkv_hevc_hdr10_with_tracks() {
         Some((448_000, false))
     );
     assert_eq!(i.audio[1].bitrate, None, "no rate is invented");
+    assert!(!i.audio[0].commentary);
+    assert!(i.audio[1].commentary);
     let s: Vec<_> = i
         .subtitles
         .iter()

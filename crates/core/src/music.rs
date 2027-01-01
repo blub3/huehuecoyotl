@@ -5,10 +5,11 @@
 
 use std::sync::Arc;
 
-use huehuecoyotl_library::{jobs, music};
+use huehuecoyotl_library::{catalog, jobs, music};
 use huehuecoyotl_metadata::MetaError;
 use huehuecoyotl_metadata::music::{Decision, MusicProvider, Release, decide};
 use huehuecoyotl_scanner::music::Cover;
+use huehuecoyotl_vfs::VPath;
 use serde_json::json;
 
 use crate::{Core, Event, Inner};
@@ -64,6 +65,7 @@ pub(crate) fn facts(r: &Release) -> music::ReleaseFacts {
             .iter()
             .map(|a| (a.name.clone(), a.id.clone()))
             .collect(),
+        artist_joins: r.artists.iter().map(|artist| artist.join.clone()).collect(),
         tracks: r
             .media
             .iter()
@@ -95,6 +97,42 @@ fn db(e: huehuecoyotl_library::DbError) -> MetaError {
     MetaError::Other(e.to_string())
 }
 
+/// The complete ordered credit is used for the match decision. Search additionally by
+/// an established primary artist and a tagged barcode when the composite query was inconclusive.
+pub(crate) async fn search_album_candidates(
+    provider: &dyn MusicProvider,
+    target: &music::AlbumTarget,
+) -> Result<Vec<huehuecoyotl_metadata::music::ReleaseHit>, MetaError> {
+    let tracks = (target.tracks > 0).then_some(target.tracks);
+    let mut hits = provider
+        .search_releases(&target.artist, &target.title, tracks)
+        .await?;
+    if target.primary_artist == target.artist
+        || matches!(
+            decide(&hits, &target.artist, &target.title, tracks),
+            Decision::Matched(_)
+        )
+    {
+        return Ok(hits);
+    }
+    hits.extend(
+        provider
+            .search_releases(&target.primary_artist, &target.title, tracks)
+            .await?,
+    );
+    if let Some(barcode) = target
+        .barcode
+        .as_deref()
+        .filter(|barcode| !barcode.is_empty())
+    {
+        hits.extend(provider.search_releases_by_barcode(barcode).await?);
+    }
+    hits.sort_by_key(|hit| std::cmp::Reverse(hit.score));
+    let mut seen = std::collections::HashSet::new();
+    hits.retain(|hit| seen.insert(hit.id.clone()));
+    Ok(hits)
+}
+
 /// Look one album up, and fetch its cover when it has none.
 pub(crate) async fn match_album(inner: &Arc<Inner>, mut album: i64) -> Result<(), MetaError> {
     let Some(t) = inner
@@ -118,9 +156,7 @@ pub(crate) async fn match_album(inner: &Arc<Inner>, mut album: i64) -> Result<()
             // Tagged with its release id: one request.
             Some(id) => Some(id.clone()),
             None => {
-                let hits = p
-                    .search_releases(&t.artist, &t.title, (t.tracks > 0).then_some(t.tracks))
-                    .await?;
+                let hits = search_album_candidates(&*p, &t).await?;
                 match decide(
                     &hits,
                     &t.artist,
@@ -167,16 +203,25 @@ pub(crate) async fn match_album(inner: &Arc<Inner>, mut album: i64) -> Result<()
             let f = facts(&r);
             // Issue #147: other copies of this release join this album (the oldest remains);
             // other editions of its group stay albums of their own.
-            let (kept, followed) = inner
+            let matched = inner
                 .lib
                 .write(move |c| {
-                    let followed = music::apply_release(c, album, &f)?;
+                    if huehuecoyotl_library::matching::locked(c, album)? {
+                        return Ok(None);
+                    }
+                    let mut followed = music::apply_release(c, album, &f)?;
                     let kept = huehuecoyotl_library::versions::merge_same_release(c, album)?;
+                    if kept != album {
+                        followed.extend(music::apply_release(c, kept, &f)?);
+                    }
                     crate::music_matching::move_via(c, album, kept)?;
-                    Ok((kept, followed))
+                    Ok(Some((kept, followed)))
                 })
                 .await
                 .map_err(db)?;
+            let Some((kept, followed)) = matched else {
+                return Ok(());
+            };
             album = kept;
             release = Some(r);
             // Issue #12: the album's artists now have their MusicBrainz ids. Issue #106: artists
@@ -258,8 +303,106 @@ impl Core {
                     "fileId": v.file,
                     "color": color,
                     "peaks": v.waveform.unwrap_or_default(),
+                    "artistPhoto": v.artist_photo,
                 })
                 .to_string(),
+            })
+        });
+    }
+
+    /// Optional sidecars for a file already selected for playback. Use the same source
+    /// connection and path as the audio, including non-mounted SMB sources.
+    pub fn music_playback_sidecar(&self, request_id: u64, track: i64, file: i64, cover: bool) {
+        self.spawn(request_id, move |inner| async move {
+            let target = inner.lib.read(move |c| music::file_target(c, file)).await?;
+            let data = match target {
+                Some((source_id, kind, path, _, owner)) if owner == track => {
+                    let path = VPath::new(path);
+                    let stem = path
+                        .file_name()
+                        .rsplit_once('.')
+                        .map_or(path.file_name(), |(name, _)| name);
+                    let names = if cover {
+                        vec![
+                            format!("{stem}.back.jpg"),
+                            format!("{stem}.back.png"),
+                            "back.jpg".into(),
+                            "back.jpeg".into(),
+                            "back.png".into(),
+                        ]
+                    } else {
+                        vec![format!("{stem}.lrc")]
+                    };
+                    let parent = path.parent().unwrap_or_else(|| VPath::new("/"));
+                    let maximum = if cover { 2 * 1024 * 1024 } else { 128 * 1024 };
+                    async {
+                        let source = inner.background_source(source_id, &kind).await.ok()?;
+                        let entries = source.list(&parent).await.ok()?;
+                        let entry = names.iter().find_map(|name| {
+                            entries.iter().find(|entry| {
+                                !entry.is_dir
+                                    && entry.name.eq_ignore_ascii_case(name)
+                                    && (1..=maximum).contains(&entry.size)
+                            })
+                        })?;
+                        let bytes = source
+                            .read_at(&entry.path, 0, entry.size as u32)
+                            .await
+                            .ok()?;
+                        (bytes.len() as u64 == entry.size).then_some(bytes)
+                    }
+                    .await
+                }
+                _ => None,
+            };
+            let response = if cover {
+                if let Some(bytes) = &data {
+                    // A reverse already opened in Sleeve Desk is also available offline in the gallery.
+                    if let Ok(Some(album)) = inner
+                        .lib
+                        .read(move |c| {
+                            use huehuecoyotl_library::rusqlite::OptionalExtension;
+                            Ok(c.query_row(
+                                "SELECT parent_id FROM item t WHERE id = ?1 AND kind = 'track'
+                                    AND NOT EXISTS (SELECT 1 FROM artwork w
+                                        WHERE w.item_id = t.parent_id AND w.role = 'back')",
+                                [track],
+                                |r| r.get::<_, Option<i64>>(0),
+                            )
+                            .optional()?
+                            .flatten())
+                        })
+                        .await
+                    {
+                        let directory = crate::artist_artwork::picture_cache(&inner);
+                        let image = bytes.clone();
+                        if let Ok(Ok(picture)) = tokio::task::spawn_blocking(move || {
+                            let mut picture =
+                                huehuecoyotl_library::artist_artwork::Picture::default();
+                            crate::artist_artwork::store_bytes(&directory, &image, &mut picture)?;
+                            Ok::<_, String>(picture)
+                        })
+                        .await
+                            && let (Some(path), Some(w), Some(h)) =
+                                (picture.path, picture.width, picture.height)
+                        {
+                            let _ = inner
+                                .lib
+                                .write(move |c| {
+                                    catalog::set_artwork_tier(c, album, "back", &path, w, h)
+                                })
+                                .await;
+                        }
+                    }
+                }
+                json!({"bytes": data.map(|bytes| bytes.to_vec())})
+            } else {
+                json!({"lyrics": data.and_then(|bytes| String::from_utf8(bytes.to_vec()).ok())})
+            };
+            Ok(Event::MusicDetail {
+                request_id,
+                kind: "playbackSidecar".into(),
+                json: response.to_string(),
             })
         });
     }
@@ -412,17 +555,28 @@ impl Core {
     /// Issue #10: an artist's page: albums by release type and year, and "appears on".
     pub fn artist_detail(&self, request_id: u64, artist: i64) {
         self.spawn(request_id, move |inner| async move {
-            let d = inner
+            let locale = inner.wikimedia.as_ref().map(|_| inner.language.clone());
+            let json = inner
                 .lib
-                .read(move |c| music::artist_detail(c, artist))
+                .read(move |c| {
+                    music::artist_detail(c, artist)?
+                        .map(|detail| match locale.as_deref() {
+                            Some(locale) => crate::open_artist::apply_detail(c, detail, locale),
+                            None => Ok(serde_json::json!(detail)),
+                        })
+                        .transpose()
+                })
                 .await?
                 .ok_or_else(|| {
                     crate::CoreError::new(crate::ErrorKind::NotFound, format!("artist {artist}"))
                 })?;
+            if inner.wikimedia.is_some() {
+                crate::open_artist::enqueue(&inner, &[artist]).await;
+            }
             Ok(Event::MusicDetail {
                 request_id,
                 kind: "artist".into(),
-                json: serde_json::to_string(&d).unwrap_or_default(),
+                json: json.to_string(),
             })
         });
     }
@@ -466,10 +620,22 @@ impl Core {
     /// albums that were never looked up.
     pub fn set_music_online(&self, request_id: u64, on: bool) {
         self.spawn(request_id, move |inner| async move {
-            inner.lib.write(move |c| music::set_online(c, on)).await?;
+            inner
+                .lib
+                .write(move |c| {
+                    music::set_online(c, on)?;
+                    if on {
+                        jobs::wake(c, &["rematch_music", "rematch_book"])?;
+                    }
+                    Ok(())
+                })
+                .await?;
+            inner.online_music_changed.send_replace(());
             if on {
+                inner.wake.notify_waiters();
                 enqueue_lookups(&inner, &[]).await;
                 crate::books::enqueue_lookups(&inner, &[]).await;
+                crate::extras::enqueue_artists(&inner, &[]).await;
             }
             Ok(Event::MusicOnline {
                 request_id,

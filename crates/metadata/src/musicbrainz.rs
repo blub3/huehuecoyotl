@@ -50,6 +50,12 @@ impl Limiter {
         }
         *next = Instant::now() + self.interval;
     }
+
+    /// Apply a server cooldown to every caller that shares this client.
+    pub(crate) async fn delay(&self, duration: Duration) {
+        let mut next = self.next.lock().await;
+        *next = (*next).max(Instant::now() + duration);
+    }
 }
 
 /// The User-Agent MusicBrainz asks for: `Name/version ( contact URL )`.
@@ -117,7 +123,9 @@ impl MusicBrainz {
                         .map(Duration::from_secs)
                         .unwrap_or(backoff);
                     tracing::info!(?wait, "MusicBrainz is busy; waiting");
-                    tokio::time::sleep(wait).await;
+                    self.limiter
+                        .delay(wait.min(Duration::from_secs(86_400)))
+                        .await;
                     backoff *= 2;
                 }
                 503 | 429 => return Err(MetaError::RateLimited(60)),
@@ -377,7 +385,10 @@ impl MusicProvider for MusicBrainz {
         title: &str,
         tracks: Option<u32>,
     ) -> Result<Vec<ReleaseHit>> {
-        let mut q = format!("release:{} AND artist:{}", phrase(title), phrase(artist));
+        let mut q = format!("release:{}", phrase(title));
+        if !artist.trim().is_empty() {
+            q.push_str(&format!(" AND artist:{}", phrase(artist)));
+        }
         if let Some(n) = tracks {
             q.push_str(&format!(" AND tracks:{n}"));
         }
@@ -385,6 +396,14 @@ impl MusicProvider for MusicBrainz {
             .get("/release/", &[("query", q.as_str()), ("limit", "10")])
             .await?;
         Ok(parse_hits(&v))
+    }
+
+    async fn search_releases_by_barcode(&self, barcode: &str) -> Result<Vec<ReleaseHit>> {
+        let query = format!("barcode:{}", phrase(barcode));
+        let value = self
+            .get("/release/", &[("query", query.as_str()), ("limit", "20")])
+            .await?;
+        Ok(parse_hits(&value))
     }
 
     async fn group_releases(&self, group: &str) -> Result<Vec<ReleaseHit>> {
@@ -435,9 +454,31 @@ impl MusicProvider for MusicBrainz {
         Ok(parse_artist(&v))
     }
 
+    async fn artist_wikidata(&self, id: &str) -> Result<Option<String>> {
+        if !crate::wikimedia::valid_mbid(id) {
+            return Ok(None);
+        }
+        let value = self
+            .get(&format!("/artist/{id}"), &[("inc", "url-rels")])
+            .await?;
+        let ids = value["relations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|relation| relation["type"] == "wikidata")
+            .filter_map(|relation| relation["url"]["resource"].as_str())
+            .filter_map(crate::wikimedia::qid_from_url)
+            .collect::<std::collections::BTreeSet<_>>();
+        Ok(if ids.len() == 1 {
+            ids.into_iter().next()
+        } else {
+            None
+        })
+    }
+
     async fn artist_groups(&self, id: &str) -> Result<Vec<String>> {
         let v = self
-            .get("/release-group", &[("artist", id), ("limit", "100")])
+            .get("/release-group/", &[("artist", id), ("limit", "100")])
             .await?;
         Ok(v.get("release-groups")
             .and_then(Value::as_array)

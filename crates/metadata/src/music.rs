@@ -107,6 +107,40 @@ pub struct AlbumArt {
     pub disc: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct GalleryArtwork {
+    pub kind: &'static str,
+    pub url: String,
+    pub release_group: Option<String>,
+    pub exportable: bool,
+}
+
+pub(crate) async fn bounded_artwork(mut response: reqwest::Response) -> Result<Bytes> {
+    const LIMIT: usize = 16 * 1024 * 1024;
+    if response
+        .content_length()
+        .is_some_and(|size| size > LIMIT as u64)
+    {
+        return Err(crate::MetaError::Other(
+            "Artwork exceeds the image cache limit.".into(),
+        ));
+    }
+    let mut bytes = bytes::BytesMut::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| crate::MetaError::Network(error.without_url().to_string()))?
+    {
+        if bytes.len() + chunk.len() > LIMIT {
+            return Err(crate::MetaError::Other(
+                "Artwork exceeds the image cache limit.".into(),
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes.freeze())
+}
+
 /// Issue #12: what an optional provider knows about an artist (image URLs, biographies), and
 /// the art of the artist's albums by release group when it comes with the artist.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -117,6 +151,7 @@ pub struct ArtistExtras {
     /// (ISO 639-1 language, text); "en" for English.
     pub biographies: Vec<(String, String)>,
     pub albums: Vec<(String, AlbumArt)>,
+    pub gallery: Vec<GalleryArtwork>,
 }
 
 impl ArtistExtras {
@@ -177,6 +212,11 @@ pub trait MusicProvider: Send + Sync {
     ) -> Result<Vec<ReleaseHit>> {
         Ok(vec![])
     }
+    /// Search by a barcode already present in the file tags. Candidates still need to agree
+    /// with the title, complete artist credit and track count.
+    async fn search_releases_by_barcode(&self, _barcode: &str) -> Result<Vec<ReleaseHit>> {
+        Ok(vec![])
+    }
     /// The front cover of a release, else of its release group, at most 1200 px. `None` when
     /// neither has one.
     async fn front_cover(&self, _release: &str, _group: Option<&str>) -> Result<Option<Bytes>> {
@@ -217,6 +257,10 @@ pub trait MusicProvider: Send + Sync {
     /// Issue #105: an artist by id.
     async fn artist(&self, _id: &str) -> Result<Artist> {
         Err(crate::MetaError::NotFound)
+    }
+    /// A unique Wikidata relationship on an already matched MusicBrainz artist.
+    async fn artist_wikidata(&self, _id: &str) -> Result<Option<String>> {
+        Ok(None)
     }
     /// Issue #105: the titles of an artist's release groups (albums, EPs, singles), to see
     /// which of the user's albums are theirs.

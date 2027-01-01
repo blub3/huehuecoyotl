@@ -43,6 +43,55 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
+  macos:
+    name: macOS (${{ matrix.edition }})
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - edition: Direct download
+            store: "NO"
+          - edition: App Store
+            store: "YES"
+    env:
+      COYOTL_MAC_APP_STORE: ${{ matrix.store }}
+      COYOTL_DISABLE_KEYSTORE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Confirm checkout revision
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-store-${{ matrix.store }}
+      - name: Test the Rust bridge and metadata
+        shell: bash
+        run: |
+          features=()
+          if [[ "$COYOTL_MAC_APP_STORE" == YES ]]; then
+            features=(--features huehuecoyotl-apple-api/mac-app-store)
+          fi
+          cargo test --locked --lib \
+            -p huehuecoyotl-apple-api -p huehuecoyotl-core -p huehuecoyotl-metadata \
+            "${features[@]}" -- --test-threads=1
+      - name: Test native playback
+        run: swift test --package-path apple/Playback
+      - name: Build the native app
+        run: |
+          arch="$(uname -m)"
+          xcodebuild -project apple/Huehuecoyotl.xcodeproj -scheme Huehuecoyotl \
+            -configuration Release -destination "platform=macOS,arch=$arch" \
+            -derivedDataPath "$RUNNER_TEMP/huehuecoyotl" \
+            ARCHS="$arch" ONLY_ACTIVE_ARCH=YES COYOTL_MAC_APP_STORE="$COYOTL_MAC_APP_STORE" \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM= \
+            build
+          app="$RUNNER_TEMP/huehuecoyotl/Build/Products/Release/Huehuecoyotl.app"
+          test -x "$app/Contents/MacOS/Huehuecoyotl"
+          test -f "$app/Contents/Frameworks/libmpv.2.dylib"
+          xcrun lipo "$app/Contents/MacOS/Huehuecoyotl" -verify_arch "$arch"
+
   # SPEC 10 step 3: the protocol conformance suite against real servers in containers
   # (Samba, NFS-Ganesha, rclone for WebDAV and SFTP, vsftpd), plus the network library flow.
   protocols:

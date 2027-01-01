@@ -770,12 +770,23 @@ pub async fn scan_audiobook_source_with(
         .iter()
         .map(|p| (format!("b:{source_id}:{}", p.rel), signature(p)))
         .collect();
-    let stored: Vec<Option<String>> = {
+    let (stored, indexed): (Vec<Option<String>>, HashMap<String, String>) = {
         let keys = keys.clone();
         lib.read(move |c| {
-            keys.iter()
+            let signatures = keys
+                .iter()
                 .map(|(k, _)| copies::setting(c, &format!("book_scan:{k}")))
-                .collect::<huehuecoyotl_library::Result<Vec<_>>>()
+                .collect::<huehuecoyotl_library::Result<Vec<_>>>()?;
+            // A signature alone is not proof that its book still exists. Source IDs may be
+            // reused after removal and a catalog may have lost some or all of its file rows.
+            let mut statement = c.prepare(
+                "SELECT f.path, b.key FROM file f JOIN book_file bf ON bf.file_id = f.id
+                 JOIN book b ON b.item_id = bf.book_id WHERE f.source_id = ?1",
+            )?;
+            let indexed = statement
+                .query_map([source_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<huehuecoyotl_library::rusqlite::Result<HashMap<_, _>>>()?;
+            Ok((signatures, indexed))
         })
         .await?
     };
@@ -785,7 +796,11 @@ pub async fn scan_audiobook_source_with(
     }
     for (i, p) in plans.iter().enumerate() {
         let (key, sig) = &keys[i];
-        if stored[i].as_deref() == Some(sig.as_str()) {
+        if stored[i].as_deref() == Some(sig.as_str())
+            && p.files
+                .iter()
+                .all(|file| indexed.get(&file.rel) == Some(key))
+        {
             continue;
         }
         // Issue #154: a book in the library has one timeline, its copies'. Neither its old place

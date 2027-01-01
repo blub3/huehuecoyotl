@@ -41,6 +41,7 @@ pub(crate) enum Op {
         key: String,
         start: usize,
         shuffle: bool,
+        selected: Option<queue::Track>,
     },
     /// Songs with their files, as they are (a playlist's).
     PlayTracks {
@@ -52,8 +53,10 @@ pub(crate) enum Op {
     /// a long list never crosses the bridge.
     PlayQuery {
         query: huehuecoyotl_library::catalog::Query,
+        text: String,
         start_item: i64,
         shuffle: bool,
+        require_start: bool,
     },
     Play {
         items: Vec<i64>,
@@ -61,6 +64,8 @@ pub(crate) enum Op {
         shuffle: bool,
         version: i64,
         preference: String,
+        require_start: bool,
+        selected_file: Option<i64>,
     },
     Insert {
         items: Vec<i64>,
@@ -80,6 +85,7 @@ pub(crate) enum Op {
         repeat: String,
     },
     Advanced(u64),
+    Finish(u64),
     /// Load the current entry where it was left; after the end of the queue (`after_end`),
     /// what follows it (added since), or the queue from its start.
     Resume {
@@ -111,7 +117,11 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-async fn state_json(inner: &Arc<Inner>, st: &QueueState) -> CResult<String> {
+async fn state_json(
+    inner: &Arc<Inner>,
+    st: &QueueState,
+    replaces_playback: bool,
+) -> CResult<String> {
     let q = &st.q;
     let snapshot = q.clone();
     let from = q.pos().saturating_sub(BEFORE);
@@ -129,6 +139,9 @@ async fn state_json(inner: &Arc<Inner>, st: &QueueState) -> CResult<String> {
         "repeat": q.repeat.as_str(),
         "offset": from,
         "entries": entries,
+        "hasFollowing": q.following().is_some(),
+        "canStepForward": !q.is_empty() && (q.pos() + 1 < q.len() || q.repeat != Repeat::Off),
+        "replacesPlayback": replaces_playback,
     })
     .to_string())
 }
@@ -184,6 +197,9 @@ async fn ticket_json(
 /// prepared: the queue then stops after the current track, and a later change tries again).
 async fn following_json(inner: &Arc<Inner>, st: &mut QueueState) -> Value {
     st.following = 0;
+    if !inner.music_preload {
+        return Value::Null;
+    }
     let Some(entry) = st.q.following().and_then(|p| st.q.entry(p)) else {
         return Value::Null;
     };
@@ -208,13 +224,20 @@ async fn run(inner: &Arc<Inner>, st: &mut QueueState, op: Op, request_id: u64) -
     let op = match op {
         Op::PlayQuery {
             query,
+            text,
             start_item,
             shuffle,
+            require_start,
         } => {
             let items = inner
                 .lib
                 .read(move |c| {
-                    huehuecoyotl_library::catalog::browse_ids(c, &query, MAX_QUERY_ITEMS)
+                    huehuecoyotl_library::catalog::browse_matching_ids(
+                        c,
+                        &query,
+                        MAX_QUERY_ITEMS,
+                        &text,
+                    )
                 })
                 .await?;
             if items.is_empty() {
@@ -226,12 +249,15 @@ async fn run(inner: &Arc<Inner>, st: &mut QueueState, op: Op, request_id: u64) -
                 shuffle,
                 version: 0,
                 preference: "quality".into(),
+                require_start,
+                selected_file: None,
             }
         }
         Op::PlayPlaylist {
             key,
             start,
             shuffle,
+            selected,
         } => {
             let now = now_ms();
             let tracks = inner
@@ -242,6 +268,12 @@ async fn run(inner: &Arc<Inner>, st: &mut QueueState, op: Op, request_id: u64) -
                 return Err(CoreError::new(
                     ErrorKind::NotFound,
                     "This playlist is empty.",
+                ));
+            }
+            if selected.is_some_and(|entry| tracks.get(start) != Some(&entry)) {
+                return Err(CoreError::new(
+                    ErrorKind::NotFound,
+                    "The selected playlist entry has changed.",
                 ));
             }
             Op::PlayTracks {
@@ -278,13 +310,23 @@ async fn run(inner: &Arc<Inner>, st: &mut QueueState, op: Op, request_id: u64) -
             shuffle,
             version,
             preference,
+            require_start,
+            selected_file,
         } => {
             let tracks = expand(items, version, preference).await?;
             if tracks.is_empty() {
                 return Err(CoreError::new(ErrorKind::NotFound, "nothing to play"));
             }
-            let start = match tracks.iter().position(|t| t.0 == start_item) {
+            let start = match tracks.iter().position(|&(id, file)| {
+                id == start_item && selected_file.is_none_or(|selected| file == Some(selected))
+            }) {
                 Some(i) => i,
+                None if require_start => {
+                    return Err(CoreError::new(
+                        ErrorKind::NotFound,
+                        "The selected track is no longer available.",
+                    ));
+                }
                 None if shuffle => (seed() % tracks.len() as u64) as usize,
                 None => 0,
             };
@@ -320,6 +362,7 @@ async fn run(inner: &Arc<Inner>, st: &mut QueueState, op: Op, request_id: u64) -
             } else if st.q.is_empty() {
                 Then::Stop
             } else if st.current == 0 {
+                inner.lib.write(|c| queue::save_position(c, 0)).await?;
                 Then::Nothing // nothing loaded: the next "play" starts the new current one
             } else {
                 Then::Play(0)
@@ -349,6 +392,14 @@ async fn run(inner: &Arc<Inner>, st: &mut QueueState, op: Op, request_id: u64) -
                 remember(inner, item, file).await;
             }
             Then::Following
+        }
+        Op::Finish(ticket) => {
+            if ticket != 0 && st.current == ticket && st.q.advance() {
+                Then::Play(0)
+            } else {
+                save = false;
+                Then::Nothing
+            }
         }
         Op::Resume { after_end } => {
             if st.q.is_empty() {
@@ -393,7 +444,7 @@ async fn run(inner: &Arc<Inner>, st: &mut QueueState, op: Op, request_id: u64) -
     }
     inner.sink.post(Event::QueueChanged {
         request_id,
-        json: state_json(inner, st).await?,
+        json: state_json(inner, st, matches!(&then, Then::Play(_) | Then::Stop)).await?,
     });
     let tickets = match then {
         Then::Play(start_ms) => {
@@ -407,16 +458,16 @@ async fn run(inner: &Arc<Inner>, st: &mut QueueState, op: Op, request_id: u64) -
                 inner.lib.write(|c| queue::save_position(c, 0)).await?;
             }
             let next = following_json(inner, st).await;
-            json!({ "action": "play", "startMs": start_ms, "current": current, "next": next })
+            json!({ "action": "play", "requestId": request_id, "startMs": start_ms, "current": current, "next": next })
         }
-        Then::Following if st.current != 0 => {
+        Then::Following if st.current != 0 && inner.music_preload => {
             let next = following_json(inner, st).await;
-            json!({ "action": "next", "next": next })
+            json!({ "action": "next", "requestId": request_id, "currentTicket": st.current, "next": next })
         }
         Then::Stop => {
             st.current = 0;
             st.following = 0;
-            json!({ "action": "stop" })
+            json!({ "action": "stop", "requestId": request_id })
         }
         _ => return Ok(()),
     };
@@ -473,9 +524,35 @@ impl Core {
                 shuffle,
                 version,
                 preference: preference.to_string(),
+                require_start: false,
+                selected_file: None,
             },
         );
     }
+
+    /// Play a selected macOS track row. A stale selection must never start another track.
+    pub fn queue_play_track_row(
+        &self,
+        request_id: u64,
+        item: i64,
+        track: i64,
+        version: i64,
+        file: Option<i64>,
+    ) {
+        self.queue_op(
+            request_id,
+            Op::Play {
+                items: vec![item],
+                start_item: track,
+                shuffle: false,
+                version,
+                preference: "quality".into(),
+                require_start: true,
+                selected_file: file,
+            },
+        );
+    }
+
     /// Issue #80: play what `browse_items` would list for these arguments, from `start_item`
     /// (0: the first, or a random one with shuffle).
     pub fn queue_play_query(
@@ -492,8 +569,32 @@ impl Core {
             request_id,
             Op::PlayQuery {
                 query,
+                text: String::new(),
                 start_item,
                 shuffle,
+                require_start: false,
+            },
+        );
+    }
+
+    /// Play the sorted, filtered track collection, including its current search.
+    pub fn queue_play_matching_tracks(
+        &self,
+        request_id: u64,
+        sort: &str,
+        filter: &str,
+        text: String,
+        start_item: i64,
+    ) {
+        let query = crate::library::browse_query("track", 0, sort, filter, 0, 1);
+        self.queue_op(
+            request_id,
+            Op::PlayQuery {
+                query,
+                text,
+                start_item,
+                shuffle: false,
+                require_start: start_item > 0,
             },
         );
     }
@@ -542,6 +643,10 @@ impl Core {
     /// mpv went on to the following entry (by itself, at the end of the current one).
     pub fn queue_advanced(&self, ticket: u64) {
         self.queue_op(0, Op::Advanced(ticket));
+    }
+    /// The current track finished on a player that loads each new track separately.
+    pub fn queue_finish(&self, request_id: u64, ticket: u64) {
+        self.queue_op(request_id, Op::Finish(ticket));
     }
     /// Load the current entry where it was left (after a restart); after the end of the queue,
     /// go on with what was added since, or start the queue over.

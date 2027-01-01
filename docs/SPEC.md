@@ -64,13 +64,19 @@ Missing from the draft and added here: licensing, credential storage, the scanne
 
 ## 2. Scope and design principles
 
-Huehuecoyotl is a desktop player for Windows and Linux with local and network playback, a scanned library and TMDB metadata. Versions 1.0 to 1.6 are released for Linux; the Windows release follows without a version number yet. Version 2.0 adds music (below). Mobile and TV platforms are out of scope.
+The [native Apple client](../apple/README.md) defines a separate playback path for macOS
+and future iOS, iPadOS and tvOS development. The desktop architecture described below
+applies to the Qt player.
+
+The Qt client for Windows and Linux supports local and network playback, a scanned
+library, TMDB metadata and music. See the [3.1 manual](MANUAL.md) for the released feature set.
 
 | Tier | Platforms | Status |
 | --- | --- | --- |
 | 1 | Linux x64 (Wayland and X11) | Released with 1.0 |
 | 1 | Windows 10/11 x64 | Built in CI since M4; released with 1.1 |
-| 2 | macOS (universal), Linux arm64, Windows arm64 | Compiles in CI; released after 1.0 |
+| 2 | Linux arm64, Windows arm64 | Compiles in CI; released after 1.0 |
+| Development | macOS 13 and newer | Native SwiftUI and AVKit app |
 
 **Feature staging**
 

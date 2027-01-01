@@ -439,8 +439,10 @@ fn merge_playstate(c: &Connection, keep: i64, gone: i64) -> Result<()> {
 }
 
 fn delete_item(c: &Connection, id: i64) -> Result<()> {
+    // A rematch that joined this item away still has to report its result.
     c.execute(
-        "DELETE FROM job WHERE json_extract(payload_json, '$.item_id') = ?1",
+        "DELETE FROM job WHERE json_extract(payload_json, '$.item_id') = ?1
+           AND NOT (kind = 'rematch_music' AND state = 'running')",
         [id],
     )?;
     c.execute("DELETE FROM item WHERE id = ?1", [id])?;
@@ -448,8 +450,8 @@ fn delete_item(c: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// One album from two: `gone`'s versions and tracks move to `keep` (tracks with the same key
-/// become one), with what `keep` lacks of artwork, ids and play state.
+/// One album from two: `gone`'s versions and tracks move to `keep`, with what `keep` lacks of
+/// artwork, ids and play state. Tracks with the same key become one when both are unlocked.
 pub fn merge_albums(c: &Connection, keep: i64, gone: i64) -> Result<()> {
     if keep == gone {
         return Ok(());
@@ -458,22 +460,24 @@ pub fn merge_albums(c: &Connection, keep: i64, gone: i64) -> Result<()> {
         "UPDATE album_version SET album_id = ?1 WHERE album_id = ?2",
         params![keep, gone],
     )?;
-    let tracks: Vec<(i64, Option<String>)> = {
-        let mut st =
-            c.prepare("SELECT id, group_key FROM item WHERE parent_id = ?1 AND kind = 'track'")?;
-        st.query_map([gone], |r| Ok((r.get(0)?, r.get(1)?)))?
+    let tracks: Vec<(i64, Option<String>, bool)> = {
+        let mut st = c.prepare(
+            "SELECT id, group_key, locked FROM item WHERE parent_id = ?1 AND kind = 'track'",
+        )?;
+        st.query_map([gone], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?
     };
-    for (t, key) in tracks {
-        let same: Option<i64> = match &key {
-            Some(k) => c
+    for (t, key, locked) in tracks {
+        let same: Option<i64> = match (key, locked) {
+            (Some(k), false) => c
                 .query_row(
-                    "SELECT id FROM item WHERE parent_id = ?1 AND kind = 'track' AND group_key = ?2 ORDER BY id LIMIT 1",
+                    "SELECT id FROM item WHERE parent_id = ?1 AND kind = 'track' AND group_key = ?2
+                       AND locked = 0 ORDER BY id LIMIT 1",
                     params![keep, k],
                     |r| r.get(0),
                 )
                 .optional()?,
-            None => None,
+            _ => None,
         };
         match same {
             Some(s) => merge_tracks(c, s, t)?,
@@ -1629,6 +1633,47 @@ mod tests {
         )
         .unwrap();
         c
+    }
+
+    #[test]
+    fn release_merge_preserves_manual_track_matches() {
+        let c = editions_at_15();
+        c.execute_batch(
+            "INSERT INTO item(id, kind, title, sort_title, parent_id, group_key, locked) VALUES
+               (11, 'album', 'Copy', 'copy', 1, 'rel:std', 0),
+               (22, 'track', 'One', 'one', 11, 't:1|one', 1),
+               (23, 'track', 'Bonus', 'bonus', 11, 't:1|bonus', 0);
+             UPDATE item SET locked = 1 WHERE id = 21;
+             INSERT INTO external_id(item_id, provider, kind, value) VALUES
+               (11, 'musicbrainz', 'release', 'std'),
+               (21, 'musicbrainz', 'recording', 'chosen-bonus'),
+               (22, 'musicbrainz', 'recording', 'chosen-one'),
+               (23, 'musicbrainz', 'recording', 'automatic-bonus');
+             INSERT INTO album_version(id, album_id, key, source_id, title, release_id)
+               VALUES (103, 11, 'v:2:dir:OtherCopy', 2, 'Copy', 'std');
+             INSERT INTO file(id, source_id, path, item_id, version_id) VALUES
+               (204, 2, 'other/1.flac', 22, 103), (205, 2, 'other/2.flac', 23, 103);",
+        )
+        .unwrap();
+        assert_eq!(merge_same_release(&c, 11).unwrap(), 10);
+        for (file, track, recording) in [(203, 21, "chosen-bonus"), (204, 22, "chosen-one")] {
+            let actual: (i64, i64, bool) = c
+                .query_row(
+                    "SELECT t.id, t.parent_id, t.locked FROM file f JOIN item t ON t.id = f.item_id WHERE f.id = ?1",
+                    [file],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(actual, (track, 10, true));
+            let recordings: Vec<String> = c
+                .prepare("SELECT value FROM external_id WHERE provider = 'musicbrainz' AND kind = 'recording' AND item_id = ?1")
+                .unwrap()
+                .query_map([track], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            assert_eq!(recordings, [recording]);
+        }
     }
 
     #[test]

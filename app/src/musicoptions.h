@@ -4,7 +4,7 @@
 #include <mpv/client.h>
 
 // Returns how many options mpv rejected.
-inline int setMusicOptions(mpv_handle *mpv)
+static inline int setMusicOptions(mpv_handle *mpv)
 {
     static const char *const opts[][2] = {
         {"vid", "no"},
@@ -25,23 +25,27 @@ inline int setMusicOptions(mpv_handle *mpv)
         {"replaygain", "no"},
     };
     int rejected = 0;
-    for (const auto &o : opts)
-        if (mpv_set_option_string(mpv, o[0], o[1]) < 0) ++rejected;
+    for (size_t i = 0; i < sizeof opts / sizeof opts[0]; ++i)
+        if (mpv_set_option_string(mpv, opts[i][0], opts[i][1]) < 0) ++rejected;
     return rejected;
 }
 
-// Issue #9: bit-perfect mode on the running handle: exclusive access where the output offers it,
-// no audio filters, ReplayGain off and the software volume at 100 %. Off: shared access and the
-// ReplayGain choice ("no", "track" or "album"). mpv already forces no sample rate or format, and
-// with gapless-audio=weak it reopens the device when the format changes between tracks.
-inline void setBitPerfect(mpv_handle *mpv, bool on, const char *replayGain)
+// Keep the music signal unchanged in bit-perfect mode. Otherwise use the selected ReplayGain mode.
+static inline void setMusicProcessing(mpv_handle *mpv, bool bitPerfect, const char *replayGain)
 {
-    mpv_set_property_string(mpv, "audio-exclusive", on ? "yes" : "no");
-    if (on) {
+    if (bitPerfect) {
         mpv_set_property_string(mpv, "af", "");
         mpv_set_property_string(mpv, "replaygain", "no");
         mpv_set_property_string(mpv, "volume", "100");
     } else {
         mpv_set_property_string(mpv, "replaygain", replayGain);
     }
+}
+
+// Issue #9: request exclusive access where the audio driver supports it. With gapless-audio=weak,
+// mpv reopens the output when the format changes between tracks.
+static inline void setBitPerfect(mpv_handle *mpv, bool on, const char *replayGain)
+{
+    mpv_set_property_string(mpv, "audio-exclusive", on ? "yes" : "no");
+    setMusicProcessing(mpv, on, replayGain);
 }

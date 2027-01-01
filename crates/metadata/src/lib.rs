@@ -11,6 +11,7 @@ pub mod musicbrainz;
 pub mod openlibrary;
 pub mod theaudiodb;
 pub mod tmdb;
+pub mod wikimedia;
 
 use async_trait::async_trait;
 use bytes::Bytes;

@@ -16,6 +16,56 @@ const ARTIST: &str = "cc197bad-dc9c-440d-a5b5-d52ba2e14234";
 const GROUP: &str = "1dc4c347-a1db-32aa-b14f-bc9cc507b843";
 const KEY: &str = "test-key-7f3a";
 
+#[test]
+fn gallery_keeps_alternate_images_and_export_permissions() {
+    let audio_db = huehuecoyotl_metadata::theaudiodb::parse_artist(&serde_json::json!({
+        "strArtistFanart": "https://www.theaudiodb.com/image-a.jpg",
+        "strArtistFanart2": "https://www.theaudiodb.com/image-b.jpg",
+        "strArtistBanner": "https://www.theaudiodb.com/banner.jpg",
+        "strCreativeCommons": "Yes"
+    }));
+    assert_eq!(
+        audio_db
+            .gallery
+            .iter()
+            .map(|art| art.kind)
+            .collect::<Vec<_>>(),
+        ["background", "background", "banner"]
+    );
+    assert!(audio_db.gallery.iter().all(|art| art.exportable));
+    let without_license = huehuecoyotl_metadata::theaudiodb::parse_artist(&serde_json::json!({
+        "strArtistThumb": "https://www.theaudiodb.com/thumb.jpg"
+    }));
+    assert!(!without_license.gallery[0].exportable);
+
+    let fanart = huehuecoyotl_metadata::fanarttv::parse_artist(
+        &serde_json::json!({
+            "artistbackground": [
+                {"url": "https://assets.fanart.tv/image-a.jpg", "likes": "2"},
+                {"url": "https://assets.fanart.tv/image-b.jpg", "likes": "1"}
+            ],
+            "albums": { "release-a": {
+                "albumcover": [{"url": "https://assets.fanart.tv/cover.jpg"}],
+                "cdart": [{"url": "https://assets.fanart.tv/disc.png"}]
+            }}
+        }),
+        "en",
+    );
+    assert_eq!(
+        fanart
+            .gallery
+            .iter()
+            .map(|art| art.kind)
+            .collect::<Vec<_>>(),
+        ["background", "background", "cover", "disc"]
+    );
+    assert_eq!(
+        fanart.gallery[2].release_group.as_deref(),
+        Some("release-a")
+    );
+    assert!(fanart.gallery.iter().all(|art| !art.exportable));
+}
+
 fn fixture(name: &str, base: &str) -> String {
     let raw = std::fs::read_to_string(format!(
         "{}/tests/fixtures/{name}",

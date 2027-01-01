@@ -2,6 +2,7 @@
 //! channel, and a small pool of read-only connections for UI queries (SPEC 4, threading).
 
 pub mod archives;
+pub mod artist_artwork;
 pub mod artists;
 pub mod books;
 pub mod catalog;

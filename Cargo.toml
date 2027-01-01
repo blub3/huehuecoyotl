@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/core-api", "crates/library", "crates/vfs", "crates/vfs-sftp", "crates/probe", "crates/scanner", "crates/metadata", "crates/stream", "crates/cli"]
+members = ["crates/core", "crates/core-api", "crates/apple-api", "crates/library", "crates/vfs", "crates/vfs-sftp", "crates/probe", "crates/scanner", "crates/metadata", "crates/stream", "crates/cli"]
 
 [workspace.package]
 version = "3.1.0"

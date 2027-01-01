@@ -267,6 +267,7 @@ pub(crate) enum Stop {
 pub(crate) struct Ctl {
     stop: AtomicU8,
     notify: Notify,
+    finished: Notify,
 }
 
 impl Ctl {
@@ -274,6 +275,7 @@ impl Ctl {
         Self {
             stop: AtomicU8::new(0),
             notify: Notify::new(),
+            finished: Notify::new(),
         }
     }
     pub(crate) fn request(&self, s: Stop) {
@@ -595,14 +597,13 @@ fn enqueue(c: &rusqlite::Connection, id: i64, prio: i64) -> huehuecoyotl_library
 
 use huehuecoyotl_library::rusqlite;
 
-/// Queue a copy of one library file. `dest` is the local file to write; `None` puts a saved
-/// copy into managed storage (`Title (Year)/original name`).
-async fn add_copy(
+/// Prepare the row for a copy. A saved copy without a destination goes into managed storage.
+async fn prepare_copy(
     inner: &Arc<Inner>,
     kind: &'static str,
     file_id: i64,
     dest: Option<PathBuf>,
-) -> CResult<i64> {
+) -> CResult<NewCopy> {
     let t = inner
         .lib
         .read(move |c| copies::target(c, file_id))
@@ -639,7 +640,7 @@ async fn add_copy(
         }
     };
     // Issue #5: an export reads from a complete saved copy when there is one, not the network.
-    let saved = if kind == copies::EXPORT && t.source_kind != "local" {
+    let saved = if kind == copies::EXPORT && t.is_network {
         let f = t.file_id;
         inner.lib.read(move |c| copies::usable_path(c, f)).await?
     } else {
@@ -649,7 +650,7 @@ async fn add_copy(
         Some(p) => (huehuecoyotl_library::LOCAL_SOURCE_ID, p, None),
         None => (t.source_id, t.path.clone(), t.mtime),
     };
-    let row = NewCopy {
+    Ok(NewCopy {
         kind: kind.into(),
         main_id: None,
         file_id: Some(t.file_id),
@@ -659,12 +660,28 @@ async fn add_copy(
         src_mtime,
         path: dest.to_string_lossy().to_string(),
         size: t.size,
-    };
+    })
+}
+
+fn queue_copy(c: &rusqlite::Connection, row: &NewCopy) -> huehuecoyotl_library::Result<i64> {
+    let id = copies::insert(c, row)?;
+    enqueue(c, id, jobs::priority::USER)?;
+    Ok(id)
+}
+
+async fn add_copy(
+    inner: &Arc<Inner>,
+    kind: &'static str,
+    file_id: i64,
+    dest: Option<PathBuf>,
+) -> CResult<i64> {
+    let row = prepare_copy(inner, kind, file_id, dest).await?;
     let id = inner
         .lib
         .write(move |c| {
-            let id = copies::insert(c, &row)?;
-            enqueue(c, id, jobs::priority::USER)?;
+            let tx = c.transaction()?;
+            let id = queue_copy(&tx, &row)?;
+            tx.commit()?;
             Ok(id)
         })
         .await?;
@@ -673,8 +690,19 @@ async fn add_copy(
     Ok(id)
 }
 
+async fn cancel_copy(inner: &Arc<Inner>, id: i64) {
+    let active = inner.downloads.lock().unwrap().get(&id).cloned();
+    if let Some(ctl) = active {
+        ctl.request(Stop::Cancel);
+        ctl.finished.notified().await;
+    }
+}
+
 /// Remove a copy's files (and `.part` files) and its rows, stopping it first if it runs.
-pub(crate) async fn delete_copy(inner: &Arc<Inner>, id: i64) -> CResult<()> {
+/// The caller holds the download command lock so no new transfer can start.
+async fn delete_copy(inner: &Arc<Inner>, id: i64) -> CResult<()> {
+    // Let the main transfer finish registering its companions before looking them up.
+    cancel_copy(inner, id).await;
     let rows = inner
         .lib
         .read(move |c| {
@@ -686,20 +714,54 @@ pub(crate) async fn delete_copy(inner: &Arc<Inner>, id: i64) -> CResult<()> {
     let Some(main) = rows.first().cloned() else {
         return Ok(());
     };
-    for r in &rows {
-        if let Some(ctl) = inner.downloads.lock().unwrap().get(&r.id) {
-            ctl.request(Stop::Cancel);
-        }
+    for r in &rows[1..] {
+        cancel_copy(inner, r.id).await;
     }
-    inner.lib.write(move |c| copies::delete(c, id)).await?;
     for r in &rows {
+        if r.kind == copies::EXPORT && r.state == "done" {
+            continue;
+        }
         let p = PathBuf::from(&r.path);
-        // An export that finished belongs to the user: only its partial file is removed.
-        if !(r.kind == copies::EXPORT && r.state == "done") {
-            let _ = tokio::fs::remove_file(&p).await;
+        let mut paths = vec![part_of(&p)];
+        // An export's final path can already contain a user file while the copy runs.
+        if r.kind != copies::EXPORT {
+            paths.push(p);
         }
-        let _ = tokio::fs::remove_file(part_of(&p)).await;
+        for path in paths {
+            if let Err(e) = tokio::fs::remove_file(&path).await
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                let message = format!("Could not remove {}: {e}", path.display());
+                let copy_id = r.id;
+                let failure = message.clone();
+                inner
+                    .lib
+                    .write(move |c| copies::set_failed(c, copy_id, "internal", &failure))
+                    .await?;
+                post_row(inner, copy_id).await;
+                return Err(CoreError::new(ErrorKind::Internal, message));
+            }
+        }
     }
+    #[cfg(target_os = "macos")]
+    for r in &rows {
+        inner.export_replacements.lock().unwrap().remove(&r.id);
+    }
+    inner
+        .lib
+        .write(move |c| {
+            let tx = c.transaction()?;
+            for r in rows {
+                tx.execute(
+                    "DELETE FROM job WHERE dedupe = ?1",
+                    [format!("download:{}", r.id)],
+                )?;
+            }
+            copies::delete(&tx, id)?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await?;
     // Remove folders a saved copy leaves empty (inside managed storage only).
     if main.kind == copies::SAVED {
         let root = storage_dir(inner).await;
@@ -843,6 +905,7 @@ async fn family(inner: &Arc<Inner>, id: i64) -> CResult<Vec<Copy>> {
 /// or of every episode of a season or show. Already saved or running copies are kept; failed
 /// and outdated ones are made again. Returns the new main rows.
 pub(crate) async fn save(inner: &Arc<Inner>, item_id: i64, file_id: i64) -> CResult<Vec<i64>> {
+    let _command = inner.download_commands.lock().await;
     // Issue #66: an audiobook saves all of its files that are on network sources.
     if let Some(files) = book_files(inner, item_id).await? {
         let mut made = Vec::new();
@@ -907,7 +970,7 @@ pub(crate) async fn save(inner: &Arc<Inner>, item_id: i64, file_id: i64) -> CRes
             // A file of the version on this computer needs no copy.
             let t = inner.lib.read(move |c| copies::target(c, f)).await?;
             match t {
-                Some(t) if t.source_kind != "local" => Some(f),
+                Some(t) if t.is_network => Some(f),
                 _ => None,
             }
         } else if single && file_id > 0 {
@@ -915,8 +978,9 @@ pub(crate) async fn save(inner: &Arc<Inner>, item_id: i64, file_id: i64) -> CRes
                 .lib
                 .read(move |c| copies::target(c, file_id))
                 .await?
+                .filter(|t| t.item_id == it)
                 .ok_or_else(|| CoreError::new(ErrorKind::NotFound, format!("file {file_id}")))?;
-            if t.source_kind == "local" {
+            if !t.is_network {
                 return Err(CoreError::new(
                     ErrorKind::Unsupported,
                     "This file is already on this computer.",
@@ -972,7 +1036,6 @@ pub(crate) async fn save(inner: &Arc<Inner>, item_id: i64, file_id: i64) -> CRes
     Ok(made)
 }
 
-/// "Save as…": copy one file to `dest`, a file path chosen by the user.
 /// What "Save as…" would write: (file, destination) per movie or episode.
 async fn export_plan(
     inner: &Arc<Inner>,
@@ -1004,6 +1067,13 @@ async fn export_plan(
     let mut plan = Vec::new();
     for it in items {
         let file = if single && file_id > 0 {
+            let target = inner.lib.read(move |c| copies::target(c, file_id)).await?;
+            if target.is_none_or(|t| t.item_id != it) {
+                return Err(CoreError::new(
+                    ErrorKind::NotFound,
+                    format!("file {file_id}"),
+                ));
+            }
             Some(file_id)
         } else {
             // The version with a saved copy, else the largest.
@@ -1039,35 +1109,212 @@ async fn export_plan(
             format!("item {item_id} has no file"),
         ));
     }
+    if !single {
+        distinguish_episode_names(&mut plan);
+    }
     Ok(plan)
 }
 
+/// Keep the flat export layout even if two seasons use the same episode filename.
+fn distinguish_episode_names(plan: &mut [(i64, PathBuf)]) {
+    let key = |path: &Path| path.to_string_lossy().to_lowercase();
+    let originals: HashSet<_> = plan.iter().map(|(_, path)| key(path)).collect();
+    let mut used = HashSet::new();
+    for (_, path) in plan {
+        if used.insert(key(path)) {
+            continue;
+        }
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let ext = path.extension();
+        for index in 2.. {
+            let name = format!("{stem} [{index}]");
+            let mut candidate = path.with_file_name(name);
+            if let Some(ext) = ext {
+                candidate.as_mut_os_string().push(".");
+                candidate.as_mut_os_string().push(ext);
+            }
+            let candidate_key = key(&candidate);
+            if !originals.contains(&candidate_key) && used.insert(candidate_key) {
+                *path = candidate;
+                break;
+            }
+        }
+    }
+}
+
+enum ExportReplacement {
+    Any,
+    Paths(HashSet<String>),
+}
+
+impl ExportReplacement {
+    fn allows(&self, path: &str) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Paths(paths) => paths.contains(path),
+        }
+    }
+}
+
 /// "Save as…" (issue #5): a movie or episode to the file `dest`, or every episode of a season
-/// or show into the folder `dest`. Without `overwrite`, files that exist already are returned
-/// and nothing starts.
-pub(crate) async fn export(
+/// or show into the folder `dest`. Return existing files when a replacement needs approval.
+async fn export(
     inner: &Arc<Inner>,
     item_id: i64,
     file_id: i64,
     dest: PathBuf,
-    overwrite: bool,
+    replacing: ExportReplacement,
 ) -> CResult<Result<Vec<i64>, Vec<String>>> {
+    let _command = inner.download_commands.lock().await;
     let plan = export_plan(inner, item_id, file_id, &dest).await?;
-    if !overwrite {
-        let existing: Vec<String> = plan
-            .iter()
-            .filter(|(_, p)| p.exists())
-            .map(|(_, p)| p.to_string_lossy().to_string())
-            .collect();
-        if !existing.is_empty() {
-            return Ok(Err(existing));
+    let mut destinations = Vec::new();
+    for (file, path) in plan {
+        let dest = path.to_string_lossy().to_string();
+        let busy = inner
+            .lib
+            .read(move |c| {
+                Ok(c.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM local_copy WHERE path = ?1
+                               AND (kind != 'export' OR state != 'done'))",
+                    [&dest],
+                    |r| r.get::<_, bool>(0),
+                )?)
+            })
+            .await?;
+        if busy || export_file_metadata(&part_of(&path))?.is_some() {
+            return Err(CoreError::new(
+                ErrorKind::Unsupported,
+                format!(
+                    "Another copy or partial file already uses {}.",
+                    path.display()
+                ),
+            ));
         }
+        let existing = export_file_metadata(&path)?;
+        if existing.is_some() {
+            let original = inner
+                .lib
+                .read(move |c| {
+                    let Some(t) = copies::target(c, file)? else {
+                        return Ok(None);
+                    };
+                    Ok(catalog::source(c, t.source_id)?
+                        .filter(|s| s.kind == "local")
+                        .map(|_| t.path))
+                })
+                .await?;
+            if let Some(original) = original
+                && let (Ok(original), Ok(destination)) = (
+                    std::fs::canonicalize(original),
+                    std::fs::canonicalize(&path),
+                )
+                && original == destination
+            {
+                return Err(CoreError::new(
+                    ErrorKind::Unsupported,
+                    "Choose a destination other than the original media file.",
+                ));
+            }
+        }
+        destinations.push((file, path, existing));
     }
-    let mut ids = Vec::new();
-    for (file, to) in plan {
-        ids.push(add_copy(inner, copies::EXPORT, file, Some(to)).await?);
+    let conflicts: Vec<_> = destinations
+        .iter()
+        .filter(|(_, _, existing)| existing.is_some())
+        .map(|(_, path, _)| path.to_string_lossy().into_owned())
+        .collect();
+    if conflicts.iter().any(|path| !replacing.allows(path)) {
+        return Ok(Err(conflicts));
+    }
+    let mut rows = Vec::new();
+    let mut replacements = Vec::new();
+    for (file, path, existing) in destinations {
+        rows.push(prepare_copy(inner, copies::EXPORT, file, Some(path)).await?);
+        replacements.push(existing);
+    }
+
+    // Reserve every destination before publishing any jobs. In particular, two paths that
+    // alias on the destination volume must not start a partially queued batch.
+    let mut reserved = Vec::new();
+    for row in &rows {
+        let part = part_of(Path::new(&row.path));
+        if let Err(error) = reserve_export_part(&part) {
+            remove_export_parts(&reserved);
+            return Err(CoreError::new(
+                ErrorKind::Internal,
+                format!("{}: {error}", part.display()),
+            ));
+        }
+        reserved.push(part);
+    }
+    let queued = inner
+        .lib
+        .write(move |c| {
+            let tx = c.transaction()?;
+            let ids = rows
+                .iter()
+                .map(|row| queue_copy(&tx, row))
+                .collect::<Result<Vec<_>, _>>()?;
+            tx.commit()?;
+            Ok(ids)
+        })
+        .await;
+    let ids = match queued {
+        Ok(ids) => ids,
+        Err(error) => {
+            remove_export_parts(&reserved);
+            return Err(error.into());
+        }
+    };
+    #[cfg(target_os = "macos")]
+    inner.export_replacements.lock().unwrap().extend(
+        ids.iter()
+            .copied()
+            .zip(replacements)
+            .filter_map(|(id, metadata)| metadata.map(|m| (id, m))),
+    );
+    inner.wake.notify_waiters();
+    for &id in &ids {
+        post_row(inner, id).await;
     }
     Ok(Ok(ids))
+}
+
+fn reserve_export_part(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    Ok(())
+}
+
+fn remove_export_parts(paths: &[PathBuf]) {
+    for path in paths {
+        if let Err(error) = std::fs::remove_file(path) {
+            tracing::warn!(path = %path.display(), %error, "could not remove reserved export file");
+        }
+    }
+}
+
+fn export_file_metadata(path: &Path) -> CResult<Option<std::fs::Metadata>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(Some(metadata)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Ok(_) => Err(CoreError::new(
+            ErrorKind::Unsupported,
+            format!("{} is not a regular file.", path.display()),
+        )),
+        Err(e) => Err(CoreError::new(
+            ErrorKind::Internal,
+            format!("{}: {e}", path.display()),
+        )),
+    }
 }
 
 /// Sidecar subtitles next to the main file, and the other parts of a multi-part file: rows of
@@ -1178,6 +1425,12 @@ async fn add_companions(inner: &Arc<Inner>, main: &Copy, src: &dyn Source) {
         .lib
         .write(move |c| {
             for r in &rows {
+                if copies::path_taken(c, &r.path)?
+                    || std::fs::symlink_metadata(&r.path).is_ok()
+                    || std::fs::symlink_metadata(part_of(Path::new(&r.path))).is_ok()
+                {
+                    continue;
+                }
                 let id = copies::insert(c, r)?;
                 enqueue(c, id, jobs::priority::USER)?;
             }
@@ -1197,11 +1450,11 @@ enum Done {
     Retry(String),
 }
 
-async fn run(inner: &Arc<Inner>, id: i64, attempts: i64) -> Done {
+async fn run(inner: &Arc<Inner>, id: i64, attempts: i64, ctl: &Ctl) -> Done {
     let Ok(Some(row)) = inner.lib.read(move |c| copies::get(c, id)).await else {
         return Done::Finished; // deleted meanwhile
     };
-    if !matches!(row.state.as_str(), "queued" | "running") {
+    if ctl.stopped().is_some() || !matches!(row.state.as_str(), "queued" | "running") {
         return Done::Finished; // paused or finished meanwhile
     }
     let _ = inner
@@ -1209,10 +1462,7 @@ async fn run(inner: &Arc<Inner>, id: i64, attempts: i64) -> Done {
         .write(move |c| copies::set_state(c, id, "running"))
         .await;
     post_row(inner, id).await;
-    let ctl = Arc::new(Ctl::new());
-    inner.downloads.lock().unwrap().insert(id, ctl.clone());
-    let res = transfer(inner, &row, &ctl).await;
-    inner.downloads.lock().unwrap().remove(&id);
+    let res = transfer(inner, &row, ctl).await;
     let dest = PathBuf::from(&row.path);
     let out = match res {
         Ok(()) => {
@@ -1365,10 +1615,71 @@ async fn transfer(inner: &Arc<Inner>, row: &Copy, ctl: &Ctl) -> Result<(), Fetch
         }
     };
     fetch(&f, &mut on_progress).await?;
+    if let Some(stop) = ctl.stopped() {
+        return Err(FetchError::Stopped(stop));
+    }
+    #[cfg(target_os = "macos")]
+    if row.kind == copies::EXPORT {
+        let replacement = inner
+            .export_replacements
+            .lock()
+            .unwrap()
+            .get(&row.id)
+            .cloned();
+        return tokio::task::spawn_blocking(move || {
+            finish_export(&part, &dest, replacement.as_ref())
+        })
+        .await
+        .map_err(|e| FetchError::Write(io::Error::other(e)))?
+        .map_err(FetchError::Write);
+    }
     tokio::fs::rename(&part, &dest)
         .await
         .map_err(FetchError::Write)?;
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn finish_export(
+    part: &Path,
+    dest: &Path,
+    replacement: Option<&std::fs::Metadata>,
+) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+
+    if let Some(confirmed) = replacement {
+        let current = std::fs::symlink_metadata(dest)?;
+        if !current.is_file()
+            || current.dev() != confirmed.dev()
+            || current.ino() != confirmed.ino()
+            || current.len() != confirmed.len()
+            || current.modified()? != confirmed.modified()?
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "The confirmed destination changed.",
+            ));
+        }
+        return std::fs::rename(part, dest);
+    }
+    let part = std::ffi::CString::new(part.as_os_str().as_bytes())?;
+    let dest = std::ffi::CString::new(dest.as_os_str().as_bytes())?;
+    // SAFETY: both paths are NUL-terminated and live through the call.
+    if unsafe {
+        libc::renameatx_np(
+            libc::AT_FDCWD,
+            part.as_ptr(),
+            libc::AT_FDCWD,
+            dest.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    } == 0
+    {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 // ---- worker and start-up ------------------------------------------------------------------
@@ -1381,6 +1692,7 @@ pub(crate) fn spawn_worker(inner: &Arc<Inner>) {
             let Ok(permit) = slots.clone().acquire_owned().await else {
                 return;
             };
+            let command = inner.download_commands.lock().await;
             let job = inner
                 .lib
                 .write(|c| jobs::claim(c, DOWNLOAD_KINDS))
@@ -1390,16 +1702,20 @@ pub(crate) fn spawn_worker(inner: &Arc<Inner>) {
                     None
                 });
             let Some(job) = job else {
+                drop(command);
                 drop(permit);
                 let _ = tokio::time::timeout(Duration::from_secs(20), inner.wake.notified()).await;
                 continue;
             };
+            let v: serde_json::Value = serde_json::from_str(&job.payload).unwrap_or_default();
+            let copy = v["copy_id"].as_i64().unwrap_or(0);
+            let ctl = Arc::new(Ctl::new());
+            inner.downloads.lock().unwrap().insert(copy, ctl.clone());
+            drop(command);
             let me = inner.clone();
             tokio::spawn(async move {
-                let v: serde_json::Value = serde_json::from_str(&job.payload).unwrap_or_default();
-                let copy = v["copy_id"].as_i64().unwrap_or(0);
                 let jid = job.id;
-                let res = match run(&me, copy, job.attempts).await {
+                let res = match run(&me, copy, job.attempts, &ctl).await {
                     Done::Finished => me.lib.write(move |c| jobs::complete(c, jid)).await,
                     Done::Retry(err) => {
                         tracing::warn!(copy, attempt = job.attempts, "download interrupted: {err}");
@@ -1409,6 +1725,8 @@ pub(crate) fn spawn_worker(inner: &Arc<Inner>) {
                 if let Err(e) = res {
                     tracing::error!("updating download job {jid} failed: {e}");
                 }
+                me.downloads.lock().unwrap().remove(&copy);
+                ctl.finished.notify_one();
                 drop(permit);
                 me.wake.notify_waiters();
             });
@@ -1439,7 +1757,7 @@ pub(crate) async fn startup(inner: &Arc<Inner>) {
         known.insert(part_of(&p));
         match r.state.as_str() {
             "queued" | "running" => requeue.push(r.id),
-            "done" if !p.exists() => missing.push(r.id),
+            "done" if p.try_exists().is_ok_and(|exists| !exists) => missing.push(r.id),
             _ => {}
         }
     }
@@ -1462,7 +1780,8 @@ pub(crate) async fn startup(inner: &Arc<Inner>) {
     if let Err(e) = r {
         tracing::error!("restoring downloads failed: {e}");
     }
-    let root = storage_dir(inner).await;
+    // A user-selected folder may also contain unrelated partial files.
+    let root = inner.data_dir.join("Saved");
     let orphans = tokio::task::spawn_blocking(move || {
         let mut out = Vec::new();
         let mut stack = vec![root];
@@ -1472,9 +1791,13 @@ pub(crate) async fn startup(inner: &Arc<Inner>) {
             };
             for e in rd.flatten() {
                 let p = e.path();
-                if p.is_dir() {
+                let Ok(kind) = e.file_type() else { continue };
+                if kind.is_dir() {
                     stack.push(p);
-                } else if p.extension().is_some_and(|x| x == "part") && !known.contains(&p) {
+                } else if kind.is_file()
+                    && p.extension().is_some_and(|x| x == "part")
+                    && !known.contains(&p)
+                {
                     out.push(p);
                 }
             }
@@ -1500,6 +1823,7 @@ pub struct DownloadInfo {
     /// `saved` or `export`.
     pub kind: String,
     pub item_id: i64,
+    pub item_kind: String,
     pub file_id: i64,
     pub title: String,
     pub path: String,
@@ -1527,14 +1851,14 @@ fn combined_state(main: &str, others: &[&Copy]) -> String {
 
 pub(crate) async fn list(inner: &Arc<Inner>) -> CResult<(Vec<DownloadInfo>, u64)> {
     let rows = inner.lib.read(copies::all).await?;
-    let titles: HashMap<i64, String> = {
+    let items: HashMap<i64, (String, String)> = {
         let ids: Vec<i64> = rows.iter().filter_map(|r| r.item_id).collect();
         inner
             .lib
             .read(move |c| {
                 let mut m = HashMap::new();
                 for id in ids {
-                    m.insert(id, display_title(c, id)?);
+                    m.insert(id, download_item(c, id)?);
                 }
                 Ok(m)
             })
@@ -1548,20 +1872,19 @@ pub(crate) async fn list(inner: &Arc<Inner>) -> CResult<(Vec<DownloadInfo>, u64)
     let mut out = Vec::new();
     for m in rows.iter().filter(|r| r.main_id.is_none()) {
         let others = by_main.remove(&m.id).unwrap_or_default();
+        let item = m.item_id.and_then(|id| items.get(&id));
         let mut d = DownloadInfo {
             id: m.id,
             kind: m.kind.clone(),
             item_id: m.item_id.unwrap_or(0),
+            item_kind: item.map(|(kind, _)| kind.clone()).unwrap_or_default(),
             file_id: m.file_id.unwrap_or(0),
-            title: m
-                .item_id
-                .and_then(|i| titles.get(&i).cloned())
-                .unwrap_or_else(|| {
-                    PathBuf::from(&m.path)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_default()
-                }),
+            title: item.map(|(_, title)| title.clone()).unwrap_or_else(|| {
+                PathBuf::from(&m.path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            }),
             path: m.path.clone(),
             state: combined_state(&m.state, &others),
             bytes_done: m.bytes_done,
@@ -1598,7 +1921,10 @@ type TitleRow = (
 );
 
 /// "Alien (1979)", "Firefly · S01E02 · The Train Job".
-fn display_title(c: &rusqlite::Connection, id: i64) -> huehuecoyotl_library::Result<String> {
+fn download_item(
+    c: &rusqlite::Connection,
+    id: i64,
+) -> huehuecoyotl_library::Result<(String, String)> {
     use huehuecoyotl_library::rusqlite::OptionalExtension;
     let r: Option<TitleRow> = c
         .query_row(
@@ -1610,10 +1936,10 @@ fn display_title(c: &rusqlite::Connection, id: i64) -> huehuecoyotl_library::Res
         )
         .optional()?;
     let Some((kind, title, year, ep, show, season)) = r else {
-        return Ok(String::new());
+        return Ok((String::new(), String::new()));
     };
     let title = title.unwrap_or_default();
-    Ok(if kind == "episode" {
+    let display = if kind == "episode" {
         let code = format!("S{:02}E{:02}", season.unwrap_or(0), ep.unwrap_or(0));
         [show.unwrap_or_default(), code, title]
             .into_iter()
@@ -1625,11 +1951,13 @@ fn display_title(c: &rusqlite::Connection, id: i64) -> huehuecoyotl_library::Res
             Some(y) if y > 0 => format!("{title} ({y})"),
             _ => title,
         }
-    })
+    };
+    Ok((kind, display))
 }
 
 /// Delete every saved copy (Settings → Storage), or those of one source (a removed library).
 pub(crate) async fn delete_saved(inner: &Arc<Inner>, source: Option<i64>) -> CResult<usize> {
+    let _command = inner.download_commands.lock().await;
     let ids: Vec<i64> = inner
         .lib
         .read(copies::all)
@@ -1658,7 +1986,6 @@ impl crate::Core {
         });
     }
 
-    /// "Save as…" (issue #5): copy one file to `dest`. The caller has asked about overwriting.
     /// "Save as…" (issue #5): a movie or episode (`file_id` picks a version, 0 = the best) to
     /// the file `dest`, or a season or show into the folder `dest`. Answers with the Downloads
     /// list, or with `ExportConflict` (nothing started) when files exist and `overwrite` is
@@ -1671,9 +1998,43 @@ impl crate::Core {
         dest: &str,
         overwrite: bool,
     ) {
+        let replacing = if overwrite {
+            ExportReplacement::Any
+        } else {
+            ExportReplacement::Paths(HashSet::new())
+        };
+        self.enqueue_export(request_id, item_id, file_id, dest, replacing);
+    }
+
+    /// Queue an export after confirming replacement of the given paths.
+    pub fn export_item_replacing(
+        &self,
+        request_id: u64,
+        item_id: i64,
+        file_id: i64,
+        dest: &str,
+        paths: Vec<String>,
+    ) {
+        self.enqueue_export(
+            request_id,
+            item_id,
+            file_id,
+            dest,
+            ExportReplacement::Paths(paths.into_iter().collect()),
+        );
+    }
+
+    fn enqueue_export(
+        &self,
+        request_id: u64,
+        item_id: i64,
+        file_id: i64,
+        dest: &str,
+        replacing: ExportReplacement,
+    ) {
         let dest = PathBuf::from(dest);
         self.spawn(request_id, move |inner| async move {
-            match export(&inner, item_id, file_id, dest, overwrite).await? {
+            match export(&inner, item_id, file_id, dest, replacing).await? {
                 Ok(_) => downloads_event(&inner, request_id).await,
                 Err(paths) => Ok(Event::ExportConflict { request_id, paths }),
             }
@@ -1683,6 +2044,7 @@ impl crate::Core {
     pub fn pause_download(&self, id: i64) {
         let inner = self.inner.clone();
         self.rt.spawn(async move {
+            let _command = inner.download_commands.lock().await;
             if let Err(e) = pause(&inner, id).await {
                 tracing::error!(id, "pausing a download failed: {}", e.message);
             }
@@ -1693,6 +2055,7 @@ impl crate::Core {
     pub fn resume_download(&self, id: i64) {
         let inner = self.inner.clone();
         self.rt.spawn(async move {
+            let _command = inner.download_commands.lock().await;
             if let Err(e) = resume(&inner, id).await {
                 tracing::error!(id, "resuming a download failed: {}", e.message);
             }
@@ -1703,6 +2066,7 @@ impl crate::Core {
     /// the source stays. A finished export is only forgotten (the file belongs to the user).
     pub fn delete_download(&self, request_id: u64, id: i64) {
         self.spawn(request_id, move |inner| async move {
+            let _command = inner.download_commands.lock().await;
             delete_copy(&inner, id).await?;
             inner.mark_changed();
             downloads_event(&inner, request_id).await
@@ -1712,6 +2076,7 @@ impl crate::Core {
     /// Delete the saved copies of an item (a movie, an episode, or all of a season or show).
     pub fn delete_saved_item(&self, request_id: u64, item_id: i64) {
         self.spawn(request_id, move |inner| async move {
+            let _command = inner.download_commands.lock().await;
             let items = inner
                 .lib
                 .read(move |c| copies::copy_owners(c, item_id))
@@ -1741,6 +2106,7 @@ impl crate::Core {
     fn each_saved(&self, item_id: i64, stop: bool) {
         let inner = self.inner.clone();
         self.rt.spawn(async move {
+            let _command = inner.download_commands.lock().await;
             let r: CResult<()> = async {
                 let items = inner
                     .lib
@@ -1807,6 +2173,7 @@ impl crate::Core {
     pub fn set_storage_dir(&self, request_id: u64, path: &str) {
         let path = path.to_string();
         self.spawn(request_id, move |inner| async move {
+            let _command = inner.download_commands.lock().await;
             if !path.is_empty() {
                 std::fs::create_dir_all(&path)
                     .map_err(|e| CoreError::new(ErrorKind::Unsupported, format!("{path}: {e}")))?;
@@ -1840,6 +2207,49 @@ async fn downloads_event(inner: &Arc<Inner>, request_id: u64) -> CResult<Event> 
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicU64;
+
+    #[test]
+    fn grouped_export_keeps_distinct_names_when_episode_names_repeat() {
+        let mut plan = vec![
+            (1, PathBuf::from("export/Episode.mkv")),
+            (2, PathBuf::from("export/episode.MKV")),
+            (3, PathBuf::from("export/Episode [2].mkv")),
+        ];
+        distinguish_episode_names(&mut plan);
+        assert_eq!(plan[0].1, Path::new("export/Episode.mkv"));
+        assert_eq!(plan[1].1, Path::new("export/episode [3].MKV"));
+        assert_eq!(plan[2].1, Path::new("export/Episode [2].mkv"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn export_protects_destinations_that_appeared_or_changed_during_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("export.mkv");
+        let part = part_of(&dest);
+        std::fs::write(&part, b"export bytes").unwrap();
+        std::fs::write(&dest, b"original").unwrap();
+        assert_eq!(
+            finish_export(&part, &dest, None).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&dest).unwrap(), b"original");
+
+        let approved = std::fs::metadata(&dest).unwrap();
+        std::fs::write(&dest, b"changed original").unwrap();
+        assert_eq!(
+            finish_export(&part, &dest, Some(&approved))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&dest).unwrap(), b"changed original");
+
+        let approved = std::fs::metadata(&dest).unwrap();
+        finish_export(&part, &dest, Some(&approved)).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"export bytes");
+        assert!(!part.exists());
+    }
 
     /// An in-memory source that counts bytes, can fail reads and can be slow.
     struct Mem {
