@@ -596,6 +596,9 @@ pub async fn scan_music_source_with(
                     touched.insert(made);
                 }
             }
+            for album in &touched {
+                huehuecoyotl_library::music::reconcile_file_collaboration(&tx, *album)?;
+            }
             prune(&tx)?;
             // Covers only for albums that have none yet (and still exist).
             let mut out = Vec::new();

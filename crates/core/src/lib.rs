@@ -631,6 +631,7 @@ impl Core {
             .build()
             .map_err(|e| CoreError::new(ErrorKind::Internal, e.to_string()))?;
         tracing::info!(version = env!("CARGO_PKG_VERSION"), data_dir = %data_dir.display(), "core opened");
+        rt.block_on(lib.write(huehuecoyotl_library::music::reconcile_file_collaborations))?;
         let wikimedia = if store {
             rt.block_on(lib.write(open_artist::initialize))?;
             Some(

@@ -97,6 +97,42 @@ fn db(e: huehuecoyotl_library::DbError) -> MetaError {
     MetaError::Other(e.to_string())
 }
 
+/// The complete ordered credit is used for the match decision. Search additionally by
+/// an established primary artist and a tagged barcode when the composite query was inconclusive.
+pub(crate) async fn search_album_candidates(
+    provider: &dyn MusicProvider,
+    target: &music::AlbumTarget,
+) -> Result<Vec<huehuecoyotl_metadata::music::ReleaseHit>, MetaError> {
+    let tracks = (target.tracks > 0).then_some(target.tracks);
+    let mut hits = provider
+        .search_releases(&target.artist, &target.title, tracks)
+        .await?;
+    if target.primary_artist == target.artist
+        || matches!(
+            decide(&hits, &target.artist, &target.title, tracks),
+            Decision::Matched(_)
+        )
+    {
+        return Ok(hits);
+    }
+    hits.extend(
+        provider
+            .search_releases(&target.primary_artist, &target.title, tracks)
+            .await?,
+    );
+    if let Some(barcode) = target
+        .barcode
+        .as_deref()
+        .filter(|barcode| !barcode.is_empty())
+    {
+        hits.extend(provider.search_releases_by_barcode(barcode).await?);
+    }
+    hits.sort_by_key(|hit| std::cmp::Reverse(hit.score));
+    let mut seen = std::collections::HashSet::new();
+    hits.retain(|hit| seen.insert(hit.id.clone()));
+    Ok(hits)
+}
+
 /// Look one album up, and fetch its cover when it has none.
 pub(crate) async fn match_album(inner: &Arc<Inner>, mut album: i64) -> Result<(), MetaError> {
     let Some(t) = inner
@@ -120,9 +156,7 @@ pub(crate) async fn match_album(inner: &Arc<Inner>, mut album: i64) -> Result<()
             // Tagged with its release id: one request.
             Some(id) => Some(id.clone()),
             None => {
-                let hits = p
-                    .search_releases(&t.artist, &t.title, (t.tracks > 0).then_some(t.tracks))
-                    .await?;
+                let hits = search_album_candidates(&*p, &t).await?;
                 match decide(
                     &hits,
                     &t.artist,

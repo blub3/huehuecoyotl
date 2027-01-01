@@ -246,7 +246,7 @@ async fn rematch_album(
     let was_matched = t.match_state == "matched" && t.release_id.is_some();
     let p = inner.music();
     let tracks = (t.tracks > 0).then_some(t.tracks);
-    let hits = p.search_releases(&t.artist, &t.title, tracks).await?;
+    let hits = crate::music::search_album_candidates(&*p, &t).await?;
     match decide_music(&hits, &t.artist, &t.title, tracks) {
         MusicDecision::Matched(id) => {
             let group = hits

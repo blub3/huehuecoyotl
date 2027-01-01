@@ -212,6 +212,11 @@ pub trait MusicProvider: Send + Sync {
     ) -> Result<Vec<ReleaseHit>> {
         Ok(vec![])
     }
+    /// Search by a barcode already present in the file tags. Candidates still need to agree
+    /// with the title, complete artist credit and track count.
+    async fn search_releases_by_barcode(&self, _barcode: &str) -> Result<Vec<ReleaseHit>> {
+        Ok(vec![])
+    }
     /// The front cover of a release, else of its release group, at most 1200 px. `None` when
     /// neither has one.
     async fn front_cover(&self, _release: &str, _group: Option<&str>) -> Result<Option<Bytes>> {

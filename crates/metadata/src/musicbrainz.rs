@@ -398,6 +398,14 @@ impl MusicProvider for MusicBrainz {
         Ok(parse_hits(&v))
     }
 
+    async fn search_releases_by_barcode(&self, barcode: &str) -> Result<Vec<ReleaseHit>> {
+        let query = format!("barcode:{}", phrase(barcode));
+        let value = self
+            .get("/release/", &[("query", query.as_str()), ("limit", "20")])
+            .await?;
+        Ok(parse_hits(&value))
+    }
+
     async fn group_releases(&self, group: &str) -> Result<Vec<ReleaseHit>> {
         let q = format!("rgid:{group}");
         let v = self

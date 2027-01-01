@@ -112,6 +112,8 @@ pub struct AlbumTarget {
     pub title: String,
     /// The album artist's name ("Various Artists" for compilations).
     pub artist: String,
+    pub primary_artist: String,
+    pub barcode: Option<String>,
     pub tracks: u32,
     pub release_id: Option<String>,
     pub group_id: Option<String>,
@@ -158,6 +160,14 @@ pub fn album_target(c: &Connection, album: i64) -> Result<Option<AlbumTarget>> {
     };
     t.release_id = external(c, album, "release")?;
     t.group_id = external(c, album, "release_group")?;
+    t.primary_artist = t.artist.clone();
+    if norm(&t.artist) != "variousartists" {
+        let credit = credit_line(c, album, "album_artist")?;
+        if !credit.is_empty() {
+            t.artist = credit;
+        }
+    }
+    t.barcode = external(c, album, "barcode")?;
     Ok(Some(t))
 }
 
@@ -400,6 +410,118 @@ fn reconcile_release_artists(
             }
         }
     }
+    Ok(())
+}
+
+/// Recover a comma-separated file credit only when each component is an existing, uniquely
+/// matched artist and a track independently carries the same credit. Never guess a band name,
+/// overwrite manual choices, mark the release matched, or change its files and versions.
+pub fn reconcile_file_collaboration(c: &Connection, album: i64) -> Result<bool> {
+    let composite: Option<(i64, String)> = c
+        .query_row(
+            "SELECT p.id, p.title FROM item a JOIN item p ON p.id = a.parent_id
+             LEFT JOIN music m ON m.item_id = a.id
+             WHERE a.id = ?1 AND a.kind = 'album' AND a.locked = 0
+               AND coalesce(a.match_state, 'unmatched') = 'unmatched'
+               AND coalesce(m.compilation, 0) = 0 AND p.kind = 'artist' AND p.locked = 0
+               AND coalesce(p.match_state, 'unmatched') = 'unmatched' AND p.name_choice IS NULL
+               AND p.title LIKE '%,%' AND NOT EXISTS (SELECT 1 FROM external_id e WHERE e.item_id = p.id)
+               AND (SELECT count(*) FROM credit cr WHERE cr.item_id = a.id AND cr.role = 'album_artist') = 1
+               AND EXISTS (SELECT 1 FROM credit cr WHERE cr.item_id = a.id AND cr.role = 'album_artist' AND cr.artist_id = p.id)",
+            [album],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((composite, name)) = composite else {
+        return Ok(false);
+    };
+    let names: Vec<_> = name.split(',').map(str::trim).collect();
+    if names.len() < 2 || names.iter().any(|name| name.is_empty()) {
+        return Ok(false);
+    }
+    let mut resolved = Vec::new();
+    for (index, name) in names.iter().enumerate() {
+        let key = crate::artists::key(name);
+        let matches: Vec<(i64, String)> = {
+            let mut statement = c.prepare(
+                "SELECT DISTINCT a.id, e.value FROM item a JOIN external_id e ON e.item_id = a.id
+                 WHERE a.kind = 'artist' AND a.match_state = 'matched' AND a.group_key = ?1
+                   AND e.provider = 'musicbrainz' AND e.kind = 'artist'",
+            )?;
+            statement
+                .query_map([key], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let [(id, mbid)] = matches.as_slice() else {
+            return Ok(false);
+        };
+        if mbid.is_empty()
+            || mbid.eq_ignore_ascii_case(VARIOUS_MBID)
+            || resolved.iter().any(|(previous, _)| previous == id)
+        {
+            return Ok(false);
+        }
+        resolved.push((
+            *id,
+            if index + 1 == names.len() {
+                String::new()
+            } else {
+                ", ".into()
+            },
+        ));
+    }
+    let tracks: Vec<i64> = {
+        let mut statement = c.prepare(
+            "SELECT t.id FROM item t WHERE t.parent_id = ?1 AND t.kind = 'track' AND t.locked = 0
+               AND coalesce(t.match_state, 'unmatched') = 'unmatched'
+               AND (SELECT count(*) FROM credit cr WHERE cr.item_id = t.id AND cr.role = 'artist') = 1
+               AND EXISTS (SELECT 1 FROM credit cr WHERE cr.item_id = t.id AND cr.role = 'artist' AND cr.artist_id = ?2)",
+        )?;
+        statement
+            .query_map(params![album, composite], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    if tracks.is_empty() {
+        return Ok(false);
+    }
+    c.execute(
+        "UPDATE item SET parent_id = ?2 WHERE id = ?1",
+        params![album, resolved[0].0],
+    )?;
+    write_release_credits(c, album, "album_artist", &resolved)?;
+    for track in tracks {
+        write_release_credits(c, track, "artist", &resolved)?;
+    }
+    // Remove only the obsolete, unreferenced placeholder with no saved artwork or custom name.
+    let removed = c.execute(
+        "DELETE FROM item WHERE id = ?1 AND kind = 'artist' AND locked = 0 AND name_choice IS NULL
+           AND NOT EXISTS (SELECT 1 FROM item a WHERE a.parent_id = ?1)
+           AND NOT EXISTS (SELECT 1 FROM credit cr WHERE cr.artist_id = ?1)
+           AND NOT EXISTS (SELECT 1 FROM artwork w WHERE w.item_id = ?1)",
+        [composite],
+    )?;
+    if removed > 0 {
+        c.execute("DELETE FROM item_fts WHERE rowid = ?1", [composite])?;
+    }
+    Ok(true)
+}
+
+/// Repair older catalog entries before the first browse. The same predicate runs after scans.
+pub fn reconcile_file_collaborations(c: &mut Connection) -> Result<()> {
+    let tx = c.transaction()?;
+    let albums: Vec<i64> = {
+        let mut statement = tx.prepare(
+            "SELECT a.id FROM item a JOIN item p ON p.id = a.parent_id
+             WHERE a.kind = 'album' AND a.locked = 0 AND p.kind = 'artist' AND p.title LIKE '%,%'",
+        )?;
+        statement
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    for album in albums {
+        reconcile_file_collaboration(&tx, album)?;
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -1504,6 +1626,82 @@ mod tests {
                 .appears_on
                 .iter()
                 .any(|a| a.id == 12)
+        );
+    }
+
+    #[test]
+    fn a_file_collaboration_recovers_known_artists_without_matching_the_release() {
+        let mut c = db();
+        c.execute_batch(
+            "UPDATE item SET group_key = 'artist:aurora', match_state = 'matched' WHERE id = 1;
+             UPDATE item SET group_key = 'artist:band b', match_state = 'matched' WHERE id = 2;
+             INSERT INTO external_id(item_id,provider,kind,value) VALUES
+                (1,'musicbrainz','artist','artist-a'), (2,'musicbrainz','artist','artist-b');
+             INSERT INTO item(id,kind,title,sort_title,match_state) VALUES
+                (9,'artist','Aurora, Band B','aurora band b','unmatched');
+             UPDATE item SET parent_id = 9, match_state = 'unmatched' WHERE id = 11;
+             UPDATE item SET match_state = 'unmatched' WHERE id = 22;
+             INSERT INTO credit(item_id,artist_id,role,position) VALUES (11,9,'album_artist',0);
+             DELETE FROM credit WHERE item_id = 22;
+             INSERT INTO credit(item_id,artist_id,role,position) VALUES (22,9,'artist',0);",
+        )
+        .unwrap();
+
+        // A locked release must stay exactly as the user left it.
+        c.execute("UPDATE item SET locked = 1 WHERE id = 11", [])
+            .unwrap();
+        reconcile_file_collaborations(&mut c).unwrap();
+        assert_eq!(
+            album_detail(&c, 11, None, "quality", &Default::default())
+                .unwrap()
+                .unwrap()
+                .artist_id,
+            9
+        );
+        c.execute("UPDATE item SET locked = 0 WHERE id = 11", [])
+            .unwrap();
+        // Missing artist evidence must not split an unconfirmed band name.
+        c.execute("UPDATE item SET match_state = 'unmatched' WHERE id = 2", [])
+            .unwrap();
+        reconcile_file_collaborations(&mut c).unwrap();
+        assert_eq!(
+            album_detail(&c, 11, None, "quality", &Default::default())
+                .unwrap()
+                .unwrap()
+                .artist_id,
+            9
+        );
+        c.execute("UPDATE item SET match_state = 'matched' WHERE id = 2", [])
+            .unwrap();
+        reconcile_file_collaborations(&mut c).unwrap();
+        reconcile_file_collaborations(&mut c).unwrap();
+        let album = album_detail(&c, 11, None, "quality", &Default::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(album.artist_id, 1);
+        assert_eq!(album.artist_credit, "Aurora, Band B");
+        assert_eq!(album.tracks[0].id, 22);
+        assert_eq!(album.tracks[0].artists, "Aurora, Band B");
+        let target = album_target(&c, 11).unwrap().unwrap();
+        assert_eq!(target.match_state, "unmatched");
+        assert_eq!(target.primary_artist, "Aurora");
+        assert_eq!(target.artist, "Aurora, Band B");
+        assert_eq!(
+            artist_detail(&c, 2)
+                .unwrap()
+                .unwrap()
+                .appears_on
+                .iter()
+                .filter(|a| a.id == 11)
+                .count(),
+            1
+        );
+        assert!(artist_detail(&c, 9).unwrap().is_none());
+        assert_eq!(
+            c.query_row("SELECT item_id FROM file WHERE id = 32", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            22
         );
     }
 
