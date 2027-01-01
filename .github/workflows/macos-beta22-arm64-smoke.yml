@@ -5,7 +5,7 @@ on:
 permissions: {}
 jobs:
   install-and-launch:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 15
     steps:
       - name: Verify and install the published disk image
