@@ -4,6 +4,8 @@ All notable changes are listed here. The format follows Keep a Changelog; versio
 
 ## Unreleased
 
+- Use the public developer handle in macOS About, hide Home shelf scroll indicators, align empty audiobook navigation, recover corroborated collaboration credits, and rebuild audiobook indexes when scan signatures survive missing catalog files.
+
 - Improve macOS credential field visibility, library navigation and scroll restoration; add a first-run and update setup review, primary artist ownership and secondary release appearances, and edition-aware About links.
 
 - Build and test both macOS editions from the same commit, with key-free artist metadata in the Mac App Store configuration.

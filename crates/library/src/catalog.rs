@@ -216,6 +216,12 @@ pub fn remove_library(c: &mut Connection, id: i64) -> Result<()> {
         .map_or(0, |d| d.as_secs() as i64);
     crate::managed::record_gone(&tx, id, &files, now)?;
     tx.execute("DELETE FROM file WHERE source_id = ?1", [id])?;
+    // Scan signatures belong to this source, whose integer ID can be reused later.
+    tx.execute(
+        "DELETE FROM setting WHERE key LIKE ?1",
+        [format!("book_scan:b:{id}:%")],
+    )?;
+    crate::books::prune(&tx)?;
     tx.execute(
         "DELETE FROM source WHERE id = ?1 AND id != ?2",
         params![id, LOCAL_SOURCE_ID],
