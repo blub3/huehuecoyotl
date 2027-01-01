@@ -38,8 +38,10 @@ struct LibraryCatalogView: View {
                                    openPlaylist: openPlaylist, createsPlaylist: $createsPlaylist)
             } else {
                 collection
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     @ViewBuilder
